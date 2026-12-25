@@ -717,6 +717,7 @@ async fn main() {
     let router = Router::new()
         .route("/", asset("text/html; charset=utf-8", include_str!("../web/index.html")))
         .route("/app.js", asset("text/javascript; charset=utf-8", include_str!("../web/app.js")))
+        .route("/theme.js", asset("text/javascript; charset=utf-8", include_str!("../web/theme.js")))
         .route("/style.css", asset("text/css; charset=utf-8", include_str!("../web/style.css")))
         .nest("/api", api)
         .layer(middleware::from_fn(security_headers))

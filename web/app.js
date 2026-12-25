@@ -113,6 +113,28 @@ $('#login-form').addEventListener('submit', async (e) => {
 
 $('#logout').onclick = attempt(async () => { await api('/logout', 'POST'); showLogin(); });
 
+// ---------- Tema ----------
+
+const THEMES = { system: 'Sistema', light: 'Claro', dark: 'Oscuro' };
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  if (theme === 'system') delete root.dataset.theme;
+  else root.dataset.theme = theme;
+  try {
+    if (theme === 'system') localStorage.removeItem('theme');
+    else localStorage.setItem('theme', theme);
+  } catch {}
+  $('#theme').textContent = `Tema: ${THEMES[theme]}`;
+}
+
+$('#theme').onclick = () => {
+  const order = Object.keys(THEMES);
+  const now = document.documentElement.dataset.theme || 'system';
+  applyTheme(order[(order.indexOf(now) + 1) % order.length]);
+};
+applyTheme(document.documentElement.dataset.theme || 'system');
+
 // ---------- Lista y detalle ----------
 
 async function refresh() {

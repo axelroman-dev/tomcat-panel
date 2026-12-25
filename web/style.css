@@ -13,8 +13,15 @@
   --warn-bg: light-dark(#fff4d9, #33290f);
   --error-bg: light-dark(#fdeceb, #3a1b19);
   --ok-bg: light-dark(#e6f5ec, #14301f);
+  --log-bg: light-dark(#f7fafb, #0e1518);
+  --log-text: light-dark(#1f2d33, #cfdadd);
+  --log-error: light-dark(#b3261e, #ff9c92);
+  --log-warn: light-dark(#8a5a00, #f0c46a);
+  --log-muted: light-dark(#5a6b72, #93a5ab);
   --mono: ui-monospace, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
@@ -57,7 +64,8 @@ nav { display: grid; gap: 2px; align-content: start; overflow-y: auto; }
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted); }
 .dot.on { background: var(--ok); border-color: var(--ok); }
 .dot.busy { background: var(--warn); border-color: var(--warn); }
-.aside-foot { margin-top: auto; display: flex; justify-content: space-between; }
+.aside-foot { margin-top: auto; display: flex; flex-wrap: wrap; justify-content: space-between; }
+.aside-foot .link { padding: 6px 8px; }
 
 .empty { display: grid; gap: 14px; place-content: center; justify-items: start; padding: 24px; max-width: 560px; }
 .detail { display: flex; flex-direction: column; gap: 18px; padding: 24px 28px; min-height: 0; overflow-y: auto; }
@@ -93,11 +101,11 @@ td.error { color: var(--error); } td.warn { color: var(--warn); }
 .console { flex: 1 0 320px; display: flex; flex-direction: column; min-height: 320px; position: relative; }
 .console input { width: 180px; }
 .console select { max-width: 260px; }
-.log { flex: 1 1 0; min-height: 0; overflow: auto; background: #0e1518; color: #cfdadd; border-radius: 6px; border: 1px solid var(--line); padding: 12px 14px; font: 13px/1.55 var(--mono); }
+.log { flex: 1 1 0; min-height: 0; overflow: auto; background: var(--log-bg); color: var(--log-text); border-radius: 6px; border: 1px solid var(--line); padding: 12px 14px; font: 13px/1.55 var(--mono); }
 .log div { white-space: pre-wrap; overflow-wrap: anywhere; }
-.log .error { color: #ff9c92; }
-.log .warn { color: #f0c46a; }
-.log .muted { color: #93a5ab; }
+.log .error { color: var(--log-error); }
+.log .warn { color: var(--log-warn); }
+.log .muted { color: var(--log-muted); }
 .log-bottom { position: absolute; right: 24px; bottom: 14px; }
 
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); width: min(520px, calc(100vw - 32px)); padding: 22px; }
