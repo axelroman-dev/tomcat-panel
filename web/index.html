@@ -29,8 +29,7 @@
     <nav id="list" aria-label="Instancias"></nav>
     <button id="add">Agregar instancia</button>
     <div class="aside-foot">
-      <button id="audit" class="link">Historial</button>
-      <button id="theme" class="link" title="Cambiar entre el tema del sistema, claro y oscuro">Tema: Sistema</button>
+      <button id="settings" class="link">Configuración</button>
       <button id="logout" class="link">Salir</button>
     </div>
   </aside>
@@ -44,13 +43,13 @@
   <main id="detail" class="detail" hidden>
     <header>
       <div>
-        <h2 id="name"></h2>
+        <div class="title"><h2 id="name"></h2><span id="state" class="badge"></span></div>
         <p id="facts" class="facts"></p>
       </div>
       <div class="actions">
-        <button data-do="start" class="primary">Iniciar</button>
-        <button data-do="restart">Reiniciar</button>
-        <button data-do="stop">Detener</button>
+        <button data-do="start" class="success">Iniciar</button>
+        <button data-do="restart" class="warning">Reiniciar</button>
+        <button data-do="stop" class="danger">Detener</button>
         <button id="edit" class="link">Editar</button>
       </div>
     </header>
@@ -120,6 +119,29 @@
       <button value="yes" class="primary"></button>
     </div>
   </form>
+</dialog>
+
+<dialog id="settings-dialog">
+  <h3>Configuración del panel</h3>
+  <div class="settings">
+    <fieldset class="setting">
+      <legend>Tema</legend>
+      <div class="segmented">
+        <label><input type="radio" name="theme" value="system">Sistema</label>
+        <label><input type="radio" name="theme" value="light">Claro</label>
+        <label><input type="radio" name="theme" value="dark">Oscuro</label>
+      </div>
+      <small>Se guarda en este navegador.</small>
+    </fieldset>
+    <div class="setting row">
+      <div>
+        <strong>Historial</strong>
+        <small>Acciones realizadas en el panel, con fecha y resultado.</small>
+      </div>
+      <button id="audit">Ver historial</button>
+    </div>
+  </div>
+  <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 
 <dialog id="audit-dialog" class="wide">

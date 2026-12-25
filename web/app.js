@@ -70,14 +70,14 @@ function uptime(s) {
   return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`;
 }
 
-function ask(title, lines, yes, danger = false) {
+function ask(title, lines, yes, kind = 'primary') {
   const d = $('#ask');
   d.querySelector('h3').textContent = title;
   d.querySelector('.ask-body').replaceChildren(
     ...lines.map((l) => (typeof l === 'string' ? el('p', { textContent: l }) : l)));
   const button = d.querySelector('[value=yes]');
   button.textContent = yes;
-  button.className = danger ? 'danger' : 'primary';
+  button.className = kind;
   d.returnValue = 'no';
   d.showModal();
   return new Promise((done) => d.addEventListener('close', () => done(d.returnValue === 'yes'), { once: true }));
@@ -111,11 +111,16 @@ $('#login-form').addEventListener('submit', async (e) => {
   button.disabled = false;
 });
 
-$('#logout').onclick = attempt(async () => { await api('/logout', 'POST'); showLogin(); });
+$('#logout').onclick = attempt(async () => {
+  const busy = instances.some((i) => i.op && i.op.running);
+  const lines = ['Tendrás que escribir la contraseña para volver a entrar. Los Tomcat siguen encendidos.'];
+  if (busy) lines.push('Hay una operación en curso. Seguirá en el servidor aunque salgas.');
+  if (!(await ask('¿Salir del panel?', lines, 'Salir'))) return;
+  await api('/logout', 'POST');
+  showLogin();
+});
 
 // ---------- Tema ----------
-
-const THEMES = { system: 'Sistema', light: 'Claro', dark: 'Oscuro' };
 
 function applyTheme(theme) {
   const root = document.documentElement;
@@ -125,15 +130,15 @@ function applyTheme(theme) {
     if (theme === 'system') localStorage.removeItem('theme');
     else localStorage.setItem('theme', theme);
   } catch {}
-  $('#theme').textContent = `Tema: ${THEMES[theme]}`;
 }
 
-$('#theme').onclick = () => {
-  const order = Object.keys(THEMES);
+document.querySelectorAll('[name=theme]').forEach((r) => (r.onchange = () => applyTheme(r.value)));
+
+$('#settings').onclick = () => {
   const now = document.documentElement.dataset.theme || 'system';
-  applyTheme(order[(order.indexOf(now) + 1) % order.length]);
+  document.querySelector(`[name=theme][value=${now}]`).checked = true;
+  $('#settings-dialog').showModal();
 };
-applyTheme(document.documentElement.dataset.theme || 'system');
 
 // ---------- Lista y detalle ----------
 
@@ -182,8 +187,10 @@ function renderDetail(i) {
   const busy = !!i.op?.running;
   $('#name').textContent = i.config.name;
   const http = i.server?.connectors.map((c) => `${c.kind.toUpperCase()} ${c.port}`).join(', ');
+  const state = $('#state');
+  state.textContent = stateText(i);
+  state.className = `badge ${busy ? 'busy' : i.running ? 'on' : 'off'}`;
   $('#facts').textContent = [
-    stateText(i),
     i.version && `Tomcat ${i.version}`,
     http,
     i.proc && `${size(i.proc.memory)} de memoria`,
@@ -258,9 +265,9 @@ function select(id, draw = true) {
 const act = attempt(async (what) => {
   const i = selected(), name = i.config.name;
   const texts = {
-    stop: [`¿Detener ${name}?`, ['Todas sus aplicaciones dejarán de responder hasta que lo inicies otra vez.'], 'Detener'],
-    restart: [`¿Reiniciar ${name}?`, ['Sus aplicaciones no responderán mientras reinicia, y las sesiones abiertas pueden perderse.'], 'Reiniciar'],
-    kill: [`¿Forzar el cierre de ${name}?`, ['El proceso se corta de inmediato. Lo que las aplicaciones estén guardando en este momento puede quedar a medias.'], 'Forzar cierre', true],
+    stop: [`¿Detener ${name}?`, ['Todas sus aplicaciones dejarán de responder hasta que lo inicies otra vez.'], 'Detener', 'danger solid'],
+    restart: [`¿Reiniciar ${name}?`, ['Sus aplicaciones no responderán mientras reinicia, y las sesiones abiertas pueden perderse.'], 'Reiniciar', 'warning solid'],
+    kill: [`¿Forzar el cierre de ${name}?`, ['El proceso se corta de inmediato. Lo que las aplicaciones estén guardando en este momento puede quedar a medias.'], 'Forzar cierre', 'danger solid'],
   };
   if (texts[what] && !(await ask(...texts[what]))) return;
   await api(`/instances/${i.id}/action/${what}`, 'POST');
@@ -355,7 +362,7 @@ const restore = attempt(async (app, stamp) => {
   const i = selected();
   const lines = [`Volverá la versión que se guardó el ${stampDate(stamp)}. La actual también se respaldará.`];
   if (i.running) lines.push('Tomcat se reiniciará: todas las aplicaciones de esta instancia dejarán de responder por un momento.');
-  if (!(await ask(`¿Restaurar ${app} en ${i.config.name}?`, lines, 'Restaurar'))) return;
+  if (!(await ask(`¿Restaurar ${app} en ${i.config.name}?`, lines, 'Restaurar', i.running ? 'warning solid' : 'primary'))) return;
   await api(`/instances/${i.id}/restore`, 'POST', { app, backup: stamp });
   await refresh();
 });
@@ -457,7 +464,7 @@ form.addEventListener('submit', async (e) => {
 $('#remove').onclick = attempt(async () => {
   const i = selected();
   dialog.close();
-  if (!(await ask(`¿Quitar ${i.config.name} del panel?`, ['Tomcat, sus archivos y sus respaldos no se tocan. Podrás registrarlo otra vez.'], 'Quitar'))) return;
+  if (!(await ask(`¿Quitar ${i.config.name} del panel?`, ['Tomcat, sus archivos y sus respaldos no se tocan. Podrás registrarlo otra vez.'], 'Quitar', 'danger solid'))) return;
   await api(`/instances/${i.id}`, 'DELETE');
   await refresh();
 });
