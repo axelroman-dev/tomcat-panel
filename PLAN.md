@@ -4,7 +4,7 @@ Actualizado: 2026-12-25
 
 ## Resumen
 
-La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. Falta descargar e instalar Tomcat desde el panel.
+La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. Faltan varios usuarios, el editor de configuración, la descarga de Tomcat y las alertas por correo.
 
 - **Tecnología:** Rust con Axum y Tokio. Se eligió Rust por el bajo uso de memoria.
 - **Entrega:** un solo ejecutable de unos 3 MB que incluye la interfaz web.
@@ -45,7 +45,7 @@ Hay 5 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de app
 
 ## Pendiente
 
-Lo siguiente es probar en Windows real y después agregar las descargas de Tomcat.
+Lo siguiente es probar en Windows real. Después van varios usuarios, porque cambian la sesión y la auditoría; el resto sigue en el orden de las fases.
 
 ### Fase 1: validar lo que ya existe
 
@@ -55,7 +55,36 @@ Lo siguiente es probar en Windows real y después agregar las descargas de Tomca
 - [ ] Probar el aviso de puertos repetidos
 - [ ] Usarlo unos días en un servidor de pruebas antes de producción
 
-### Fase 2: descargar e instalar Tomcat
+### Fase 2: varios usuarios y seguridad
+
+- [ ] Usuarios con roles: administrador (todo), operador (iniciar, detener y desplegar) y solo lectura (estado y logs)
+- [ ] Permisos por instancia, para limitar a un usuario a ciertas instancias
+- [ ] Cada usuario cambia su contraseña; el administrador crea, desactiva y reinicia cuentas
+- [ ] Convertir la contraseña actual en el primer usuario administrador
+- [ ] Bloqueo temporal tras varios inicios de sesión fallidos
+- [ ] Auditoría: registrar usuario e IP en cada acción, incluidos los inicios de sesión fallidos
+- [ ] Auditoría: filtrar por fecha, usuario, instancia y acción, y exportar a CSV
+- [ ] Auditoría: rotar el archivo para que no crezca sin límite
+- [ ] HTTPS integrado con un certificado propio, sin depender de un túnel SSH o un proxy
+
+### Fase 3: editor de configuración
+
+- [ ] Editar `tomcat-users.xml`, `server.xml`, `context.xml` y `setenv.sh` o `setenv.bat` desde el panel
+- [ ] Validar el XML antes de guardar
+- [ ] Respaldar el archivo antes de cada cambio, mostrar las diferencias y permitir volver atrás
+- [ ] Avisar que hay que reiniciar Tomcat para aplicar el cambio
+- [ ] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
+- [ ] Editar puertos y memoria de una instancia con un formulario
+
+### Fase 4: respaldos y restauración
+
+- [ ] Elegir cuántos respaldos guardar por app (hoy son 5 fijos)
+- [ ] Crear un respaldo manual sin desplegar
+- [ ] Descargar un respaldo
+- [ ] Ver cuánto espacio ocupan los respaldos y borrar los que sobren
+- [ ] Exportar e importar la configuración del panel (`panel-data`) para moverlo a otro servidor o recuperarlo
+
+### Fase 5: descargar e instalar Tomcat
 
 - [ ] Listar versiones de 9, 10.1 y 11 desde `dlcdn.apache.org` y `archive.apache.org`
 - [ ] Descargar con barra de progreso y verificar SHA-512
@@ -64,14 +93,31 @@ Lo siguiente es probar en Windows real y después agregar las descargas de Tomca
 - [ ] Comprobar la versión de Java: Tomcat 9 pide 8, 10.1 pide 11 y 11 pide 17
 - [ ] Avisar al pasar de 9 a 10 o superior por el cambio de `javax` a `jakarta`
 
-### Fase 3: mejoras
+### Fase 6: monitoreo y alertas
 
-- [ ] Editar puertos y memoria de una instancia desde el panel
+- [ ] Configurar SMTP desde el panel: servidor, puerto, cifrado (STARTTLS o TLS), usuario, contraseña y remitente, con botón de correo de prueba
+- [ ] Alertas por correo cuando un Tomcat se cae, el disco se llena o un despliegue falla
+- [ ] Elegir destinatarios y qué eventos avisan
+- [ ] Alertas por webhook (Slack o Teams), opcional
+- [ ] Reinicio automático opcional si un Tomcat se cae
+- [ ] Gráficas de CPU, memoria y sesiones en el tiempo
+- [ ] Avisar cuando el certificado de un conector HTTPS de Tomcat está por vencer
+
+### Fase 7: automatización
+
+- [ ] API con tokens para desplegar desde CI/CD (Jenkins, GitHub Actions)
+- [ ] Desplegar el mismo WAR en varias instancias a la vez
+- [ ] Programar un despliegue para una fecha y hora
+
+### Fase 8: otras mejoras
+
 - [ ] Descargar archivos de log
 - [ ] Desplegar sin detener Tomcat, para no cortar las otras apps
-- [ ] Varios usuarios con permisos distintos
 - [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`)
+- [ ] Detener, iniciar o recargar una sola app sin reiniciar Tomcat, con el Manager de Tomcat
+- [ ] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`
+- [ ] Avisar cuando hay una versión nueva del panel
 
 ## Riesgos y decisiones
 
@@ -80,3 +126,5 @@ Lo siguiente es probar en Windows real y después agregar las descargas de Tomca
 - **Mismo usuario que Tomcat.** Con otro usuario, el panel puede no reconocer el proceso o no tener permisos.
 - **Acceso remoto.** Quien entra al panel puede ejecutar código en el servidor. Usar túnel SSH o HTTPS, nunca abierto a internet.
 - **Linux reciente.** El ejecutable incluido necesita glibc 2.39, como Ubuntu 24.04. En otros sistemas hay que compilarlo ahí.
+- **Credenciales guardadas.** La contraseña SMTP y los tokens de la API quedan en `panel-data`. Hay que protegerlos con permisos de archivo y no mostrarlos en la interfaz.
+- **El editor de configuración da mucho poder.** Quien edita `server.xml` o `setenv` puede ejecutar código en el servidor. Solo los administradores deben poder usarlo.
