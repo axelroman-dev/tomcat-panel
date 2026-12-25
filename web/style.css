@@ -1,10 +1,10 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#f3f6f7, #121212);
+  --bg: light-dark(#f4f4f4, #121212);
   --surface: light-dark(#ffffff, #1e1e1e);
-  --line: light-dark(#d5dee1, #353535);
-  --text: light-dark(#17242a, #e8e8e8);
-  --muted: light-dark(#5a6b72, #a3a3a3);
+  --line: light-dark(#dcdcdc, #353535);
+  --text: light-dark(#1c1c1c, #e8e8e8);
+  --muted: light-dark(#666666, #a3a3a3);
   --accent: light-dark(#0b6577, #57b8cb);
   --on-accent: light-dark(#ffffff, #111111);
   --ok: light-dark(#1d7a46, #5fc98d);
@@ -13,11 +13,11 @@
   --warn-bg: light-dark(#fff4d9, #2e2812);
   --error-bg: light-dark(#fdeceb, #361c1a);
   --ok-bg: light-dark(#e6f5ec, #182a1e);
-  --log-bg: light-dark(#f7fafb, #0d0d0d);
-  --log-text: light-dark(#1f2d33, #d6d6d6);
+  --log-bg: light-dark(#f8f8f8, #0d0d0d);
+  --log-text: light-dark(#222222, #d6d6d6);
   --log-error: light-dark(#b3261e, #ff9c92);
   --log-warn: light-dark(#8a5a00, #f0c46a);
-  --log-muted: light-dark(#5a6b72, #9a9a9a);
+  --log-muted: light-dark(#666666, #9a9a9a);
   --mono: ui-monospace, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
 }
 :root[data-theme="light"] { color-scheme: light; }
