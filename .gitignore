@@ -1,0 +1,16 @@
+# Compilación de Rust
+/target/
+
+# Ejecutables compilados (se regeneran con cargo build)
+/bin-linux/
+/bin-windows/
+
+# Datos locales del panel: hash de la contraseña, instancias e historial
+/panel-data/
+
+# Editores y sistema
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

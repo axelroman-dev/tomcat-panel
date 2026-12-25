@@ -1,0 +1,111 @@
+# Tomcat Panel
+
+Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o Windows. Es un solo ejecutable: la interfaz va incluida.
+
+El ZIP trae ejecutables listos en `bin-windows` y `bin-linux`. El de Linux necesita Ubuntu 24.04 o una distribución igual de reciente (glibc 2.39); en una más antigua, compílalo ahí mismo.
+
+## Compilar
+
+Necesitas [Rust](https://rustup.rs). En Windows, el instalador también pide las Build Tools de Visual Studio.
+
+```
+cargo build --release
+```
+
+El resultado queda en `target/release/tomcat-panel` (`tomcat-panel.exe` en Windows).
+
+## Usar
+
+```
+tomcat-panel
+```
+
+1. La primera vez muestra una contraseña en la terminal. Guárdala.
+2. Abre http://127.0.0.1:9090 e inicia sesión.
+3. Agrega una instancia con la carpeta de Tomcat, por ejemplo `/opt/tomcat` o `C:\tomcat`.
+
+| Opción | Para qué sirve |
+|---|---|
+| `--bind IP:PUERTO` | Dónde escucha. Por defecto `127.0.0.1:9090` |
+| `--data CARPETA` | Dónde guarda su configuración. Por defecto `./panel-data` |
+| `--reset-password` | Genera una contraseña nueva. Reinicia el panel después |
+
+Ejecuta el panel con el mismo usuario que ejecuta Tomcat. Con otro usuario puede no reconocer el proceso o no tener permiso sobre los archivos.
+
+## Varias instancias
+
+- **Cada una con su Tomcat completo:** registra la carpeta de cada una.
+- **Binarios compartidos:** usa la misma carpeta de Tomcat y pon en *Opciones avanzadas* el `CATALINA_BASE` de cada una.
+
+Cada instancia necesita puertos propios en `conf/server.xml`, incluido el de apagado (8005). El panel avisa si dos comparten alguno.
+
+## Cómo despliega un WAR
+
+1. Sube el archivo y lo revisa, sin tocar Tomcat.
+2. Pide confirmación.
+3. Detiene Tomcat y mueve la versión actual, WAR y carpeta expandida, a `panel-backups/APP/FECHA` dentro de la instancia.
+4. Coloca el WAR nuevo, inicia Tomcat y comprueba que la app responda.
+5. Si falla, ofrece volver a la versión anterior.
+
+- Se guardan los últimos 5 respaldos de cada app. Los más antiguos se borran.
+- La carpeta expandida se reemplaza. Si tu app guarda archivos de usuarios ahí dentro, quedarán en el respaldo y no en la versión nueva.
+- Los respaldos no incluyen la base de datos.
+- Para actualizar una app usa su botón *Actualizar*: conserva el nombre aunque el archivo se llame distinto. *Subir WAR nuevo* usa el nombre del archivo.
+
+## Acceso desde otro equipo
+
+Quien entra al panel puede ejecutar código en el servidor, así que no lo expongas directo a internet. Lo más simple es un túnel SSH:
+
+```
+ssh -L 9090:127.0.0.1:9090 usuario@servidor
+```
+
+Y abre http://127.0.0.1:9090 en tu equipo. Con un proxy, usa HTTPS y desactiva el buffering en `/api/` para que la consola se vea en vivo.
+
+## Dejarlo como servicio
+
+### Linux (systemd)
+
+Primero ejecuta una vez el panel con ese usuario para obtener la contraseña:
+
+```
+sudo install -d -o tomcat /var/lib/tomcat-panel
+sudo -u tomcat /opt/tomcat-panel/tomcat-panel --data /var/lib/tomcat-panel --reset-password
+```
+
+Luego crea `/etc/systemd/system/tomcat-panel.service`:
+
+```ini
+[Unit]
+Description=Tomcat Panel
+After=network.target
+
+[Service]
+User=tomcat
+ExecStart=/opt/tomcat-panel/tomcat-panel --data /var/lib/tomcat-panel
+Restart=on-failure
+# Sin esto, reiniciar el panel apagaría los Tomcat que inició
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```
+sudo systemctl enable --now tomcat-panel
+```
+
+### Windows
+
+El ejecutable no se registra solo como servicio. Usa el Programador de tareas con el desencadenador "Al iniciar el equipo", o un envoltorio como WinSW o NSSM. Con un envoltorio, desactiva la opción de cerrar los procesos hijos.
+
+## Tomcat que ya corre como servicio
+
+Escribe el nombre del servicio en *Opciones avanzadas*. El panel usará `systemctl` o `sc.exe`, y su usuario necesita permiso para controlarlo. Tomcat instalado con el instalador de Windows funciona así.
+
+## Archivos del código
+
+- `src/main.rs`: servidor web, sesión, API y logs en vivo
+- `src/tomcat.rs`: detectar, iniciar y detener Tomcat
+- `src/deploy.rs`: revisar, desplegar y restaurar WAR
+- `web/`: interfaz

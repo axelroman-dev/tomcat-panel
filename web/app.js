@@ -1,0 +1,454 @@
+'use strict';
+
+const $ = (s) => document.querySelector(s);
+const MAX_LINES = 5000;
+let instances = [];
+let current = null;      // id de la instancia abierta
+let stream = null;       // EventSource del log
+let timer = null;
+let appsKey = '';        // para volver a pedir las apps solo cuando algo cambió
+let uploading = false;
+let dismissed = {};      // avisos de operación ya cerrados, por instancia
+
+// ---------- Utilidades ----------
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c !== null && c !== undefined));
+  return node;
+}
+
+async function api(path, method = 'GET', body) {
+  const options = { method, headers: { 'x-panel': '1' } };
+  if (body !== undefined) {
+    options.headers['content-type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch('/api' + path, options);
+  } catch {
+    throw new Error('No hay conexión con el panel.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== '/login') showLogin();
+  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  return data;
+}
+
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 7000);
+}
+
+const attempt = (fn) => async (...args) => {
+  try { await fn(...args); } catch (e) { toast(e.message); }
+};
+
+function size(bytes) {
+  if (bytes == null) return 'Carpeta';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1073741824) return `${(bytes / 1048576).toFixed(1)} MB`;
+  return `${(bytes / 1073741824).toFixed(2)} GB`;
+}
+
+const date = (secs) => secs == null ? '' :
+  new Date(secs * 1000).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
+
+// 20261225-073600-123 -> fecha legible
+function stampDate(s) {
+  const [, y, mo, d, h, mi, se] = s.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/) || [];
+  return y ? date(new Date(y, mo - 1, d, h, mi, se) / 1000) : s;
+}
+
+function uptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`;
+}
+
+function ask(title, lines, yes, danger = false) {
+  const d = $('#ask');
+  d.querySelector('h3').textContent = title;
+  d.querySelector('.ask-body').replaceChildren(
+    ...lines.map((l) => (typeof l === 'string' ? el('p', { textContent: l }) : l)));
+  const button = d.querySelector('[value=yes]');
+  button.textContent = yes;
+  button.className = danger ? 'danger' : 'primary';
+  d.returnValue = 'no';
+  d.showModal();
+  return new Promise((done) => d.addEventListener('close', () => done(d.returnValue === 'yes'), { once: true }));
+}
+
+// ---------- Sesión ----------
+
+function showLogin() {
+  clearTimeout(timer);
+  closeLog();
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  $('#panel').hidden = true;
+  $('#login').hidden = false;
+  $('#login input').focus();
+}
+
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.target, error = form.querySelector('.form-error'), button = form.querySelector('button');
+  error.textContent = '';
+  button.disabled = true;
+  try {
+    await api('/login', 'POST', { password: form.password.value });
+    form.reset();
+    $('#login').hidden = true;
+    current = null;
+    refresh();
+  } catch (err) {
+    error.textContent = err.message;
+  }
+  button.disabled = false;
+});
+
+$('#logout').onclick = attempt(async () => { await api('/logout', 'POST'); showLogin(); });
+
+// ---------- Lista y detalle ----------
+
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    instances = await api('/instances');
+    $('#panel').hidden = false;
+    $('#login').hidden = true;
+    render();
+  } catch (e) {
+    if (!$('#login').hidden) return;
+    toast(e.message);
+  }
+  clearTimeout(timer);
+  timer = setTimeout(refresh, instances.some((i) => i.op?.running) ? 800 : 3000);
+}
+
+const selected = () => instances.find((i) => i.id === current);
+
+function stateText(i) {
+  if (i.op?.running) return i.op.kind;
+  return i.running ? 'Encendido' : 'Detenido';
+}
+
+function render() {
+  if (!selected()) select(instances[0]?.id ?? null, false);
+  $('#list').replaceChildren(...instances.map((i) => {
+    const ports = (i.server?.connectors || []).map((c) => c.port).join(', ');
+    const button = el('button', { className: 'item' },
+      el('span', { className: `dot ${i.op?.running ? 'busy' : i.running ? 'on' : ''}` }),
+      el('span', { className: 'item-text' },
+        el('strong', { textContent: i.config.name }),
+        el('small', { textContent: [stateText(i), ports].filter(Boolean).join(' · ') })));
+    if (i.id === current) button.setAttribute('aria-current', 'true');
+    button.onclick = () => select(i.id);
+    return button;
+  }));
+  $('#empty').hidden = instances.length > 0;
+  $('#detail').hidden = instances.length === 0;
+  const i = selected();
+  if (i) renderDetail(i);
+}
+
+function renderDetail(i) {
+  const busy = !!i.op?.running;
+  $('#name').textContent = i.config.name;
+  const http = i.server?.connectors.map((c) => `${c.kind.toUpperCase()} ${c.port}`).join(', ');
+  $('#facts').textContent = [
+    stateText(i),
+    i.version && `Tomcat ${i.version}`,
+    http,
+    i.proc && `${size(i.proc.memory)} de memoria`,
+    i.proc && `encendido hace ${uptime(i.proc.uptime)}`,
+    i.proc && `PID ${i.proc.pid}`,
+    i.config.service && `servicio ${i.config.service}`,
+  ].filter(Boolean).join(' · ');
+  $('#warnings').replaceChildren(...i.warnings.map((w) => el('p', { className: 'notice warn', textContent: w })));
+
+  const buttons = { start: !i.running, restart: i.running, stop: i.running };
+  for (const [what, show] of Object.entries(buttons)) {
+    const b = $(`[data-do=${what}]`);
+    b.hidden = !show;
+    b.disabled = busy;
+  }
+  $('#new-war').disabled = $('#edit').disabled = busy || uploading;
+  document.querySelectorAll('#apps button, #apps select').forEach((b) => (b.disabled = busy || uploading));
+
+  if (!uploading) renderOp(i);
+  const key = [i.id, busy, i.op?.kind, i.op?.outcome, i.op?.message].join('|');
+  if (key !== appsKey && !busy) {
+    appsKey = key;
+    loadApps(i.id);
+    loadLogFiles(i.id);
+  }
+}
+
+function renderOp(i) {
+  const box = $('#op'), op = i.op;
+  if (op?.running) delete dismissed[i.id];
+  if (!op || dismissed[i.id]) { box.hidden = true; box.dataset.key = ''; return; }
+  const key = JSON.stringify([i.id, op]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.hidden = false;
+  box.className = `op ${op.running ? 'busy' : op.outcome}`;
+  const last = op.steps.length - 1;
+  const parts = [el('strong', { textContent: op.kind })];
+  if (op.running) {
+    parts.push(el('ol', {}, ...op.steps.map((s, n) =>
+      el('li', { textContent: s, className: n === last ? 'now' : 'done' }))));
+  } else {
+    parts.push(el('p', { textContent: op.message }));
+    const row = el('div', { className: 'op-buttons' });
+    if (op.rollback && op.outcome !== 'ok') {
+      const [app, stamp] = op.rollback;
+      row.append(el('button', { textContent: 'Volver a la versión anterior', onclick: () => restore(app, stamp) }));
+    }
+    if (op.outcome === 'error' && i.running && !i.config.service && op.message.includes('forzar')) {
+      row.append(el('button', { className: 'danger', textContent: 'Forzar cierre', onclick: () => act('kill') }));
+    }
+    row.append(el('button', { className: 'link', textContent: 'Cerrar aviso', onclick: () => {
+      dismissed[i.id] = true;
+      renderOp(selected());
+    } }));
+    parts.push(row);
+  }
+  box.replaceChildren(...parts);
+}
+
+function select(id, draw = true) {
+  if (id === current) return;
+  current = id;
+  appsKey = '';
+  closeLog();
+  $('#apps').replaceChildren();
+  $('#log-file').replaceChildren();
+  $('#log-filter').value = '';
+  if (draw) render();
+}
+
+const act = attempt(async (what) => {
+  const i = selected(), name = i.config.name;
+  const texts = {
+    stop: [`¿Detener ${name}?`, ['Todas sus aplicaciones dejarán de responder hasta que lo inicies otra vez.'], 'Detener'],
+    restart: [`¿Reiniciar ${name}?`, ['Sus aplicaciones no responderán mientras reinicia, y las sesiones abiertas pueden perderse.'], 'Reiniciar'],
+    kill: [`¿Forzar el cierre de ${name}?`, ['El proceso se corta de inmediato. Lo que las aplicaciones estén guardando en este momento puede quedar a medias.'], 'Forzar cierre', true],
+  };
+  if (texts[what] && !(await ask(...texts[what]))) return;
+  await api(`/instances/${i.id}/action/${what}`, 'POST');
+  await refresh();
+});
+document.querySelectorAll('[data-do]').forEach((b) => (b.onclick = () => act(b.dataset.do)));
+
+// ---------- Aplicaciones ----------
+
+const loadApps = attempt(async (id) => {
+  const list = await api(`/instances/${id}/apps`);
+  if (id !== current) return;
+  const i = selected();
+  const http = i.server?.connectors.find((c) => c.kind === 'http');
+  const rows = list.map((a) => {
+    const name = i.running && http
+      ? el('a', { textContent: a.name, href: `http://${location.hostname}:${http.port}${a.url}`, target: '_blank', rel: 'noopener' })
+      : el('span', { textContent: a.name });
+    const actions = el('td', { className: 'row-actions' });
+    if (a.backups.length) {
+      const pick = el('select', { ariaLabel: `Restaurar ${a.name}` },
+        el('option', { value: '', textContent: 'Restaurar…' }),
+        ...a.backups.map((b) => el('option', { value: b, textContent: stampDate(b) })));
+      pick.onchange = () => { const v = pick.value; pick.value = ''; if (v) restore(a.name, v); };
+      actions.append(pick);
+    }
+    actions.append(el('button', { textContent: 'Actualizar', onclick: () => pickWar(a.name) }));
+    return el('tr', {}, el('td', {}, name), el('td', { textContent: size(a.size) }),
+      el('td', { textContent: date(a.modified) }), actions);
+  });
+  $('#apps').replaceChildren(...(rows.length ? rows
+    : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Aún no hay aplicaciones. Sube un WAR para empezar.' }))]));
+});
+
+let warTarget = null;
+function pickWar(app) {
+  warTarget = app;
+  $('#file').value = '';
+  $('#file').click();
+}
+$('#new-war').onclick = () => pickWar(null);
+$('#file').onchange = attempt(async () => {
+  const file = $('#file').files[0], id = current;
+  if (!file) return;
+  if (!/\.war$/i.test(file.name)) throw new Error('Elige un archivo .war.');
+  const staged = await uploadWar(id, warTarget ?? file.name.replace(/\.war$/i, ''), file);
+  const i = instances.find((x) => x.id === id);
+  if (!i) return;
+  const lines = [
+    `${file.name} (${size(staged.size)}) se instalará como ${staged.app}.`,
+    staged.current
+      ? `Reemplaza la versión del ${date(staged.current.modified)}. Se guardará un respaldo para poder volver.`
+      : 'Es una aplicación nueva en esta instancia.',
+  ];
+  if (i.running) lines.push('Tomcat se reiniciará: todas las aplicaciones de esta instancia dejarán de responder por un momento.');
+  lines.push(...staged.warnings.map((w) => el('p', { className: 'notice warn', textContent: w })));
+  const yes = await ask(`¿Desplegar ${staged.app} en ${i.config.name}?`, lines, 'Desplegar');
+  await api(`/instances/${id}/upload/${staged.token}`, yes ? 'POST' : 'DELETE');
+  await refresh();
+});
+
+// XMLHttpRequest porque fetch no informa el avance de la subida.
+function uploadWar(id, app, file) {
+  const box = $('#op'), bar = el('progress', { max: 100, value: 0 }), text = el('p', { textContent: `Subiendo ${file.name}` });
+  uploading = true;
+  box.hidden = false;
+  box.className = 'op busy';
+  box.dataset.key = '';
+  const xhr = new XMLHttpRequest();
+  box.replaceChildren(text, bar, el('button', { className: 'link', textContent: 'Cancelar', onclick: () => xhr.abort() }));
+  render();
+  return new Promise((ok, fail) => {
+    xhr.open('PUT', `/api/instances/${id}/upload?app=${encodeURIComponent(app)}`);
+    xhr.setRequestHeader('x-panel', '1');
+    xhr.upload.onprogress = (e) => {
+      bar.value = (e.loaded / e.total) * 100;
+      if (e.loaded === e.total) text.textContent = `Revisando ${file.name}`;
+    };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* sin detalle */ }
+      if (xhr.status === 401) showLogin();
+      xhr.status === 200 ? ok(data) : fail(new Error(data.error || `Error ${xhr.status}`));
+    };
+    xhr.onerror = () => fail(new Error('La subida se interrumpió.'));
+    xhr.onabort = () => fail(new Error('Subida cancelada.'));
+    xhr.send(file);
+  }).finally(() => { uploading = false; box.hidden = true; box.dataset.key = ''; if (selected()) render(); });
+}
+
+const restore = attempt(async (app, stamp) => {
+  const i = selected();
+  const lines = [`Volverá la versión que se guardó el ${stampDate(stamp)}. La actual también se respaldará.`];
+  if (i.running) lines.push('Tomcat se reiniciará: todas las aplicaciones de esta instancia dejarán de responder por un momento.');
+  if (!(await ask(`¿Restaurar ${app} en ${i.config.name}?`, lines, 'Restaurar'))) return;
+  await api(`/instances/${i.id}/restore`, 'POST', { app, backup: stamp });
+  await refresh();
+});
+
+// ---------- Consola ----------
+
+const log = $('#log');
+let follow = true;
+
+const loadLogFiles = attempt(async (id) => {
+  const data = await api(`/instances/${id}/logs`);
+  if (id !== current) return;
+  const pick = $('#log-file'), before = pick.value;
+  pick.replaceChildren(...data.files.map((f) => el('option', { value: f, textContent: f })));
+  pick.value = data.files.includes(before) && stream ? before : data.default ?? '';
+  if (!pick.value) log.replaceChildren(el('div', { className: 'muted', textContent: 'Todavía no hay logs. Aparecerán cuando inicies Tomcat.' }));
+  else if (!stream || pick.value !== before) openLog();
+});
+
+function closeLog() {
+  stream?.close();
+  stream = null;
+  log.replaceChildren();
+}
+
+function openLog() {
+  closeLog();
+  const file = $('#log-file').value;
+  if (!file) return;
+  follow = true;
+  stream = new EventSource(`/api/instances/${current}/logs/stream?file=${encodeURIComponent(file)}`);
+  stream.onopen = () => log.replaceChildren(); // al reconectar, el servidor reenvía el final del archivo
+  stream.onmessage = (e) => addLines(JSON.parse(e.data));
+}
+
+let level = '';
+function addLines(lines) {
+  const filter = $('#log-filter').value.toLowerCase();
+  const nodes = lines.map((text) => {
+    // Las trazas de Java heredan el nivel de la línea que las originó.
+    if (!/^\s|^Caused by|^java\.|^org\./.test(text)) {
+      level = /\b(SEVERE|GRAVE|ERROR|FATAL)\b/.test(text) ? 'error' : /\b(WARNING|ADVERTENCIA|WARN)\b/.test(text) ? 'warn' : '';
+    }
+    const line = el('div', { textContent: text || ' ', className: level });
+    line.hidden = !!filter && !text.toLowerCase().includes(filter);
+    return line;
+  });
+  log.append(...nodes);
+  while (log.childElementCount > MAX_LINES) log.firstChild.remove();
+  if (follow) log.scrollTop = log.scrollHeight;
+}
+
+log.addEventListener('scroll', () => {
+  follow = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  $('#log-bottom').hidden = follow;
+});
+$('#log-bottom').onclick = () => { log.scrollTop = log.scrollHeight; };
+$('#log-file').onchange = openLog;
+$('#log-clear').onclick = () => log.replaceChildren();
+$('#log-filter').oninput = (e) => {
+  const f = e.target.value.toLowerCase();
+  for (const line of log.children) line.hidden = !!f && !line.textContent.toLowerCase().includes(f);
+  if (follow) log.scrollTop = log.scrollHeight;
+};
+
+// ---------- Registrar y editar ----------
+
+const dialog = $('#instance-dialog'), form = $('#instance-form');
+const FIELDS = ['name', 'home', 'base', 'java_home', 'java_opts', 'service'];
+let editing = null;
+
+function openForm(i) {
+  editing = i?.id ?? null;
+  form.reset();
+  form.querySelector('.form-error').textContent = '';
+  form.querySelector('h3').textContent = i ? `Editar ${i.config.name}` : 'Agregar instancia';
+  for (const f of FIELDS) form.elements[f].value = i?.config[f] ?? '';
+  form.querySelector('details').open = FIELDS.slice(2).some((f) => i?.config[f]);
+  $('#remove').hidden = !i;
+  dialog.showModal();
+}
+$('#add').onclick = $('#add-first').onclick = () => openForm(null);
+$('#edit').onclick = () => openForm(selected());
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = Object.fromEntries(FIELDS.map((f) => [f, form.elements[f].value]));
+  try {
+    const { id } = await api(editing ? `/instances/${editing}` : '/instances', editing ? 'PUT' : 'POST', body);
+    dialog.close();
+    current = null;
+    await refresh();
+    select(id);
+  } catch (err) {
+    form.querySelector('.form-error').textContent = err.message;
+  }
+});
+
+$('#remove').onclick = attempt(async () => {
+  const i = selected();
+  dialog.close();
+  if (!(await ask(`¿Quitar ${i.config.name} del panel?`, ['Tomcat, sus archivos y sus respaldos no se tocan. Podrás registrarlo otra vez.'], 'Quitar'))) return;
+  await api(`/instances/${i.id}`, 'DELETE');
+  await refresh();
+});
+
+$('#audit').onclick = attempt(async () => {
+  const rows = await api('/audit');
+  const names = { ok: 'Correcto', warn: 'Con aviso', error: 'Error' };
+  $('#audit-rows').replaceChildren(...rows.map((r) => el('tr', {},
+    el('td', { textContent: r.time }), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
+    el('td', { className: r.result }, names[r.result] ?? r.result, r.detail ? el('small', { textContent: r.detail }) : null))));
+  $('#audit-dialog').showModal();
+});
+
+document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
+
+refresh();

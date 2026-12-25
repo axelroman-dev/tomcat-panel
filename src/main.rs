@@ -1,0 +1,736 @@
+mod deploy;
+mod tomcat;
+
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
+use axum::{
+    body::Body,
+    extract::{Path, Query, Request, State},
+    http::{header, HeaderMap, Method, StatusCode},
+    middleware::{self, Next},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::{get, post, put},
+    Json, Router,
+};
+use futures_util::StreamExt;
+use rand::{distributions::Alphanumeric, Rng};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    fs,
+    io::{Read, Seek, SeekFrom, Write},
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::io::AsyncWriteExt;
+use tomcat::{Health, Instance};
+
+const SESSION: Duration = Duration::from_secs(12 * 3600);
+const STAGED_FOR: Duration = Duration::from_secs(3600);
+const MAX_WAR: u64 = 2 * 1024 * 1024 * 1024;
+const LOG_TAIL: u64 = 128 * 1024;
+
+// ---------- Estado ----------
+
+#[derive(Default, Serialize, Deserialize)]
+struct Config {
+    password_hash: String,
+    #[serde(default)]
+    instances: Vec<Instance>,
+}
+
+#[derive(Clone, Default, Serialize)]
+struct Op {
+    kind: String,
+    steps: Vec<String>,
+    running: bool,
+    /// ok, warn o error cuando termina
+    outcome: String,
+    message: String,
+    /// App y respaldo a los que se puede volver
+    rollback: Option<(String, String)>,
+}
+
+struct Staged {
+    instance: String,
+    app: String,
+    path: PathBuf,
+    at: Instant,
+}
+
+struct App {
+    dir: PathBuf,
+    config: Mutex<Config>,
+    sessions: Mutex<HashMap<String, Instant>>,
+    ops: Mutex<HashMap<String, Op>>,
+    staged: Mutex<HashMap<String, Staged>>,
+    audit: Mutex<()>,
+    login: tokio::sync::Mutex<()>,
+}
+
+type Shared = Arc<App>;
+
+struct Fail(StatusCode, String);
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<String> for Fail {
+    fn from(e: String) -> Self {
+        Fail(StatusCode::BAD_REQUEST, e)
+    }
+}
+
+type Res<T> = Result<T, Fail>;
+
+fn random(len: usize) -> String {
+    rand::thread_rng().sample_iter(&Alphanumeric).take(len).map(char::from).collect()
+}
+
+impl App {
+    fn instance(&self, id: &str) -> Res<Instance> {
+        let config = self.config.lock().unwrap();
+        config
+            .instances
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .ok_or(Fail(StatusCode::NOT_FOUND, "Esa instancia ya no está registrada.".into()))
+    }
+
+    fn save(&self, config: &Config) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(config).unwrap();
+        let temp = self.dir.join("config.json.tmp");
+        write_private(&temp, &text)
+            .and_then(|_| fs::rename(&temp, self.dir.join("config.json")))
+            .map_err(|e| format!("No pude guardar la configuración: {e}"))
+    }
+
+    fn log_action(&self, instance: &str, action: &str, result: &str, detail: &str) {
+        let line = json!({
+            "time": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            "instance": instance, "action": action, "result": result, "detail": detail,
+        });
+        let _guard = self.audit.lock().unwrap();
+        let file = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("audit.log"));
+        if let Err(e) = file.and_then(|mut f| writeln!(f, "{line}")) {
+            eprintln!("No pude escribir el registro de acciones: {e}");
+        }
+    }
+
+    fn clean_staged(&self) {
+        self.staged.lock().unwrap().retain(|_, s| {
+            let keep = s.at.elapsed() < STAGED_FOR;
+            if !keep {
+                let _ = fs::remove_file(&s.path);
+            }
+            keep
+        });
+    }
+}
+
+fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(text.as_bytes())
+}
+
+/// Publica el avance de una operación para que la interfaz lo muestre.
+pub struct Reporter {
+    app: Shared,
+    id: String,
+}
+
+impl Reporter {
+    fn edit(&self, f: impl FnOnce(&mut Op)) {
+        if let Some(op) = self.app.ops.lock().unwrap().get_mut(&self.id) {
+            f(op);
+        }
+    }
+    pub fn step(&self, text: &str) {
+        self.edit(|op| op.steps.push(text.into()));
+    }
+    pub fn rollback(&self, app: &str, stamp: &str) {
+        self.edit(|op| op.rollback = Some((app.into(), stamp.into())));
+    }
+}
+
+/// Lanza una operación en segundo plano. Solo se permite una a la vez por instancia.
+fn run_op<F, Fut>(app: &Shared, inst: Instance, kind: String, work: F) -> Res<Json<Value>>
+where
+    F: FnOnce(Instance, Arc<Reporter>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Health, String>> + Send + 'static,
+{
+    {
+        let mut ops = app.ops.lock().unwrap();
+        if ops.get(&inst.id).is_some_and(|o| o.running) {
+            return Err(Fail(StatusCode::CONFLICT, "Hay otra operación en curso en esta instancia.".into()));
+        }
+        ops.insert(inst.id.clone(), Op { kind: kind.clone(), running: true, ..Default::default() });
+    }
+    let rep = Arc::new(Reporter { app: app.clone(), id: inst.id.clone() });
+    let name = inst.name.clone();
+    // Tarea anidada: si algo entra en pánico, la instancia no se queda bloqueada.
+    let task = tokio::spawn(work(inst, rep.clone()));
+    tokio::spawn(async move {
+        let result = task.await.unwrap_or_else(|_| Err("Error interno del panel.".into()));
+        let (outcome, message) = match result {
+            Ok(Health::Ok(m)) => ("ok", m),
+            Ok(Health::Warn(m)) => ("warn", m),
+            Err(m) => ("error", m),
+        };
+        rep.app.log_action(&name, &kind, outcome, &message);
+        rep.edit(|op| {
+            op.running = false;
+            op.outcome = outcome.into();
+            op.message = message;
+        });
+    });
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Sesión ----------
+
+fn session_of(headers: &HeaderMap) -> Option<String> {
+    let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
+    cookies.split(';').find_map(|c| c.trim().strip_prefix("panel=").map(String::from))
+}
+
+async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    // Un formulario de otro sitio no puede mandar este encabezado (CSRF).
+    if req.method() != Method::GET && !req.headers().contains_key("x-panel") {
+        return Fail(StatusCode::FORBIDDEN, "Petición rechazada.".into()).into_response();
+    }
+    if req.uri().path() != "/login" /* ya sin el prefijo /api */ {
+        let valid = session_of(req.headers()).is_some_and(|token| {
+            let mut sessions = app.sessions.lock().unwrap();
+            sessions.retain(|_, at| at.elapsed() < SESSION);
+            sessions.contains_key(&token)
+        });
+        if !valid {
+            return Fail(StatusCode::UNAUTHORIZED, "Inicia sesión.".into()).into_response();
+        }
+    }
+    next.run(req).await
+}
+
+#[derive(Deserialize)]
+struct Login {
+    password: String,
+}
+
+async fn login(State(app): State<Shared>, Json(body): Json<Login>) -> Res<Response> {
+    // De uno en uno y con pausa al fallar, para frenar intentos por fuerza bruta.
+    let _turn = app.login.lock().await;
+    let hash = app.config.lock().unwrap().password_hash.clone();
+    let ok = tokio::task::spawn_blocking(move || {
+        PasswordHash::new(&hash)
+            .is_ok_and(|h| Argon2::default().verify_password(body.password.as_bytes(), &h).is_ok())
+    })
+    .await
+    .unwrap_or(false);
+    if !ok {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        app.log_action("", "Inicio de sesión", "error", "Contraseña incorrecta");
+        return Err(Fail(StatusCode::UNAUTHORIZED, "Contraseña incorrecta.".into()));
+    }
+    let token = random(48);
+    app.sessions.lock().unwrap().insert(token.clone(), Instant::now());
+    app.log_action("", "Inicio de sesión", "ok", "");
+    let cookie = format!("panel={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", SESSION.as_secs());
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+}
+
+async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Json<Value> {
+    if let Some(token) = session_of(&headers) {
+        app.sessions.lock().unwrap().remove(&token);
+    }
+    Json(json!({ "ok": true }))
+}
+
+// ---------- Instancias ----------
+
+async fn list_instances(State(app): State<Shared>) -> Json<Value> {
+    let instances = app.config.lock().unwrap().instances.clone();
+    let mut services = HashMap::new();
+    for i in instances.iter().filter(|i| !i.service.is_empty()) {
+        services.insert(i.id.clone(), tomcat::service_running(&i.service).await);
+    }
+    let ops = app.ops.lock().unwrap().clone();
+    let rows = tokio::task::spawn_blocking(move || {
+        let procs = tomcat::scan();
+        let xmls: Vec<_> = instances.iter().map(|i| i.server_xml()).collect();
+        let ports = |x: &tomcat::ServerXml| -> Vec<u16> {
+            x.connectors.iter().map(|c| c.port).chain(x.shutdown).collect()
+        };
+        instances
+            .iter()
+            .enumerate()
+            .map(|(n, i)| {
+                let proc = tomcat::find_in(&procs, i);
+                let mut warnings = Vec::new();
+                match &xmls[n] {
+                    Err(e) => warnings.push(e.clone()),
+                    Ok(mine) => {
+                        for (m, other) in xmls.iter().enumerate().filter(|(m, _)| *m != n) {
+                            let Ok(other) = other else { continue };
+                            for p in ports(mine).iter().filter(|p| ports(other).contains(p)) {
+                                warnings.push(format!(
+                                    "Comparte el puerto {p} con {}: no pueden estar encendidas a la vez.",
+                                    instances[m].name
+                                ));
+                            }
+                        }
+                    }
+                }
+                let row = json!({
+                    "id": i.id, "config": i, "version": i.version(),
+                    "server": xmls[n].as_ref().ok(), "warnings": warnings,
+                    "running": services.get(&i.id).copied().unwrap_or(proc.is_some()),
+                    "proc": proc, "op": ops.get(&i.id),
+                });
+                (i.clone(), row)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let rows = futures_util::future::join_all(rows.into_iter().map(|(inst, mut row)| async move {
+        let busy = row["op"]["running"].as_bool().unwrap_or(false);
+        if row["running"] == json!(false) && !busy {
+            if let (Some(w), Some(list)) = (tomcat::unknown_owner(&inst).await, row["warnings"].as_array_mut()) {
+                list.push(json!(w));
+            }
+        }
+        row
+    }))
+    .await;
+    Json(json!(rows))
+}
+
+fn tidy(mut i: Instance) -> Instance {
+    for f in [&mut i.name, &mut i.home, &mut i.base, &mut i.java_home, &mut i.java_opts, &mut i.service] {
+        *f = f.trim().to_string();
+    }
+    i
+}
+
+async fn save_instance(app: Shared, id: Option<String>, body: Instance) -> Res<Json<Value>> {
+    let mut inst = tidy(body);
+    inst.validate()?;
+    if let Some(id) = &id {
+        app.instance(id)?;
+        if app.ops.lock().unwrap().get(id).is_some_and(|o| o.running) {
+            return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
+        }
+    }
+    inst.id = id.clone().unwrap_or_else(|| random(10));
+    let real = |i: &Instance| fs::canonicalize(i.base_dir()).unwrap_or(i.base_dir());
+    let mut config = app.config.lock().unwrap();
+    if let Some(other) = config.instances.iter().find(|o| o.id != inst.id && real(o) == real(&inst)) {
+        return Err(format!("Esa carpeta ya está registrada como {}.", other.name).into());
+    }
+    match config.instances.iter_mut().find(|o| o.id == inst.id) {
+        Some(slot) => *slot = inst.clone(),
+        None => config.instances.push(inst.clone()),
+    }
+    app.save(&config)?;
+    drop(config);
+    app.log_action(&inst.name, if id.is_some() { "Editar instancia" } else { "Registrar instancia" }, "ok", "");
+    Ok(Json(json!({ "id": inst.id })))
+}
+
+async fn add_instance(State(app): State<Shared>, Json(body): Json<Instance>) -> Res<Json<Value>> {
+    save_instance(app, None, body).await
+}
+
+async fn edit_instance(State(app): State<Shared>, Path(id): Path<String>, Json(body): Json<Instance>) -> Res<Json<Value>> {
+    save_instance(app, Some(id), body).await
+}
+
+/// Solo la quita del panel: no toca los archivos ni el proceso.
+async fn remove_instance(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if app.ops.lock().unwrap().get(&id).is_some_and(|o| o.running) {
+        return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
+    }
+    let mut config = app.config.lock().unwrap();
+    config.instances.retain(|i| i.id != id);
+    app.save(&config)?;
+    drop(config);
+    app.ops.lock().unwrap().remove(&id);
+    app.log_action(&inst.name, "Quitar instancia", "ok", "");
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn action(State(app): State<Shared>, Path((id, what)): Path<(String, String)>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let kind = match what.as_str() {
+        "start" => "Iniciar",
+        "stop" => "Detener",
+        "restart" => "Reiniciar",
+        "kill" => "Forzar cierre",
+        _ => return Err(Fail(StatusCode::NOT_FOUND, "Acción desconocida.".into())),
+    };
+    run_op(&app, inst, kind.into(), move |inst, rep| async move {
+        if what == "kill" {
+            rep.step("Cerrando el proceso");
+            tomcat::kill(&inst).await?;
+            return Ok(Health::Ok("Proceso cerrado.".into()));
+        }
+        if what != "start" {
+            rep.step("Deteniendo Tomcat");
+            tomcat::stop(&inst).await?;
+            if what == "stop" {
+                return Ok(Health::Ok("Tomcat detenido.".into()));
+            }
+        }
+        rep.step("Iniciando Tomcat");
+        let started = tomcat::start(&inst).await?;
+        tomcat::wait_ready(&inst, &started, None).await
+    })
+}
+
+// ---------- Aplicaciones ----------
+
+async fn apps(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    Ok(Json(json!(deploy::list_apps(&app.instance(&id)?)?)))
+}
+
+#[derive(Deserialize)]
+struct Upload {
+    app: String,
+}
+
+/// Paso 1: recibe y revisa el WAR, sin tocar Tomcat. Devuelve lo que hay que confirmar.
+async fn upload(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Query(q): Query<Upload>,
+    body: Body,
+) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&q.app) {
+        return Err("El nombre de la app solo puede llevar letras, números, punto, guion, guion bajo y #.".to_string().into());
+    }
+    app.clean_staged();
+    let token = random(32);
+    let path = app.dir.join("staging").join(format!("{token}.war"));
+    let received = receive(body, &path).await;
+    let checked = match received {
+        Ok(size) => {
+            let (path, version) = (path.clone(), inst.version());
+            tokio::task::spawn_blocking(move || deploy::inspect_war(&path, version.as_deref()))
+                .await
+                .unwrap_or_else(|_| Err("No pude revisar el WAR.".into()))
+                .map(|warnings| (size, warnings))
+        }
+        Err(e) => Err(e),
+    };
+    let (size, warnings) = match checked {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            return Err(e.into());
+        }
+    };
+    let current = deploy::list_apps(&inst)?.into_iter().find(|a| a.name == q.app);
+    let staged = Staged { instance: id, app: q.app.clone(), path, at: Instant::now() };
+    app.staged.lock().unwrap().insert(token.clone(), staged);
+    Ok(Json(json!({ "token": token, "app": q.app, "size": size, "warnings": warnings, "current": current })))
+}
+
+async fn receive(body: Body, path: &std::path::Path) -> Result<u64, String> {
+    let disk = |e: std::io::Error| format!("No pude guardar el archivo: {e}");
+    let mut file = tokio::fs::File::create(path).await.map_err(disk)?;
+    let mut stream = body.into_data_stream();
+    let mut size = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "La subida se interrumpió.".to_string())?;
+        size += chunk.len() as u64;
+        if size > MAX_WAR {
+            return Err("El archivo supera el límite de 2 GB.".into());
+        }
+        file.write_all(&chunk).await.map_err(disk)?;
+    }
+    file.flush().await.map_err(disk)?;
+    Ok(size)
+}
+
+fn take_staged(app: &Shared, token: &str, id: &str) -> Res<Staged> {
+    let mut staged = app.staged.lock().unwrap();
+    if staged.get(token).is_some_and(|s| s.instance == id) {
+        return Ok(staged.remove(token).unwrap());
+    }
+    Err("La subida caducó. Vuelve a subir el WAR.".to_string().into())
+}
+
+async fn discard(State(app): State<Shared>, Path((id, token)): Path<(String, String)>) -> Res<Json<Value>> {
+    let staged = take_staged(&app, &token, &id)?;
+    let _ = fs::remove_file(staged.path);
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Paso 2: despliega lo que la persona ya confirmó.
+async fn confirm(State(app): State<Shared>, Path((id, token)): Path<(String, String)>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let staged = take_staged(&app, &token, &id)?;
+    let war = staged.path.clone();
+    let result = run_op(&app, inst, format!("Desplegar {}", staged.app), move |inst, rep| async move {
+        let source = deploy::Source::War(staged.path.clone());
+        let result = deploy::install(&inst, &rep, &staged.app, source).await;
+        let _ = fs::remove_file(&staged.path);
+        result
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(war);
+    }
+    result
+}
+
+#[derive(Deserialize)]
+struct Restore {
+    app: String,
+    backup: String,
+}
+
+async fn restore(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<Restore>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&b.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    run_op(&app, inst, format!("Restaurar {}", b.app), move |inst, rep| async move {
+        deploy::install(&inst, &rep, &b.app, deploy::Source::Backup(b.backup)).await
+    })
+}
+
+// ---------- Logs ----------
+
+fn log_files(inst: &Instance) -> Vec<String> {
+    let mut files: Vec<_> = fs::read_dir(inst.logs_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let meta = fs::metadata(e.path()).ok().filter(|m| m.is_file())?;
+            let name = e.file_name().into_string().ok()?;
+            (!name.ends_with(".gz") && !name.ends_with(".zip")).then_some((meta.modified().ok()?, name))
+        })
+        .collect();
+    files.sort_by(|a, b| b.cmp(a));
+    files.into_iter().map(|(_, n)| n).collect()
+}
+
+async fn logs(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let files = log_files(&inst);
+    // Con servicio, la consola del panel puede existir de antes pero ya no se escribe.
+    let main = if inst.service.is_empty() { &[tomcat::CONSOLE_LOG, "catalina.out"][..] } else { &["catalina.out"][..] };
+    let default = main.iter().find_map(|m| files.iter().find(|f| f == m)).or(files.first());
+    Ok(Json(json!({ "files": files, "default": default })))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    file: String,
+}
+
+async fn log_stream(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Query(q): Query<LogQuery>,
+) -> Res<impl IntoResponse> {
+    let inst = app.instance(&id)?;
+    // Solo nombres que salen del listado: no se puede pedir otra ruta.
+    if !log_files(&inst).contains(&q.file) {
+        return Err(Fail(StatusCode::NOT_FOUND, "Ese log no existe.".into()));
+    }
+    let path = inst.logs_dir().join(&q.file);
+    let stream = async_stream::stream! {
+        let mut pos = fs::metadata(&path).map(|m| m.len()).unwrap_or(0).saturating_sub(LOG_TAIL);
+        let mut skip_partial = pos > 0;
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if len < pos { // se vació o se rotó
+                pos = 0;
+                pending.clear();
+            }
+            if len > pos {
+                let mut chunk = Vec::new();
+                let read = fs::File::open(&path).and_then(|mut f| {
+                    f.seek(SeekFrom::Start(pos))?;
+                    f.take(LOG_TAIL).read_to_end(&mut chunk)
+                });
+                if let Ok(n) = read {
+                    pos += n as u64;
+                    pending.extend(chunk);
+                    // Una línea a medias espera al resto, salvo que sea enorme.
+                    let cut = match pending.iter().rposition(|b| *b == b'\n') {
+                        Some(i) => i + 1,
+                        None if pending.len() > LOG_TAIL as usize => pending.len(),
+                        None => 0,
+                    };
+                    let done: Vec<u8> = pending.drain(..cut).collect();
+                    let text = String::from_utf8_lossy(&done);
+                    let mut lines: Vec<&str> = text.lines().collect();
+                    if skip_partial && !lines.is_empty() {
+                        lines.remove(0);
+                        skip_partial = false;
+                    }
+                    if !lines.is_empty() {
+                        yield Ok::<_, Infallible>(Event::default().data(json!(lines).to_string()));
+                    }
+                    if pos < len {
+                        continue;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+async fn audit(State(app): State<Shared>) -> Json<Value> {
+    let text = fs::read_to_string(app.dir.join("audit.log")).unwrap_or_default();
+    let rows: Vec<Value> = text.lines().rev().take(200).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    Json(json!(rows))
+}
+
+// ---------- Arranque ----------
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    let csp = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+    h.insert(header::CONTENT_SECURITY_POLICY, csp.parse().unwrap());
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    res
+}
+
+fn asset(mime: &'static str, text: &'static str) -> axum::routing::MethodRouter<Shared> {
+    get(move || async move { ([(header::CONTENT_TYPE, mime)], text) })
+}
+
+fn new_password(config: &mut Config) -> String {
+    let password = random(16);
+    let salt = SaltString::generate(&mut OsRng);
+    config.password_hash = Argon2::default().hash_password(password.as_bytes(), &salt).unwrap().to_string();
+    password
+}
+
+const HELP: &str = "tomcat-panel [opciones]
+
+  --bind IP:PUERTO    dónde escucha (por defecto 127.0.0.1:9090)
+  --data CARPETA      dónde guarda su configuración (por defecto ./panel-data)
+  --reset-password    genera una contraseña nueva y termina
+  --help              muestra esta ayuda";
+
+fn die(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1)
+}
+
+#[tokio::main]
+async fn main() {
+    let mut bind: SocketAddr = "127.0.0.1:9090".parse().unwrap();
+    let mut dir = PathBuf::from("panel-data");
+    let mut reset = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--bind" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(v) => bind = v,
+                None => die("--bind necesita una dirección como 127.0.0.1:9090"),
+            },
+            "--data" => dir = args.next().map(PathBuf::from).unwrap_or_else(|| die("--data necesita una carpeta")),
+            "--reset-password" => reset = true,
+            "--help" | "-h" => return println!("{HELP}"),
+            other => die(&format!("Opción desconocida: {other}\n\n{HELP}")),
+        }
+    }
+
+    let staging = dir.join("staging");
+    let _ = fs::remove_dir_all(&staging); // subidas sin confirmar de la vez anterior
+    if let Err(e) = fs::create_dir_all(&staging) {
+        die(&format!("No pude crear {}: {e}", staging.display()));
+    }
+    let file = dir.join("config.json");
+    let mut config = match fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text)
+            .unwrap_or_else(|e| die(&format!("{} está dañado: {e}", file.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(e) => die(&format!("No pude leer {}: {e}", file.display())),
+    };
+    let password = (reset || config.password_hash.is_empty()).then(|| new_password(&mut config));
+    let app = Arc::new(App {
+        dir,
+        config: Mutex::new(config),
+        sessions: Default::default(),
+        ops: Default::default(),
+        staged: Default::default(),
+        audit: Default::default(),
+        login: Default::default(),
+    });
+    if let Some(password) = password {
+        let saved = app.save(&app.config.lock().unwrap());
+        if let Err(e) = saved {
+            die(&e);
+        }
+        println!("\n  Contraseña del panel: {password}\n  Guárdala: no se volverá a mostrar.\n");
+    }
+    if reset {
+        return println!("Si el panel está abierto, reinícialo para usarla.");
+    }
+
+    let api = Router::new()
+        .route("/login", post(login))
+        .route("/logout", post(logout))
+        .route("/audit", get(audit))
+        .route("/instances", get(list_instances).post(add_instance))
+        .route("/instances/{id}", put(edit_instance).delete(remove_instance))
+        .route("/instances/{id}/action/{what}", post(action))
+        .route("/instances/{id}/apps", get(apps))
+        .route("/instances/{id}/upload", put(upload))
+        .route("/instances/{id}/upload/{token}", post(confirm).delete(discard))
+        .route("/instances/{id}/restore", post(restore))
+        .route("/instances/{id}/logs", get(logs))
+        .route("/instances/{id}/logs/stream", get(log_stream))
+        .route_layer(middleware::from_fn_with_state(app.clone(), guard));
+    let router = Router::new()
+        .route("/", asset("text/html; charset=utf-8", include_str!("../web/index.html")))
+        .route("/app.js", asset("text/javascript; charset=utf-8", include_str!("../web/app.js")))
+        .route("/style.css", asset("text/css; charset=utf-8", include_str!("../web/style.css")))
+        .nest("/api", api)
+        .layer(middleware::from_fn(security_headers))
+        .with_state(app);
+
+    let listener = match tokio::net::TcpListener::bind(bind).await {
+        Ok(l) => l,
+        Err(e) => die(&format!("No pude escuchar en {bind}: {e}")),
+    };
+    println!("Panel listo en http://{bind}");
+    if !bind.ip().is_loopback() {
+        println!("AVISO: el panel es visible en la red sin cifrar. Ponlo detrás de HTTPS o usa un túnel SSH.");
+    }
+    if let Err(e) = axum::serve(listener, router).await {
+        die(&format!("El servidor web se detuvo: {e}"));
+    }
+}

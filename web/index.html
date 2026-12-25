@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tomcat Panel</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+
+<main id="login" class="login" hidden>
+  <form id="login-form">
+    <h1>Tomcat Panel</h1>
+    <label>Contraseña
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <p class="form-error" role="alert"></p>
+    <button class="primary">Entrar</button>
+    <p class="hint">Se mostró en la terminal la primera vez que abriste el panel. Si la perdiste, ejecuta <code>tomcat-panel --reset-password</code>.</p>
+  </form>
+</main>
+
+<div id="panel" class="panel" hidden>
+  <aside>
+    <h1>Tomcat Panel</h1>
+    <nav id="list" aria-label="Instancias"></nav>
+    <button id="add">Agregar instancia</button>
+    <div class="aside-foot">
+      <button id="audit" class="link">Historial</button>
+      <button id="logout" class="link">Salir</button>
+    </div>
+  </aside>
+
+  <main id="empty" class="empty" hidden>
+    <h2>Registra tu primer Tomcat</h2>
+    <p>Indica la carpeta donde está instalado. El panel detecta su versión, sus puertos y si ya está encendido.</p>
+    <button id="add-first" class="primary">Agregar instancia</button>
+  </main>
+
+  <main id="detail" class="detail" hidden>
+    <header>
+      <div>
+        <h2 id="name"></h2>
+        <p id="facts" class="facts"></p>
+      </div>
+      <div class="actions">
+        <button data-do="start" class="primary">Iniciar</button>
+        <button data-do="restart">Reiniciar</button>
+        <button data-do="stop">Detener</button>
+        <button id="edit" class="link">Editar</button>
+      </div>
+    </header>
+
+    <div id="warnings"></div>
+    <section id="op" class="op" aria-live="polite" hidden></section>
+
+    <section class="apps">
+      <div class="section-head">
+        <h3>Aplicaciones</h3>
+        <button id="new-war">Subir WAR nuevo</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>App</th><th>Tamaño</th><th>Modificada</th><th><span class="sr">Acciones</span></th></tr></thead>
+          <tbody id="apps"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="console">
+      <div class="section-head">
+        <h3>Consola</h3>
+        <select id="log-file" aria-label="Archivo de log"></select>
+        <input id="log-filter" type="search" placeholder="Filtrar líneas" aria-label="Filtrar líneas">
+        <button id="log-clear">Limpiar vista</button>
+      </div>
+      <div id="log" class="log" tabindex="0" aria-label="Salida del log"></div>
+      <button id="log-bottom" class="log-bottom" hidden>Ir a lo más reciente</button>
+    </section>
+  </main>
+</div>
+
+<input id="file" type="file" accept=".war" hidden>
+
+<dialog id="instance-dialog">
+  <form id="instance-form">
+    <h3></h3>
+    <label>Nombre <input name="name" required placeholder="Producción"></label>
+    <label>Carpeta de Tomcat (CATALINA_HOME) <input name="home" required placeholder="/opt/tomcat o C:\tomcat"></label>
+    <details>
+      <summary>Opciones avanzadas</summary>
+      <label>Carpeta de la instancia (CATALINA_BASE)
+        <input name="base" placeholder="Igual que la carpeta de Tomcat">
+        <small>Solo si varias instancias comparten los mismos binarios.</small></label>
+      <label>JAVA_HOME <input name="java_home" placeholder="El del sistema"></label>
+      <label>Opciones de memoria y Java <input name="java_opts" placeholder="-Xms256m -Xmx1024m">
+        <small>Se aplican la próxima vez que inicies con scripts.</small></label>
+      <label>Servicio del sistema <input name="service" placeholder="tomcat10">
+        <small>Si Tomcat ya corre como servicio, escribe su nombre y el panel lo usará en vez de los scripts.</small></label>
+    </details>
+    <p class="form-error" role="alert"></p>
+    <div class="buttons">
+      <button type="button" id="remove" class="danger left">Quitar del panel</button>
+      <button type="button" data-close>Cancelar</button>
+      <button class="primary">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="ask">
+  <form method="dialog">
+    <h3></h3>
+    <div class="ask-body"></div>
+    <div class="buttons">
+      <button value="no">Cancelar</button>
+      <button value="yes" class="primary"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="audit-dialog" class="wide">
+  <h3>Historial</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Fecha</th><th>Instancia</th><th>Acción</th><th>Resultado</th></tr></thead>
+    <tbody id="audit-rows"></tbody>
+  </table></div>
+  <div class="buttons"><button data-close>Cerrar</button></div>
+</dialog>
+
+<div id="toast" class="toast" role="alert" hidden></div>
+</body>
+</html>
