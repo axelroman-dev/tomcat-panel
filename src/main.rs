@@ -292,6 +292,12 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
                 match &xmls[n] {
                     Err(e) => warnings.push(e.clone()),
                     Ok(mine) => {
+                        if cfg!(windows) && mine.shutdown_disabled && i.service.is_empty() {
+                            warnings.push(
+                                "El puerto de apagado está desactivado en conf/server.xml: para detener este Tomcat habrá que forzar el cierre. Actívalo en 127.0.0.1 o instálalo como servicio."
+                                    .to_string(),
+                            );
+                        }
                         for (m, other) in xmls.iter().enumerate().filter(|(m, _)| *m != n) {
                             let Ok(other) = other else { continue };
                             for p in ports(mine).iter().filter(|p| ports(other).contains(p)) {

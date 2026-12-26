@@ -56,6 +56,8 @@ pub struct Connector {
 #[derive(Clone, Serialize)]
 pub struct ServerXml {
     pub shutdown: Option<u16>,
+    /// `<Server port="-1">`: "catalina stop" no puede apagar este Tomcat.
+    pub shutdown_disabled: bool,
     pub connectors: Vec<Connector>,
     pub app_base: PathBuf,
 }
@@ -98,8 +100,12 @@ impl Instance {
         if !self.java_home.is_empty() && !Path::new(&self.java_home).join("bin").is_dir() {
             return Err("JAVA_HOME no contiene una carpeta bin.".into());
         }
+        let (user, name) = split_service(&self.service);
+        if user && cfg!(windows) {
+            return Err("El prefijo user: es solo para unidades de usuario de systemd, en Linux.".into());
+        }
         let valid = |c: char| c.is_ascii_alphanumeric() || "._-@".contains(c);
-        if self.service.starts_with('-') || !self.service.chars().all(valid) {
+        if name.starts_with('-') || !name.chars().all(valid) || (user && name.is_empty()) {
             return Err("El nombre del servicio tiene caracteres no válidos.".into());
         }
         self.server_xml().map(|_| ())
@@ -181,6 +187,7 @@ pub fn parse_server_xml(text: &str, base: &Path) -> Result<ServerXml, String> {
         .unwrap_or("webapps");
     Ok(ServerXml {
         shutdown: port(doc.root_element().attribute("port")),
+        shutdown_disabled: doc.root_element().attribute("port").is_some_and(|p| p.trim() == "-1"),
         connectors,
         app_base: base.join(app_base),
     })
@@ -241,8 +248,20 @@ fn signal(pid: u32, sig: Signal) -> bool {
 
 // ---------- Servicios del sistema ----------
 
-async fn service_cmd(action: &str, name: &str) -> Result<std::process::Output, String> {
+/// "user:tomcat" es la unidad de usuario "tomcat" (systemctl --user). Devuelve (es de usuario, nombre).
+pub fn split_service(service: &str) -> (bool, &str) {
+    match service.strip_prefix("user:") {
+        Some(name) => (true, name),
+        None => (false, service),
+    }
+}
+
+async fn service_cmd(action: &str, service: &str) -> Result<std::process::Output, String> {
+    let (user, name) = split_service(service);
     let mut cmd = Command::new(if cfg!(windows) { "sc.exe" } else { "systemctl" });
+    if user {
+        cmd.arg("--user");
+    }
     cmd.arg(action).arg(name).stdin(Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
@@ -457,6 +476,9 @@ async fn wait_stopped(inst: &Instance, limit: Duration) -> bool {
     false
 }
 
+/// Explica por qué "catalina stop" no puede apagar un Tomcat con el puerto de apagado desactivado.
+pub const SHUTDOWN_DISABLED: &str = "El puerto de apagado está desactivado en conf/server.xml (<Server port=\"-1\">), así que Tomcat no se puede detener con orden. Puedes forzar el cierre, pero corta las aplicaciones de golpe. Para evitarlo, activa el puerto solo en este equipo (<Server port=\"8005\" address=\"127.0.0.1\" ...>) o instala Tomcat como servicio.";
+
 pub async fn stop(inst: &Instance) -> Result<(), String> {
     const STUCK: &str = "No se detuvo en 30 segundos. Puedes forzar el cierre.";
     if !inst.service.is_empty() {
@@ -468,10 +490,18 @@ pub async fn stop(inst: &Instance) -> Result<(), String> {
     let Some(proc) = find(inst).await else {
         return unknown_owner(inst).await.map_or(Ok(()), Err);
     };
-    let mut cmd = inst.command("stop");
-    cmd.stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    let asked = matches!(timeout(STOP_WAIT, cmd.status()).await, Ok(Ok(s)) if s.success());
-    // Puerto de apagado deshabilitado (-1): en Linux SIGTERM también apaga con orden.
+    let disabled = inst.server_xml().is_ok_and(|x| x.shutdown_disabled);
+    // En Windows no hay señal para apagar con orden: con el puerto desactivado solo queda
+    // forzar el cierre, y eso lo decide la persona.
+    if disabled && cfg!(windows) {
+        return Err(SHUTDOWN_DISABLED.into());
+    }
+    // En Linux SIGTERM también apaga con orden, así que con el puerto desactivado se usa directo.
+    let asked = !disabled && {
+        let mut cmd = inst.command("stop");
+        cmd.stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        matches!(timeout(STOP_WAIT, cmd.status()).await, Ok(Ok(s)) if s.success())
+    };
     if !asked && cfg!(unix) {
         signal(proc.pid, Signal::Term);
     }
@@ -512,7 +542,17 @@ mod tests {
         let got: Vec<_> = s.connectors.iter().map(|c| (c.port, c.kind)).collect();
         assert_eq!(got, [(8080, "http"), (8443, "https"), (8009, "ajp")]);
         assert_eq!(s.app_base, Path::new("/srv/t/apps"));
-        assert_eq!(parse_server_xml(r#"<Server port="-1"/>"#, Path::new("/")).unwrap().shutdown, None);
+        assert!(!s.shutdown_disabled);
+        let off = parse_server_xml(r#"<Server port="-1"/>"#, Path::new("/")).unwrap();
+        assert_eq!(off.shutdown, None);
+        assert!(off.shutdown_disabled);
+    }
+
+    #[test]
+    fn servicio_de_usuario() {
+        assert_eq!(split_service("user:tomcat"), (true, "tomcat"));
+        assert_eq!(split_service("tomcat@ventas"), (false, "tomcat@ventas"));
+        assert_eq!(split_service("Tomcat9"), (false, "Tomcat9"));
     }
 
     #[test]

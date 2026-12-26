@@ -53,8 +53,8 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - [x] Probar con Tomcat 9 y 11
 - [x] Probar el aviso de puertos repetidos
 - [ ] Usarlo unos días en un servidor de pruebas antes de producción
-- [ ] Explicar por qué no se detuvo cuando el puerto de apagado está desactivado (`<Server port="-1">`) y cómo evitarlo, sobre todo en Windows
-- [ ] Aceptar unidades de usuario de systemd con el prefijo `user:` (por ejemplo `user:tomcat`)
+- [x] Explicar por qué no se detuvo cuando el puerto de apagado está desactivado (`<Server port="-1">`) y cómo evitarlo, sobre todo en Windows
+- [x] Aceptar unidades de usuario de systemd con el prefijo `user:` (por ejemplo `user:tomcat`)
 - [ ] Documentar el permiso para controlar un servicio del sistema: regla de polkit, o `sudo -n` si `systemctl` lo rechaza
 - [ ] Documentar qué cambia en Windows cuando el panel corre como LocalSystem: variables, unidades de red, OneDrive y dueño de los archivos
 

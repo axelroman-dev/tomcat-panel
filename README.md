@@ -52,6 +52,13 @@ Cada instancia necesita puertos propios en `conf/server.xml`, incluido el de apa
 - Los respaldos no incluyen la base de datos.
 - Para actualizar una app usa su botón *Actualizar*: conserva el nombre aunque el archivo se llame distinto. *Subir WAR nuevo* usa el nombre del archivo.
 
+## Puerto de apagado desactivado
+
+Sin servicio, el panel detiene Tomcat con `catalina stop`, que usa el puerto de apagado de `conf/server.xml`. Si está desactivado (`<Server port="-1">`):
+
+- **Linux:** el panel le envía SIGTERM, que también lo apaga con orden.
+- **Windows:** no hay forma de apagarlo con orden. El panel lo explica y ofrece forzar el cierre, que corta las aplicaciones de golpe. Para evitarlo, activa el puerto solo en el propio equipo (`<Server port="8005" address="127.0.0.1" shutdown="UNA-PALABRA-SECRETA">`) o instala Tomcat como servicio.
+
 ## Acceso desde otro equipo
 
 Quien entra al panel puede ejecutar código en el servidor, así que no lo expongas directo a internet. Lo más simple es un túnel SSH:
@@ -102,6 +109,8 @@ El ejecutable no se registra solo como servicio. Usa el Programador de tareas co
 ## Tomcat que ya corre como servicio
 
 Escribe el nombre del servicio en *Opciones avanzadas*. El panel usará `systemctl` o `sc.exe`, y su usuario necesita permiso para controlarlo. Tomcat instalado con el instalador de Windows funciona así.
+
+Para una unidad de usuario de systemd, por ejemplo un Tomcat de SDKMAN, escribe `user:` y el nombre, como `user:tomcat`. El panel usará `systemctl --user` y no necesita permisos extra, pero debe correr con ese mismo usuario. Si el panel es un servicio del sistema, activa `sudo loginctl enable-linger USUARIO` para que el gestor de usuario siga activo sin una sesión abierta.
 
 En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitStatus=143` en `[Service]`. Sin eso, `systemd` marca el servicio como fallido cada vez que se detiene, aunque se haya detenido bien.
 
