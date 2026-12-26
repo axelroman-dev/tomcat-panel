@@ -5,6 +5,7 @@ mod deploy;
 mod envvars;
 mod provision;
 mod sessions;
+mod tls;
 mod settings;
 mod tomcat;
 mod users;
@@ -131,6 +132,8 @@ struct App {
     failures: Mutex<accounts::Failures>,
     /// Detrás de un proxy: la IP del cliente sale de X-Forwarded-For.
     trust_proxy: bool,
+    /// Sirve HTTPS: la cookie de sesión va marcada Secure.
+    tls: bool,
     ops: Mutex<HashMap<String, Op>>,
     staged: Mutex<HashMap<String, Staged>>,
     audit: Mutex<()>,
@@ -414,7 +417,8 @@ async fn login(State(app): State<Shared>, Json(body): Json<Login>) -> Res<Respon
     let now = Instant::now();
     app.sessions.lock().unwrap().insert(token.clone(), Session { user: account.username.clone(), started: now, active: now, confirmed: None });
     app.log_as(&account.username, "", "Inicio de sesión", "ok", if account.must_change { "Con contraseña temporal" } else { "" });
-    let cookie = format!("panel={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", SESSION.as_secs());
+    let secure = if app.tls { "; Secure" } else { "" };
+    let cookie = format!("panel={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", SESSION.as_secs());
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true, "must_change": account.must_change }))).into_response())
 }
 
@@ -2092,6 +2096,12 @@ const HELP: &str = "tomcat-panel [opciones]
   --bind IP:PUERTO    dónde escucha (por defecto 127.0.0.1:9090)
   --data CARPETA      dónde guarda su configuración (por defecto ./panel-data)
   --trust-proxy       detrás de un proxy: toma la IP del cliente de X-Forwarded-For
+  --tls-cert ARCHIVO --tls-key ARCHIVO
+                      sirve HTTPS con tu certificado y su clave privada (PEM)
+  --tls-auto          sirve HTTPS con un certificado autofirmado que el panel
+                      genera y guarda en panel-data/tls
+  --tls-name NOMBRE   con --tls-auto, otro nombre o IP que cubra el certificado
+                      (se puede repetir)
   --reset-password [USUARIO]
                       genera una contraseña nueva para ese usuario (o el primer
                       admin) y termina
@@ -2108,6 +2118,7 @@ async fn main() {
     let mut dir = PathBuf::from("panel-data");
     let mut reset: Option<Option<String>> = None;
     let mut trust_proxy = false;
+    let (mut tls_cert, mut tls_key, mut tls_auto, mut tls_names) = (None::<PathBuf>, None::<PathBuf>, false, Vec::new());
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -2117,11 +2128,25 @@ async fn main() {
             },
             "--data" => dir = args.next().map(PathBuf::from).unwrap_or_else(|| die("--data necesita una carpeta")),
             "--trust-proxy" => trust_proxy = true,
+            "--tls-cert" => tls_cert = Some(args.next().map(PathBuf::from).unwrap_or_else(|| die("--tls-cert necesita el archivo del certificado"))),
+            "--tls-key" => tls_key = Some(args.next().map(PathBuf::from).unwrap_or_else(|| die("--tls-key necesita el archivo de la clave privada"))),
+            "--tls-auto" => tls_auto = true,
+            "--tls-name" => tls_names.push(args.next().unwrap_or_else(|| die("--tls-name necesita un nombre o una IP"))),
             "--reset-password" => reset = Some(args.next_if(|a| !a.starts_with("--"))),
             "--help" | "-h" => return println!("{HELP}"),
             other => die(&format!("Opción desconocida: {other}\n\n{HELP}")),
         }
     }
+
+    let tls_source = match (tls_cert, tls_key, tls_auto) {
+        (None, None, false) if tls_names.is_empty() => None,
+        (None, None, false) => die("--tls-name va junto con --tls-auto."),
+        (Some(cert), Some(key), false) if tls_names.is_empty() => Some(tls::Source::Files { cert, key }),
+        (Some(_), Some(_), false) => die("--tls-name solo sirve con --tls-auto: los nombres de tu certificado vienen en él."),
+        (None, None, true) => Some(tls::Source::Auto { names: tls_names }),
+        (Some(_), None, _) | (None, Some(_), _) => die("--tls-cert y --tls-key van juntos: el certificado y su clave privada."),
+        (Some(_), Some(_), true) => die("Usa --tls-auto o --tls-cert y --tls-key, no los dos."),
+    };
 
     let staging = dir.join("staging");
     let _ = fs::remove_dir_all(&staging); // subidas sin confirmar de la vez anterior
@@ -2138,6 +2163,7 @@ async fn main() {
     let resetting = reset.is_some();
     let (changed, shown) = prepare_accounts(&mut config, reset).unwrap_or_else(|e| die(&e));
     let dir = fs::canonicalize(&dir).unwrap_or(dir);
+    let data_dir = dir.clone();
     versions::clean_partial(&dir);
     if let Err(e) = audit::migrate(&dir) {
         eprintln!("No pude separar el historial por mes: {e}");
@@ -2150,6 +2176,7 @@ async fn main() {
         sessions: Default::default(),
         failures: Default::default(),
         trust_proxy,
+        tls: tls_source.is_some(),
         ops: Default::default(),
         staged: Default::default(),
         audit: Default::default(),
@@ -2224,15 +2251,90 @@ async fn main() {
         .layer(middleware::from_fn(security_headers))
         .with_state(app);
 
+    let tls = tls_source.map(|source| tls::load(&source, &data_dir, bind).unwrap_or_else(|e| die(&e)));
     let listener = match tokio::net::TcpListener::bind(bind).await {
         Ok(l) => l,
         Err(e) => die(&format!("No pude escuchar en {bind}: {e}")),
     };
-    println!("Panel listo en http://{bind}");
-    if !bind.ip().is_loopback() {
-        println!("AVISO: el panel es visible en la red sin cifrar. Ponlo detrás de HTTPS o usa un túnel SSH.");
+    let Some(tls) = tls else {
+        println!("Panel listo en http://{bind}");
+        if !bind.ip().is_loopback() {
+            println!("AVISO: el panel es visible en la red sin cifrar. Usa --tls-auto o --tls-cert, un proxy con HTTPS o un túnel SSH.");
+        }
+        if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await {
+            die(&format!("El servidor web se detuvo: {e}"));
+        }
+        return;
+    };
+    let shown = if bind.ip().is_unspecified() { format!("localhost:{}", bind.port()) } else { bind.to_string() };
+    println!("Panel listo en https://{shown}");
+    if let Some((names, saved)) = &tls.generated {
+        println!("  Certificado autofirmado, guardado en {}.", saved.display());
+        println!("  Cubre: {}", names.join(", "));
+        println!("  El navegador avisará la primera vez. Antes de aceptarlo, comprueba que la huella coincida:");
+    } else {
+        println!("  Huella del certificado:");
     }
-    if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await {
-        die(&format!("El servidor web se detuvo: {e}"));
+    println!("  SHA-256 {}", tls.fingerprint);
+    serve_tls(listener, router, tls.config).await;
+}
+
+/// Responde a una petición HTTP sin cifrar con un 301 a la misma dirección en https://.
+async fn redirect_to_https(mut tcp: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = vec![0u8; 8192];
+    let mut len = 0;
+    while len < buf.len() {
+        match tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut buf[len..])).await {
+            Ok(Ok(n)) if n > 0 => len += n,
+            _ => break,
+        }
+        if buf[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..len]);
+    let path = head.split_whitespace().nth(1).filter(|p| p.starts_with('/')).unwrap_or("/");
+    let host = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim()));
+    // El Host lo escribe el cliente: solo se acepta con forma de nombre o IP y puerto.
+    let host = host.filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)));
+    let path: String = path.chars().filter(|c| !c.is_control()).collect();
+    let response = match host {
+        Some(h) => format!("HTTP/1.1 301 Moved Permanently\r\nLocation: https://{h}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        None => "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nEste panel usa HTTPS: abre la dirección con https://\n".to_string(),
+    };
+    let _ = tcp.write_all(response.as_bytes()).await;
+    let _ = tcp.shutdown().await;
+}
+
+/// Acepta conexiones HTTPS y las sirve con el mismo router. Un cliente que no completa el
+/// saludo TLS en 10 s se descarta, así no deja conexiones colgadas.
+async fn serve_tls(listener: tokio::net::TcpListener, router: Router, config: Arc<tokio_rustls::rustls::ServerConfig>) {
+    use hyper_util::{rt::{TokioExecutor, TokioIo}, server::conn::auto, service::TowerToHyperService};
+    let acceptor = tokio_rustls::TlsAcceptor::from(config);
+    loop {
+        let (tcp, addr) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                // Sin descriptores libres u otro error pasajero: se espera y se sigue.
+                eprintln!("No pude aceptar una conexión: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let (acceptor, router) = (acceptor.clone(), router.clone());
+        tokio::spawn(async move {
+            // Quien escribe http:// por costumbre recibe una redirección a https:// en lugar
+            // de una conexión cortada. Un saludo TLS empieza siempre con el byte 0x16.
+            let mut first = [0u8; 1];
+            match tokio::time::timeout(Duration::from_secs(10), tcp.peek(&mut first)).await {
+                Ok(Ok(1)) if first[0] != 0x16 => return redirect_to_https(tcp).await,
+                Ok(Ok(1)) => {}
+                _ => return,
+            }
+            let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else { return };
+            let service = TowerToHyperService::new(router.layer(axum::Extension(ConnectInfo(addr))));
+            let _ = auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(stream), service).await;
+        });
     }
 }

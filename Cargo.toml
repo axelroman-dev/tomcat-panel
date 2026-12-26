@@ -14,8 +14,13 @@ rand = "0.8"
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# HTTPS propio: rustls con ring, el mismo motor que usan las descargas en Linux.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["server-auto", "http1", "http2", "tokio", "service"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 sha2 = "0.10"
-sysinfo = { version = "0.36", default-features = false, features = ["system"] }
+sysinfo = { version = "0.36", default-features = false, features = ["system", "network"] }
 tokio = { version = "1", features = ["full"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 

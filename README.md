@@ -29,6 +29,9 @@ tomcat-panel
 | `--bind IP:PUERTO` | Dónde escucha. Por defecto `127.0.0.1:9090` |
 | `--data CARPETA` | Dónde guarda su configuración. Por defecto `./panel-data` |
 | `--trust-proxy` | Detrás de un proxy: toma la IP del cliente de `X-Forwarded-For` para el historial y el bloqueo |
+| `--tls-cert ARCHIVO --tls-key ARCHIVO` | Sirve HTTPS con tu certificado y su clave privada (PEM) |
+| `--tls-auto` | Sirve HTTPS con un certificado autofirmado que el panel genera y guarda en `panel-data/tls` |
+| `--tls-name NOMBRE` | Con `--tls-auto`, otro nombre o IP que cubra el certificado. Se puede repetir |
 | `--reset-password [USUARIO]` | Genera una contraseña nueva para ese usuario, o para el primer admin si no lo indicas. Reinicia el panel después |
 
 Al entrar se abre *Inicio*: una tarjeta por instancia con su estado, versión, puertos, memoria y tiempo encendida, sus avisos y un botón para abrirla, más la actividad reciente del historial. *Configuración* tiene su propia página con secciones: General (tu cuenta y el tema), Usuarios del panel, Versiones de Tomcat e Historial.
@@ -261,7 +264,24 @@ Quien entra al panel puede ejecutar código en el servidor, así que no lo expon
 ssh -L 9090:127.0.0.1:9090 usuario@servidor
 ```
 
-Y abre http://127.0.0.1:9090 en tu equipo. Con un proxy, usa HTTPS y desactiva el buffering en `/api/` para que la consola se vea en vivo.
+Y abre http://127.0.0.1:9090 en tu equipo. Con un proxy, usa HTTPS, arranca el panel con `--trust-proxy` y desactiva el buffering en `/api/` para que la consola se vea en vivo.
+
+### HTTPS propio
+
+Para abrirlo en la red interna sin túnel ni proxy, el panel puede servir HTTPS él mismo. Sin estas opciones sigue en HTTP, como siempre.
+
+- **Con tu certificado** (de tu empresa o de Let's Encrypt), en PEM y con la clave sin contraseña:
+    ```
+    tomcat-panel --bind 0.0.0.0:9443 --tls-cert /etc/panel/cert.pem --tls-key /etc/panel/key.pem
+    ```
+    El archivo del certificado puede traer la cadena completa. El navegador no muestra avisos si el nombre con el que entras está en el certificado.
+- **Con uno autofirmado** que el panel genera:
+    ```
+    tomcat-panel --bind 0.0.0.0:9443 --tls-auto --tls-name panel.empresa.local
+    ```
+    Cubre `localhost`, el nombre del equipo, la IP donde escucha (con `0.0.0.0`, todas las del equipo) y cada `--tls-name`. Se guarda en `panel-data/tls/`, con la clave legible solo por el usuario del panel, y se reutiliza en cada arranque. Se genera otro si falta un nombre o si vence en menos de 30 días; dura 825 días. El navegador avisa la primera vez: antes de aceptarlo, compara la huella SHA-256 que muestra con la que el panel escribe en la terminal al arrancar.
+
+Con HTTPS, la cookie de sesión va marcada `Secure`, y quien abra `http://` en ese puerto recibe una redirección a `https://`.
 
 ## Dejarlo como servicio
 
