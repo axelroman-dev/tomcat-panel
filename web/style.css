@@ -341,3 +341,10 @@ body[data-role="viewer"] [data-need], body[data-role="operator"] [data-need="adm
 .roles dd { margin: 0; color: var(--muted); }
 .secret { display: flex; gap: 8px; align-items: center; }
 .secret code { font-size: 16px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); user-select: all; }
+
+/* Confirmar escribiendo el nombre. */
+label.typed { font-weight: 400; }
+label.typed code { font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); user-select: all; }
+tr.off td:not(:last-child) { color: var(--muted); }
+#account-rows td { white-space: normal; }
+#account-rows td:first-child { font-weight: 600; overflow-wrap: anywhere; }

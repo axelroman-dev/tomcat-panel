@@ -506,6 +506,21 @@
   <div class="buttons"><button type="button" data-close>Cerrar</button></div>
 </dialog>
 
+<dialog id="reauth-dialog">
+  <form id="reauth-form">
+    <h3>Confirma tu contraseña</h3>
+    <p class="hint">Es una acción delicada. Después no se vuelve a pedir durante 5 minutos.</p>
+    <label>Contraseña
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <p class="form-error" role="alert"></p>
+    <div class="buttons">
+      <button type="button" data-close>Cancelar</button>
+      <button class="primary">Confirmar</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="ask">
   <form method="dialog">
     <h3></h3>

@@ -49,11 +49,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 28 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos y el acceso por instancia.
+Hay 29 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia y las acciones delicadas.
 
 ## Pendiente
 
-Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. Falta lo demás de esa fase: desactivar cuentas, pedir otra vez la contraseña en acciones delicadas, confirmar escribiendo el nombre, exportar el historial y HTTPS integrado. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. También se pueden desactivar cuentas, las acciones delicadas piden otra vez la contraseña y las destructivas piden escribir el nombre. Falta exportar el historial y HTTPS integrado. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -119,12 +119,12 @@ Después del MVP:
 - [x] Usuarios con roles: administrador (todo), operador (iniciar, detener y desplegar) y solo lectura (estado y logs). El servidor revisa el rol en cada petición
 - [x] Permisos por instancia, para limitar a un usuario a ciertas instancias (no las ve, el servidor le niega el acceso y no ve sus eventos)
 - [x] Cada usuario cambia su contraseña; el administrador crea, borra y restablece cuentas con una contraseña temporal que hay que cambiar al entrar
-- [ ] Desactivar una cuenta sin borrarla
+- [x] Desactivar una cuenta sin borrarla (conserva rol e instancias; siempre queda un admin activo)
 - [x] Convertir la contraseña actual en el primer usuario administrador
 - [x] Bloqueo temporal tras varios inicios de sesión fallidos: 5 por usuario e IP, o 20 por IP, bloquean 15 minutos
 - [x] Cerrar la sesión tras 30 minutos sin actividad (las consultas automáticas no cuentan)
-- [ ] Pedir otra vez la contraseña antes de iniciar, detener o reiniciar Tomcat y antes de guardar archivos de configuración
-- [ ] Escribir el nombre para confirmar al quitar una instancia, un usuario o reemplazar una app
+- [x] Pedir otra vez la contraseña antes de acciones delicadas: quitar una instancia, borrar una app para siempre, borrar archivos de conf, cambiar variables y tocar usuarios del panel. Vale 5 minutos
+- [x] Escribir el nombre para confirmar al quitar una instancia, borrar una app para siempre o borrar un usuario del panel
 - [x] Auditoría: registrar el usuario en cada acción, incluidos los inicios de sesión fallidos, y en el historial de despliegues
 - [x] Auditoría: registrar también la IP (con `--trust-proxy`, la de `X-Forwarded-For`)
 - [ ] Auditoría: filtrar por fecha, usuario, instancia y acción, y exportar a CSV

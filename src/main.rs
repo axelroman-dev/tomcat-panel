@@ -93,6 +93,8 @@ struct Session {
     started: Instant,
     /// Última acción de la persona; las consultas automáticas de la interfaz no cuentan.
     active: Instant,
+    /// Cuándo escribió otra vez su contraseña para una acción delicada.
+    confirmed: Option<Instant>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -301,6 +303,8 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
     }
     // Las consultas automáticas (GET sin x-active) no cuentan como actividad.
     let active = req.method() != Method::GET || req.headers().contains_key("x-active");
+    let sensitive = accounts::sensitive(req.method(), &path, req.uri().query().unwrap_or(""));
+    let mut confirmed = false;
     let user = match session_of(req.headers()) {
         None => None,
         Some(token) => {
@@ -316,6 +320,7 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
                     if active {
                         s.active = Instant::now();
                     }
+                    confirmed = s.confirmed.is_some_and(|t| t.elapsed() < accounts::CONFIRM_FOR);
                     Some(s.user.clone())
                 }
                 None => None,
@@ -326,6 +331,9 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
     let Some(account) = user.and_then(|u| app.account(&u)) else {
         return Fail(StatusCode::UNAUTHORIZED, "Inicia sesión.".into()).into_response();
     };
+    if account.disabled {
+        return Fail(StatusCode::UNAUTHORIZED, "Tu cuenta fue desactivada.".into()).into_response();
+    }
     if account.must_change && !accounts::allowed_while_temporary(&path) {
         return Fail(StatusCode::FORBIDDEN, "Cambia tu contraseña temporal para seguir.".into()).into_response();
     }
@@ -336,6 +344,11 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
     if account.role < need {
         let msg = format!("Tu rol ({}) no permite esta acción: hace falta {}.", account.role.name(), need.name());
         return Fail(StatusCode::FORBIDDEN, msg).into_response();
+    }
+    // El rol alcanza, pero una acción delicada pide además la contraseña reciente.
+    if sensitive && !confirmed {
+        let body = json!({ "error": "Confirma tu contraseña para seguir.", "reauth": true });
+        return (StatusCode::FORBIDDEN, Json(body)).into_response();
     }
     WHO.scope(Who { user: account.username, ip }, next.run(req)).await
 }
@@ -380,9 +393,14 @@ async fn login(State(app): State<Shared>, Json(body): Json<Login>) -> Res<Respon
         return Err(Fail(StatusCode::UNAUTHORIZED, "Usuario o contraseña incorrectos.".into()));
     };
     app.failures.lock().unwrap().clear(&keys[0].0);
+    // Solo se dice después de comprobar la contraseña: así no delata qué cuentas existen.
+    if account.disabled {
+        app.log_as(&account.username, "", "Inicio de sesión", "error", "Cuenta desactivada");
+        return Err(Fail(StatusCode::FORBIDDEN, "Esta cuenta está desactivada. Pide a un admin que la active.".into()));
+    }
     let token = random(48);
     let now = Instant::now();
-    app.sessions.lock().unwrap().insert(token.clone(), Session { user: account.username.clone(), started: now, active: now });
+    app.sessions.lock().unwrap().insert(token.clone(), Session { user: account.username.clone(), started: now, active: now, confirmed: None });
     app.log_as(&account.username, "", "Inicio de sesión", "ok", if account.must_change { "Con contraseña temporal" } else { "" });
     let cookie = format!("panel={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", SESSION.as_secs());
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true, "must_change": account.must_change }))).into_response())
@@ -398,7 +416,7 @@ async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Json<Value> {
 // ---------- Usuarios del panel ----------
 
 fn account_json(a: &Account) -> Value {
-    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change, "instances": a.instances })
+    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change, "instances": a.instances, "disabled": a.disabled })
 }
 
 async fn me(State(app): State<Shared>) -> Res<Json<Value>> {
@@ -443,6 +461,44 @@ async fn change_own_password(State(app): State<Shared>, headers: HeaderMap, Json
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+struct Confirm {
+    password: String,
+}
+
+/// Vuelve a pedir la contraseña antes de una acción delicada. Los fallos cuentan para el
+/// mismo bloqueo que el inicio de sesión.
+async fn confirm_password(State(app): State<Shared>, headers: HeaderMap, Json(b): Json<Confirm>) -> Res<Json<Value>> {
+    let _turn = app.login.lock().await;
+    let user = current_user();
+    let ip = current_ip();
+    let keys = [(format!("u:{}|{ip}", user.to_lowercase()), MAX_FAILS_USER), (format!("ip:{ip}"), MAX_FAILS_IP)];
+    if let Some(left) = app.failures.lock().unwrap().locked(&keys) {
+        let msg = format!("Demasiados intentos fallidos. Vuelve a intentarlo en {} min.", minutes(left));
+        return Err(Fail(StatusCode::TOO_MANY_REQUESTS, msg));
+    }
+    let hash = app.account(&user).map(|a| a.hash).unwrap_or_default();
+    let ok = tokio::task::spawn_blocking(move || accounts::verify(&hash, &b.password)).await.unwrap_or(false);
+    if !ok {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (count, locked) = app.failures.lock().unwrap().fail(&keys);
+        if locked {
+            app.log_action("", "Confirmar contraseña", "error", &format!("Contraseña incorrecta. Bloqueado {} min", minutes(accounts::LOCK_FOR)));
+            let msg = format!("Demasiados intentos fallidos. Vuelve a intentarlo en {} min.", minutes(accounts::LOCK_FOR));
+            return Err(Fail(StatusCode::TOO_MANY_REQUESTS, msg));
+        }
+        app.log_action("", "Confirmar contraseña", "error", &format!("Contraseña incorrecta ({count} de {MAX_FAILS_USER})"));
+        return Err("La contraseña no es correcta.".to_string().into());
+    }
+    app.failures.lock().unwrap().clear(&keys[0].0);
+    if let Some(token) = session_of(&headers) {
+        if let Some(s) = app.sessions.lock().unwrap().get_mut(&token) {
+            s.confirmed = Some(Instant::now());
+        }
+    }
+    Ok(Json(json!({ "ok": true, "minutes": minutes(accounts::CONFIRM_FOR) })))
+}
+
 async fn list_accounts(State(app): State<Shared>) -> Json<Value> {
     let me = current_user();
     let mut active: HashMap<String, usize> = HashMap::new();
@@ -482,15 +538,16 @@ async fn add_account(State(app): State<Shared>, Json(b): Json<NewAccount>) -> Re
         if config.users.iter().any(|a| a.username.eq_ignore_ascii_case(&username)) {
             return Err(format!("Ya existe el usuario {username}.").into());
         }
-        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true, instances: None });
+        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true, instances: None, disabled: false });
         app.save(&config)?;
     }
     app.log_action("", &format!("Crear usuario del panel {username}"), "ok", b.role.name());
     Ok(Json(json!({ "password": password })))
 }
 
+/// Admins que pueden entrar: siempre tiene que quedar al menos uno.
 fn admins(config: &Config) -> usize {
-    config.users.iter().filter(|a| a.role == Role::Admin).count()
+    config.users.iter().filter(|a| a.role == Role::Admin && !a.disabled).count()
 }
 
 #[derive(Deserialize)]
@@ -503,7 +560,7 @@ async fn set_role(State(app): State<Shared>, Path(name): Path<String>, Json(b): 
         let mut config = app.config.lock().unwrap();
         let last_admin = admins(&config) == 1;
         let account = config.users.iter_mut().find(|a| a.username == name).ok_or(Fail(StatusCode::NOT_FOUND, "Ese usuario ya no existe.".into()))?;
-        if account.role == Role::Admin && b.role != Role::Admin && last_admin {
+        if account.role == Role::Admin && !account.disabled && b.role != Role::Admin && last_admin {
             return Err("Es el único admin: dale el rol de admin a otro usuario antes.".to_string().into());
         }
         let old = std::mem::replace(&mut account.role, b.role);
@@ -546,6 +603,37 @@ async fn set_account_instances(State(app): State<Shared>, Path(name): Path<Strin
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+struct ActiveBody {
+    active: bool,
+}
+
+async fn set_account_active(State(app): State<Shared>, Path(name): Path<String>, Json(b): Json<ActiveBody>) -> Res<Json<Value>> {
+    if name == current_user() && !b.active {
+        return Err("No puedes desactivar tu propia cuenta: pídeselo a otro admin.".to_string().into());
+    }
+    {
+        let mut config = app.config.lock().unwrap();
+        let last_admin = admins(&config) == 1;
+        let account = config.users.iter_mut().find(|a| a.username == name).ok_or(Fail(StatusCode::NOT_FOUND, "Ese usuario ya no existe.".into()))?;
+        if account.disabled == !b.active {
+            return Ok(Json(json!({ "ok": true })));
+        }
+        if !b.active && account.role == Role::Admin && last_admin {
+            return Err("Es el único admin activo: no se puede desactivar.".to_string().into());
+        }
+        account.disabled = !b.active;
+        app.save(&config)?;
+    }
+    if b.active {
+        app.log_action("", &format!("Activar usuario del panel {name}"), "ok", "");
+    } else {
+        app.end_sessions(&name, None);
+        app.log_action("", &format!("Desactivar usuario del panel {name}"), "ok", "Sesiones cerradas");
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn reset_account(State(app): State<Shared>, Path(name): Path<String>) -> Res<Json<Value>> {
     if name == current_user() {
         return Err("Para tu propia contraseña usa «Cambiar mi contraseña».".to_string().into());
@@ -574,7 +662,7 @@ async fn delete_account(State(app): State<Shared>, Path(name): Path<String>) -> 
         let Some(pos) = config.users.iter().position(|a| a.username == name) else {
             return Err(Fail(StatusCode::NOT_FOUND, "Ese usuario ya no existe.".into()));
         };
-        if config.users[pos].role == Role::Admin && admins(&config) == 1 {
+        if config.users[pos].role == Role::Admin && !config.users[pos].disabled && admins(&config) == 1 {
             return Err("Es el único admin: no se puede borrar.".to_string().into());
         }
         config.users.remove(pos);
@@ -1862,14 +1950,14 @@ fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Resul
     // Paneles de antes de los usuarios: la contraseña única pasa al usuario «admin».
     if config.users.is_empty() && !config.password_hash.is_empty() {
         let hash = std::mem::take(&mut config.password_hash);
-        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false, instances: None });
+        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false, instances: None, disabled: false });
         println!("\n  Ahora el panel tiene usuarios. Tu contraseña de siempre es la del usuario «admin».\n");
         changed = true;
     }
     let resetting = reset.is_some();
     let target = match reset {
         Some(Some(name)) => Some(config.users.iter().position(|a| a.username == name).ok_or(format!("No existe el usuario {name}."))?),
-        Some(None) => config.users.iter().position(|a| a.role == Role::Admin),
+        Some(None) => config.users.iter().position(|a| a.role == Role::Admin && !a.disabled).or_else(|| config.users.iter().position(|a| a.role == Role::Admin)),
         None => None,
     };
     let password = random(16);
@@ -1877,10 +1965,12 @@ fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Resul
         let a = &mut config.users[n];
         a.hash = accounts::hash(&password);
         a.must_change = false;
+        // Es la forma de recuperar el acceso: si estaba desactivada, vuelve a quedar activa.
+        a.disabled = false;
         Some((a.username.clone(), password))
     } else if config.users.is_empty() || (resetting && !config.users.iter().any(|a| a.role == Role::Admin)) {
         config.users.retain(|a| a.username != "admin");
-        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false, instances: None });
+        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false, instances: None, disabled: false });
         Some(("admin".into(), password))
     } else {
         None
@@ -1970,10 +2060,12 @@ async fn main() {
         .route("/logout", post(logout))
         .route("/me", get(me))
         .route("/me/password", post(change_own_password))
+        .route("/me/confirm", post(confirm_password))
         .route("/panel-users", get(list_accounts).post(add_account))
         .route("/panel-users/{name}", put(set_role).delete(delete_account))
         .route("/panel-users/{name}/reset", post(reset_account))
         .route("/panel-users/{name}/instances", put(set_account_instances))
+        .route("/panel-users/{name}/active", put(set_account_active))
         .route("/audit", get(audit))
         .route("/instances", get(list_instances).post(add_instance))
         .route("/instances/{id}", put(edit_instance).delete(remove_instance))

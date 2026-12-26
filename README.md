@@ -149,7 +149,10 @@ Cada persona entra con su usuario. Hay tres roles:
 
 - Los usuarios se administran en *Configuración → Usuarios del panel*. Al crear un usuario o restablecer su contraseña, el panel genera una contraseña temporal y la muestra una sola vez. Al entrar, el usuario tiene que cambiarla antes de usar el panel.
 - Cada uno cambia su contraseña en *Configuración → General → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
-- Siempre queda al menos un admin, y nadie puede borrarse a sí mismo.
+- Siempre queda al menos un admin activo, y nadie puede borrarse ni desactivarse a sí mismo.
+- Una cuenta se puede **desactivar** sin borrarla, desde *Acciones*. No puede entrar y se cierran sus sesiones, pero conserva su rol y sus instancias hasta que se active otra vez. El aviso de cuenta desactivada solo aparece al escribir la contraseña correcta, así no delata qué cuentas existen. `--reset-password` activa de nuevo la cuenta que restablece.
+- Las acciones delicadas piden **otra vez la contraseña**, aunque la sesión esté abierta: quitar una instancia, borrar una app para siempre, borrar un archivo de configuración, cambiar variables de entorno y cualquier cambio en los usuarios del panel. Después no se vuelve a pedir durante 5 minutos. Los fallos cuentan para el mismo bloqueo que el inicio de sesión.
+- Para quitar una instancia, borrar una app para siempre o borrar un usuario del panel hay que **escribir su nombre**.
 - Un operador o un usuario de solo lectura se puede limitar a ciertas instancias, desde la columna *Instancias*. No ve las demás, el servidor le niega el acceso a ellas y en el historial solo ve los eventos de sus instancias y los suyos.
 - La sesión se cierra tras 30 minutos sin actividad. Las consultas automáticas de la interfaz no cuentan: solo cuentan los clics, las teclas y las acciones.
 - 5 intentos fallidos con un mismo usuario desde una misma IP bloquean esa combinación 15 minutos; 20 fallos desde una IP la bloquean entera. Así nadie puede bloquear tu cuenta desde otra máquina.

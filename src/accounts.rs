@@ -39,6 +39,9 @@ pub struct Account {
     /// Instancias que puede ver; sin lista, todas. Un admin siempre las ve todas.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instances: Option<Vec<String>>,
+    /// Desactivada: no puede entrar, pero se conserva con su rol y sus instancias.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
 }
 
 impl Account {
@@ -140,13 +143,32 @@ pub fn allowed_while_temporary(path: &str) -> bool {
     matches!(path, "/me" | "/me/password" | "/logout")
 }
 
+/// Cuánto vale haber confirmado la contraseña antes de otra acción delicada.
+pub const CONFIRM_FOR: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Acciones delicadas: piden escribir otra vez la contraseña, aunque la sesión esté abierta.
+pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
+    if method == Method::GET || method == Method::HEAD {
+        return false;
+    }
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["panel-users", ..] => true,
+        ["instances", id] if *method == Method::DELETE => !matches!(*id, "create" | "unregistered" | "recover"),
+        ["instances", _, "apps"] if *method == Method::DELETE => query.split('&').any(|p| p == "forever=true" || p == "forever"),
+        ["instances", _, "conf", "file"] if *method == Method::DELETE => true,
+        ["instances", _, "env"] => true,
+        _ => false,
+    }
+}
+
 /// El rol mínimo para una petición (la ruta va sin el prefijo /api).
 pub fn required(method: &Method, path: &str, query: &str) -> Role {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     if parts.first() == Some(&"panel-users") {
         return Role::Admin;
     }
-    if matches!(path, "/me" | "/me/password" | "/logout") {
+    if matches!(path, "/me" | "/me/password" | "/me/confirm" | "/logout") {
         return Role::Viewer;
     }
     // Lo que hay bajo /instances/{id}/...
@@ -188,7 +210,24 @@ mod tests {
         assert_eq!(required(&Method::PUT, "/instances/a/env", ""), Role::Admin);
         assert_eq!(required(&post, "/instances", ""), Role::Admin);
         assert_eq!(required(&post, "/versions/11.0.30", ""), Role::Admin);
+        assert_eq!(required(&post, "/me/confirm", ""), Role::Viewer);
         assert!(Role::Admin > Role::Operator && Role::Operator > Role::Viewer);
+    }
+
+    #[test]
+    fn acciones_delicadas() {
+        let del = Method::DELETE;
+        assert!(sensitive(&del, "/instances/a", ""));
+        assert!(sensitive(&del, "/instances/a", "files=true"));
+        assert!(sensitive(&del, "/instances/a/apps", "app=x&forever=true"));
+        assert!(!sensitive(&del, "/instances/a/apps", "app=x"));
+        assert!(sensitive(&del, "/instances/a/conf/file", "path=conf/x.properties"));
+        assert!(sensitive(&Method::PUT, "/instances/a/env", ""));
+        assert!(sensitive(&Method::POST, "/panel-users", ""));
+        assert!(sensitive(&Method::PUT, "/panel-users/ana/active", ""));
+        assert!(!sensitive(&Method::GET, "/panel-users", ""));
+        assert!(!sensitive(&Method::POST, "/instances/a/action/stop", ""));
+        assert!(!sensitive(&Method::PUT, "/instances/a/conf/file", ""));
     }
 
     #[test]
@@ -210,7 +249,7 @@ mod tests {
 
     #[test]
     fn instancias_por_usuario() {
-        let mut a = Account { username: "ana".into(), hash: String::new(), role: Role::Operator, must_change: false, instances: Some(vec!["A".into()]) };
+        let mut a = Account { username: "ana".into(), hash: String::new(), role: Role::Operator, must_change: false, instances: Some(vec!["A".into()]), disabled: false };
         assert!(a.sees("A") && !a.sees("B") && a.restricted());
         a.role = Role::Admin;
         assert!(a.sees("B") && !a.restricted());

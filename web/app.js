@@ -25,7 +25,7 @@ for (const ev of ['pointerdown', 'keydown', 'wheel', 'pointermove', 'touchstart'
   addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
 }
 
-async function api(path, method = 'GET', body) {
+async function api(path, method = 'GET', body, retried = false) {
   const options = { method, headers: { 'x-panel': '1' } };
   if (Date.now() - lastInput < 60_000) options.headers['x-active'] = '1';
   if (body !== undefined) {
@@ -39,6 +39,11 @@ async function api(path, method = 'GET', body) {
     throw new Error('No hay conexión con el panel.');
   }
   const data = await res.json().catch(() => ({}));
+  // Acción delicada: pide la contraseña otra vez y repite la petición.
+  if (res.status === 403 && data.reauth && !retried) {
+    if (!(await reauth())) throw Object.assign(new Error(''), { cancelled: true });
+    return api(path, method, body, true);
+  }
   if (res.status === 401 && path !== '/login') showLogin(data.error !== 'Inicia sesión.' ? data.error : '');
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
   return data;
@@ -53,8 +58,36 @@ function toast(text) {
 }
 
 const attempt = (fn) => async (...args) => {
-  try { await fn(...args); } catch (e) { toast(e.message); }
+  try { await fn(...args); } catch (e) { if (!e.cancelled) toast(e.message); }
 };
+
+// Pide la contraseña antes de una acción delicada. Devuelve false si la persona cancela.
+function reauth() {
+  const d = $('#reauth-dialog'), form = $('#reauth-form'), error = form.querySelector('.form-error');
+  form.reset();
+  error.textContent = '';
+  d.showModal();
+  form.password.focus();
+  return new Promise((done) => {
+    let ok = false;
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      error.textContent = '';
+      const button = form.querySelector('.primary');
+      button.disabled = true;
+      try {
+        await api('/me/confirm', 'POST', { password: form.password.value });
+        ok = true;
+        d.close();
+      } catch (err) {
+        error.textContent = err.message;
+        form.password.select();
+      }
+      button.disabled = false;
+    };
+    d.addEventListener('close', () => { form.reset(); done(ok); }, { once: true });
+  });
+}
 
 function size(bytes) {
   if (bytes == null) return 'Carpeta';
@@ -80,12 +113,29 @@ function uptime(s) {
   return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`;
 }
 
-function ask(title, lines, yes, kind = 'primary') {
+// typed: { text, when } pide escribir ese texto para habilitar el botón; con when (una
+// casilla), solo mientras esté marcada.
+function ask(title, lines, yes, kind = 'primary', typed = null) {
   const d = $('#ask');
   d.querySelector('h3').textContent = title;
-  d.querySelector('.ask-body').replaceChildren(
-    ...lines.map((l) => (typeof l === 'string' ? el('p', { textContent: l }) : l)));
+  const body = lines.map((l) => (typeof l === 'string' ? el('p', { textContent: l }) : l));
   const button = d.querySelector('[value=yes]');
+  button.disabled = false;
+  if (typed) {
+    const input = el('input', { autocomplete: 'off', spellcheck: false, autocapitalize: 'off' });
+    const label = el('label', { className: 'typed' }, el('span', {}, 'Escribe ', el('code', { textContent: typed.text }), ' para confirmar'), input);
+    const sync = () => {
+      const on = !typed.when || typed.when.checked;
+      label.hidden = !on;
+      button.disabled = on && input.value.trim() !== typed.text;
+    };
+    input.oninput = sync;
+    typed.when?.addEventListener('change', sync);
+    body.push(label);
+    sync();
+    if (!typed.when) setTimeout(() => input.focus());
+  }
+  d.querySelector('.ask-body').replaceChildren(...body);
   button.textContent = yes;
   button.className = kind;
   d.returnValue = 'no';
@@ -228,7 +278,8 @@ const loadAccounts = attempt(async () => {
       finally { loadAccounts(); if (u.me) loadMe(); }
     });
     const state = [];
-    if (u.must_change) state.push('Contraseña temporal');
+    if (u.disabled) state.push('Desactivada');
+    else if (u.must_change) state.push('Contraseña temporal');
     state.push(u.sessions ? `${u.sessions} ${u.sessions === 1 ? 'sesión abierta' : 'sesiones abiertas'}` : 'Sin sesiones');
     const scope = el('td');
     if (u.role === 'admin') scope.append(el('span', { className: 'muted', textContent: 'Todas' }));
@@ -236,10 +287,15 @@ const loadAccounts = attempt(async () => {
       title: (u.instances ?? []).map((id) => instances.find((i) => i.id === id)?.config.name ?? id).join(', '), onclick: () => editScope(u) }));
     const actions = el('div', { className: 'row-actions' });
     if (u.me) actions.append(el('span', { className: 'muted', textContent: 'Tú' }));
-    else actions.append(
-      el('button', { textContent: 'Restablecer contraseña', onclick: () => resetAccount(u.username) }),
-      el('button', { className: 'danger', textContent: 'Borrar', onclick: () => deleteAccount(u.username) }));
-    return el('tr', {}, el('td', { textContent: u.username }), el('td', {}, role), scope, el('td', { textContent: state.join(' · ') }), el('td', {}, actions));
+    else {
+      if (u.disabled) actions.append(el('button', { textContent: 'Activar', onclick: () => setActive(u.username, true) }));
+      actions.append(dropMenu('Acciones ▾', `Acciones de ${u.username}`, (item) => [
+        item('Restablecer contraseña…', () => resetAccount(u.username), { disabled: u.disabled, title: u.disabled ? 'Actívalo antes.' : '' }),
+        ...(u.disabled ? [] : [item('Desactivar…', () => setActive(u.username, false))]),
+        item('Borrar…', () => deleteAccount(u.username), { className: 'danger' }),
+      ]));
+    }
+    return el('tr', { className: u.disabled ? 'off' : '' }, el('td', { textContent: u.username }), el('td', {}, role), scope, el('td', { textContent: state.join(' · ') }), el('td', {}, actions));
   }));
 });
 $('#account-add').onclick = attempt(async () => {
@@ -281,10 +337,19 @@ const resetAccount = attempt(async (name) => {
   await loadAccounts();
   await showSecret('Contraseña restablecida', name, r.password);
 });
+const setActive = attempt(async (name, active) => {
+  if (!active && !(await ask(`¿Desactivar a ${name}?`, [
+    'No podrá entrar al panel y se cierran sus sesiones abiertas. Conserva su rol y sus instancias: puedes activarlo cuando quieras.',
+  ], 'Desactivar', 'warning solid'))) return;
+  await api(`/panel-users/${encodeURIComponent(name)}/active`, 'PUT', { active });
+  toast(active ? `${name} puede volver a entrar.` : `${name} desactivado.`);
+  loadAccounts();
+});
 const deleteAccount = attempt(async (name) => {
   if (!(await ask(`¿Borrar el usuario ${name}?`, [
     'Ya no podrá entrar al panel y se cierran sus sesiones. Lo que hizo sigue en el historial.',
-  ], 'Borrar', 'danger solid'))) return;
+    'Si solo quieres que deje de entrar por un tiempo, mejor desactívalo: conserva su rol y sus instancias.',
+  ], 'Borrar', 'danger solid', { text: name }))) return;
   await api(`/panel-users/${encodeURIComponent(name)}`, 'DELETE');
   toast(`${name} borrado.`);
   loadAccounts();
@@ -321,7 +386,8 @@ function setView(next) {
   view = next;
   if (next !== 'config') {
     clearTimeout(versionsTimer);
-    if (location.hash.startsWith('#config')) history.replaceState(null, '', location.pathname + location.search);
+    // Con el inicio de sesión a la vista se conserva, para volver ahí después de entrar.
+    if (location.hash.startsWith('#config') && !$('#panel').hidden) history.replaceState(null, '', location.pathname + location.search);
   }
   if (next === 'home') { homeAuditAt = 0; }
   $('#config').hidden = next !== 'config';
@@ -662,18 +728,12 @@ const loadApps = attempt(async (id) => {
     : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Aún no hay aplicaciones. Sube un WAR para empezar.' }))]));
 });
 
-// Menú "Más" de cada app: lo que se usa menos.
-function appMenu(a, sessions, i, locked) {
+// Botón con menú desplegable. fill(item) devuelve las opciones.
+function dropMenu(text, label, fill) {
   const list = el('div', { className: 'menu-list', hidden: true, role: 'menu' });
-  const item = (text, onclick, extra = {}) => el('button', { type: 'button', role: 'menuitem', textContent: text, onclick: () => { list.hidden = true; onclick(); }, ...extra });
-  const managed = i.running && i.config.manager_user;
-  if (a.state === 'stopped') list.append(need('operator', item('Iniciar', () => powerApp(a.name, 'start', sessions), { disabled: locked || !managed })));
-  else list.append(need('operator', item('Detener', () => powerApp(a.name, 'stop', sessions), { disabled: locked || !managed || a.state === 'missing',
-    title: managed ? '' : 'Necesita Tomcat encendido y el acceso al Manager.' })));
-  list.append(item('Historial y versiones', () => openHistory(a.name)));
-  // Quitar no necesita Tomcat encendido.
-  list.append(need('operator', item('Quitar…', () => removeApp(a.name, sessions), { className: 'danger', disabled: !!i.op?.running })));
-  const toggle = el('button', { type: 'button', textContent: 'Más ▾', ariaHasPopup: 'menu', ariaLabel: `Más acciones de ${a.name}` });
+  const item = (t, onclick, extra = {}) => el('button', { type: 'button', role: 'menuitem', textContent: t, onclick: () => { list.hidden = true; onclick(); }, ...extra });
+  list.append(...fill(item));
+  const toggle = el('button', { type: 'button', textContent: text, ariaHasPopup: 'menu', ariaLabel: label });
   toggle.onclick = (e) => {
     e.stopPropagation();
     const open = list.hidden;
@@ -687,6 +747,21 @@ function appMenu(a, sessions, i, locked) {
     list.style.top = below ? `${r.bottom + 4}px` : `${r.top - 4 - list.offsetHeight}px`;
   };
   return el('div', { className: 'menu' }, toggle, list);
+}
+
+// Menú "Más" de cada app: lo que se usa menos.
+function appMenu(a, sessions, i, locked) {
+  return dropMenu('Más ▾', `Más acciones de ${a.name}`, (item) => {
+    const list = [];
+    const managed = i.running && i.config.manager_user;
+    if (a.state === 'stopped') list.push(need('operator', item('Iniciar', () => powerApp(a.name, 'start', sessions), { disabled: locked || !managed })));
+    else list.push(need('operator', item('Detener', () => powerApp(a.name, 'stop', sessions), { disabled: locked || !managed || a.state === 'missing',
+      title: managed ? '' : 'Necesita Tomcat encendido y el acceso al Manager.' })));
+    list.push(item('Historial y versiones', () => openHistory(a.name)));
+    // Quitar no necesita Tomcat encendido.
+    list.push(need('operator', item('Quitar…', () => removeApp(a.name, sessions), { className: 'danger', disabled: !!i.op?.running })));
+    return list;
+  });
 }
 document.addEventListener('click', (e) => {
   if (!e.target.closest('.menu')) document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; });
@@ -765,7 +840,7 @@ const removeApp = attempt(async (app, sessions) => {
   ];
   if (sessions > 0) lines.push(el('p', { className: 'notice warn', textContent: `Tiene ${sessions} ${sessions === 1 ? 'sesión activa' : 'sesiones activas'}: esos usuarios perderán lo que estaban haciendo.` }));
   if (can('admin')) lines.push(el('label', { className: 'check' }, forever, ' Borrar para siempre, sin guardar respaldo'));
-  if (!(await ask(`¿Quitar ${app} de ${i.config.name}?`, lines, 'Quitar', 'danger solid'))) return;
+  if (!(await ask(`¿Quitar ${app} de ${i.config.name}?`, lines, 'Quitar', 'danger solid', { text: app, when: forever }))) return;
   await api(`/instances/${i.id}/apps?app=${encodeURIComponent(app)}${forever.checked ? '&forever=true' : ''}`, 'DELETE');
   toast(forever.checked ? `${app} borrada.` : `${app} quitada. Puedes restaurarla desde Quitadas.`);
   loadApps(i.id);
@@ -2103,7 +2178,7 @@ $('#remove').onclick = attempt(async () => {
   } else {
     lines.push('Tomcat, sus archivos y sus respaldos no se tocan. Podrás registrarlo otra vez.');
   }
-  if (!(await ask(`¿Quitar ${i.config.name} del panel?`, lines, 'Quitar', 'danger solid'))) return;
+  if (!(await ask(`¿Quitar ${i.config.name} del panel?`, lines, 'Quitar', 'danger solid', { text: i.config.name }))) return;
   const r = await api(`/instances/${i.id}${files?.checked ? '?files=true' : ''}`, 'DELETE');
   await refresh();
   if (r.detail) toast(r.detail);
