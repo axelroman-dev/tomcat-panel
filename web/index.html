@@ -29,6 +29,7 @@
 <div id="panel" class="panel" hidden>
   <aside>
     <h1>Tomcat Panel</h1>
+    <button id="home-link" class="item home-link">Inicio</button>
     <nav id="list" aria-label="Instancias"></nav>
     <button id="add" data-need="admin">Agregar instancia</button>
     <p id="me" class="me"></p>
@@ -42,6 +43,141 @@
     <h2 id="empty-title">Agrega tu primer Tomcat</h2>
     <p id="empty-text">Crea uno nuevo desde una versión que el panel descarga de Apache, o registra uno que ya tengas instalado.</p>
     <button id="add-first" class="primary" data-need="admin">Agregar instancia</button>
+  </main>
+
+  <main id="home" class="home" hidden>
+    <header class="config-head">
+      <div>
+        <h2>Inicio</h2>
+        <p id="home-summary" class="facts"></p>
+      </div>
+      <button id="home-add" data-need="admin">Agregar instancia</button>
+    </header>
+    <div id="home-cards" class="inst-grid"></div>
+    <section class="home-activity">
+      <div class="section-head">
+        <h3>Actividad reciente</h3>
+        <button id="home-audit" class="link">Ver todo el historial</button>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Fecha</th><th>Usuario</th><th>Instancia</th><th>Acción</th><th>Resultado</th></tr></thead>
+        <tbody id="home-activity"></tbody>
+      </table></div>
+    </section>
+  </main>
+
+  <main id="config" class="config" hidden>
+    <header class="config-head">
+      <h2>Configuración</h2>
+      <button id="config-close" class="link">Volver</button>
+    </header>
+    <div class="config-body">
+      <nav class="config-nav" aria-label="Secciones de la configuración">
+        <button class="item" data-section="general">General</button>
+        <button class="item" data-section="accounts" data-need="admin">Usuarios del panel</button>
+        <button class="item" data-section="versions" data-need="admin">Versiones de Tomcat</button>
+        <button class="item" data-section="audit">Historial</button>
+      </nav>
+
+      <section class="config-section" data-panel="general" aria-labelledby="cfg-general-title" hidden>
+        <div class="config-title">
+          <h3 id="cfg-general-title">General</h3>
+          <p class="hint">Tu cuenta y cómo se ve el panel en este navegador.</p>
+        </div>
+        <div class="cards">
+          <div class="card">
+            <h4>Mi cuenta</h4>
+            <div class="account-card">
+              <span id="me-avatar" class="avatar" aria-hidden="true"></span>
+              <div>
+                <strong id="me-name"></strong>
+                <small id="me-detail"></small>
+              </div>
+            </div>
+            <p class="hint">La sesión se cierra tras 30 minutos sin actividad.</p>
+            <div class="buttons"><button id="my-password">Cambiar mi contraseña</button></div>
+          </div>
+          <fieldset class="card">
+            <legend class="sr">Tema</legend>
+            <h4 aria-hidden="true">Tema</h4>
+            <div class="segmented">
+              <label><input type="radio" name="theme" value="system">Sistema</label>
+              <label><input type="radio" name="theme" value="light">Claro</label>
+              <label><input type="radio" name="theme" value="dark">Oscuro</label>
+            </div>
+            <small>Se guarda en este navegador. «Sistema» sigue el modo de tu equipo.</small>
+          </fieldset>
+        </div>
+      </section>
+
+      <section class="config-section" data-panel="accounts" aria-labelledby="cfg-accounts-title" hidden>
+        <div class="config-title">
+          <div class="section-head">
+            <h3 id="cfg-accounts-title">Usuarios del panel</h3>
+            <button id="account-add" class="primary">Agregar usuario</button>
+          </div>
+          <p class="hint">Quién entra al panel y qué puede hacer. Un operador o un usuario de solo lectura se puede limitar a ciertas instancias: no verá las demás ni sus eventos en el historial. Cinco intentos fallidos seguidos bloquean el inicio de sesión 15 minutos.</p>
+        </div>
+        <div class="role-cards">
+          <div class="role-card"><strong>Solo lectura</strong><small>Ve las instancias, las apps, los logs y el historial.</small></div>
+          <div class="role-card"><strong>Operador</strong><small>Además inicia, detiene y reinicia Tomcat y las apps, despliega y restaura WAR, cierra sesiones y ve los archivos de configuración.</small></div>
+          <div class="role-card"><strong>Admin</strong><small>Todo: agrega y configura instancias, edita archivos, usuarios de Tomcat, variables y los usuarios del panel.</small></div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Usuario</th><th>Rol</th><th>Instancias</th><th>Estado</th><th><span class="sr">Acciones</span></th></tr></thead>
+          <tbody id="account-rows"></tbody>
+        </table></div>
+      </section>
+
+      <section class="config-section" data-panel="versions" aria-labelledby="cfg-versions-title" hidden>
+        <div class="config-title">
+          <div class="section-head">
+            <h3 id="cfg-versions-title">Versiones de Tomcat</h3>
+            <button id="versions-more" class="primary" aria-expanded="false" aria-controls="available-box">Descargar otra versión</button>
+          </div>
+          <p class="hint">El panel las descarga de Apache, comprueba su SHA-512 y las usa para crear instancias nuevas. Una versión se puede borrar cuando ninguna instancia la usa.</p>
+        </div>
+        <div id="available-box" class="available" hidden>
+          <div class="section-head">
+            <h4>Disponibles en Apache</h4>
+            <small>La última publicada de cada rama.</small>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Versión</th><th>Java mínima</th><th><span class="sr">Acciones</span></th></tr></thead>
+            <tbody id="available-rows"></tbody>
+          </table></div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Versión</th><th>Usada por</th><th><span class="sr">Acciones</span></th></tr></thead>
+          <tbody id="installed-rows"></tbody>
+        </table></div>
+      </section>
+
+      <section class="config-section fill" data-panel="audit" aria-labelledby="cfg-audit-title" hidden>
+        <div class="config-title">
+          <div class="section-head">
+            <h3 id="cfg-audit-title">Historial</h3>
+            <button id="audit-reload">Actualizar</button>
+          </div>
+          <p class="hint">Acciones realizadas en el panel: quién, desde qué IP, cuándo y con qué resultado.</p>
+        </div>
+        <div class="section-head filters">
+          <select id="audit-instance" aria-label="Instancia"></select>
+          <select id="audit-result" aria-label="Resultado">
+            <option value="">Todos los resultados</option>
+            <option value="ok">Correctos</option>
+            <option value="warn">Con aviso</option>
+            <option value="error">Errores</option>
+          </select>
+          <input id="audit-filter" type="search" placeholder="Buscar usuario, IP, acción…" aria-label="Buscar en el historial">
+          <span id="audit-count" class="hint"></span>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Fecha</th><th>Usuario</th><th>Instancia</th><th>Acción</th><th>Resultado</th></tr></thead>
+          <tbody id="audit-rows"></tbody>
+        </table></div>
+      </section>
+    </div>
   </main>
 
   <main id="detail" class="detail" hidden>
@@ -298,21 +434,6 @@
   <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 
-<dialog id="versions-dialog" class="wide">
-  <h3>Versiones de Tomcat</h3>
-  <h4>Disponibles en Apache</h4>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Versión</th><th>Java mínima</th><th><span class="sr">Acciones</span></th></tr></thead>
-    <tbody id="available-rows"></tbody>
-  </table></div>
-  <h4>Descargadas</h4>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Versión</th><th>Usada por</th><th><span class="sr">Acciones</span></th></tr></thead>
-    <tbody id="installed-rows"></tbody>
-  </table></div>
-  <div class="buttons"><button data-close>Cerrar</button></div>
-</dialog>
-
 <dialog id="user-dialog">
   <form id="user-form">
     <h3></h3>
@@ -396,50 +517,6 @@
   </form>
 </dialog>
 
-<dialog id="settings-dialog">
-  <h3>Configuración del panel</h3>
-  <div class="settings">
-    <fieldset class="setting">
-      <legend>Tema</legend>
-      <div class="segmented">
-        <label><input type="radio" name="theme" value="system">Sistema</label>
-        <label><input type="radio" name="theme" value="light">Claro</label>
-        <label><input type="radio" name="theme" value="dark">Oscuro</label>
-      </div>
-      <small>Se guarda en este navegador.</small>
-    </fieldset>
-    <div class="setting row">
-      <div>
-        <strong>Mi cuenta</strong>
-        <small id="me-detail"></small>
-      </div>
-      <button id="my-password">Cambiar mi contraseña</button>
-    </div>
-    <div class="setting row" data-need="admin">
-      <div>
-        <strong>Usuarios del panel</strong>
-        <small>Quién entra al panel y qué puede hacer: admin, operador o solo lectura.</small>
-      </div>
-      <button id="open-accounts">Administrar</button>
-    </div>
-    <div class="setting row" data-need="admin">
-      <div>
-        <strong>Versiones de Tomcat</strong>
-        <small>Descarga versiones de Apache para crear instancias nuevas.</small>
-      </div>
-      <button id="open-versions">Ver versiones</button>
-    </div>
-    <div class="setting row">
-      <div>
-        <strong>Historial</strong>
-        <small>Acciones realizadas en el panel, con fecha y resultado.</small>
-      </div>
-      <button id="audit">Ver historial</button>
-    </div>
-  </div>
-  <div class="buttons"><button data-close>Cerrar</button></div>
-</dialog>
-
 <dialog id="sessions-dialog" class="wide">
   <div class="section-head">
     <h3 id="sessions-title"></h3>
@@ -454,24 +531,6 @@
     <button id="sessions-expire-all" class="danger left" data-need="operator">Cerrar todas las sesiones</button>
     <button data-close>Cerrar</button>
   </div>
-</dialog>
-
-<dialog id="accounts-dialog" class="wide">
-  <div class="section-head">
-    <h3 class="grow">Usuarios del panel</h3>
-    <button id="account-add" class="primary">Agregar usuario</button>
-  </div>
-  <p class="hint">Un operador o un usuario de solo lectura se puede limitar a ciertas instancias: no verá las demás ni sus eventos en el historial. La sesión se cierra tras 30 minutos sin actividad, y 5 intentos fallidos seguidos bloquean el inicio de sesión 15 minutos.</p>
-  <dl class="roles">
-    <dt>Solo lectura</dt><dd>Ve las instancias, las apps, los logs y el historial.</dd>
-    <dt>Operador</dt><dd>Además inicia, detiene y reinicia Tomcat y las apps, despliega y restaura WAR, cierra sesiones y ve los archivos de configuración.</dd>
-    <dt>Admin</dt><dd>Todo: agrega y configura instancias, edita archivos, usuarios de Tomcat, variables y los usuarios del panel.</dd>
-  </dl>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Usuario</th><th>Rol</th><th>Instancias</th><th>Estado</th><th></th></tr></thead>
-    <tbody id="account-rows"></tbody>
-  </table></div>
-  <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 
 <dialog id="password-dialog">
@@ -495,26 +554,6 @@
       <button class="primary">Cambiar</button>
     </div>
   </form>
-</dialog>
-
-<dialog id="audit-dialog" class="wide tall">
-  <div class="section-head">
-    <h3 class="grow">Historial</h3>
-    <select id="audit-instance" aria-label="Instancia"></select>
-    <select id="audit-result" aria-label="Resultado">
-      <option value="">Todos los resultados</option>
-      <option value="ok">Correctos</option>
-      <option value="warn">Con aviso</option>
-      <option value="error">Errores</option>
-    </select>
-    <input id="audit-filter" type="search" placeholder="Buscar" aria-label="Buscar en el historial">
-  </div>
-  <p id="audit-count" class="hint"></p>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Fecha</th><th>Usuario</th><th>Instancia</th><th>Acción</th><th>Resultado</th></tr></thead>
-    <tbody id="audit-rows"></tbody>
-  </table></div>
-  <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 
 <div id="toast" class="toast" role="alert" hidden></div>

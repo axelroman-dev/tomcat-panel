@@ -102,6 +102,7 @@ function showLogin(reason = '') {
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   $('#panel').hidden = true;
   $('#login').hidden = false;
+  setView('home');
   $('#login input').focus();
 }
 
@@ -143,7 +144,11 @@ async function loadMe() {
   me = await api('/me');
   document.body.dataset.role = me.role;
   $('#me').replaceChildren(el('strong', { textContent: me.username }), ` · ${me.role_name}`);
-  $('#me-detail').textContent = `Entraste como ${me.username}, con el rol ${me.role_name}.`;
+  $('#me-name').textContent = me.username;
+  $('#me-avatar').textContent = me.username.slice(0, 1).toUpperCase();
+  $('#me-detail').textContent = `Rol ${me.role_name}`;
+  // Si la sección abierta de Configuración ya no está permitida, vuelve a General.
+  if (view === 'config' && !sectionAllowed(section)) showSection('general');
   // Si la pestaña abierta ya no está permitida, vuelve a Aplicaciones.
   const tab = document.querySelector('[role=tab][aria-selected=true]');
   if (tab?.dataset.need && !can(tab.dataset.need)) showTab('apps');
@@ -154,7 +159,10 @@ async function loadMe() {
 async function start() {
   try { await loadMe(); } catch { return; }
   if (me.must_change) { openPassword(true); return; }
-  refresh();
+  await refresh();
+  const m = location.hash.match(/^#config\/(\w+)/);
+  if (m) openConfig(m[1]);
+  else if (view === 'home') setView('home');
 }
 
 function openPassword(forced) {
@@ -170,7 +178,7 @@ function openPassword(forced) {
 }
 // Con contraseña temporal no se puede cerrar el diálogo con Escape.
 $('#password-dialog').addEventListener('cancel', (e) => { if ($('#password-dialog').dataset.forced) e.preventDefault(); });
-$('#my-password').onclick = () => { $('#settings-dialog').close(); openPassword(false); };
+$('#my-password').onclick = () => openPassword(false);
 $('#password-logout').onclick = attempt(async () => {
   $('#password-dialog').dataset.forced = '';
   await api('/logout', 'POST');
@@ -226,18 +234,13 @@ const loadAccounts = attempt(async () => {
     if (u.role === 'admin') scope.append(el('span', { className: 'muted', textContent: 'Todas' }));
     else scope.append(el('button', { className: 'link', textContent: !u.instances ? 'Todas' : `${u.instances.length} de ${instances.length}`,
       title: (u.instances ?? []).map((id) => instances.find((i) => i.id === id)?.config.name ?? id).join(', '), onclick: () => editScope(u) }));
-    const actions = el('td', { className: 'row-actions' });
+    const actions = el('div', { className: 'row-actions' });
     if (u.me) actions.append(el('span', { className: 'muted', textContent: 'Tú' }));
     else actions.append(
       el('button', { textContent: 'Restablecer contraseña', onclick: () => resetAccount(u.username) }),
       el('button', { className: 'danger', textContent: 'Borrar', onclick: () => deleteAccount(u.username) }));
-    return el('tr', {}, el('td', { textContent: u.username }), el('td', {}, role), scope, el('td', { textContent: state.join(' · ') }), actions);
+    return el('tr', {}, el('td', { textContent: u.username }), el('td', {}, role), scope, el('td', { textContent: state.join(' · ') }), el('td', {}, actions));
   }));
-});
-$('#open-accounts').onclick = attempt(async () => {
-  $('#settings-dialog').close();
-  await loadAccounts();
-  $('#accounts-dialog').showModal();
 });
 $('#account-add').onclick = attempt(async () => {
   const name = el('input', { placeholder: 'ana.perez', autocomplete: 'off', spellcheck: false, autocapitalize: 'off' });
@@ -301,11 +304,71 @@ function applyTheme(theme) {
 
 document.querySelectorAll('[name=theme]').forEach((r) => (r.onchange = () => applyTheme(r.value)));
 
-$('#settings').onclick = () => {
-  const now = document.documentElement.dataset.theme || 'system';
-  document.querySelector(`[name=theme][value=${now}]`).checked = true;
-  $('#settings-dialog').showModal();
+// ---------- Configuración: una página propia, con secciones ----------
+
+let view = 'home';        // 'home', 'instances' o 'config'
+let before = 'home';      // a dónde vuelve «Volver» desde Configuración
+let section = 'general';
+const SECTIONS = ['general', 'accounts', 'versions', 'audit'];
+const sectionAllowed = (name) => {
+  const need = document.querySelector(`[data-section=${name}]`)?.dataset.need;
+  return SECTIONS.includes(name) && (!need || can(need));
 };
+
+// Cambia la vista principal: inicio, detalle de una instancia o configuración.
+function setView(next) {
+  if (next === 'config' && view !== 'config') before = view;
+  view = next;
+  if (next !== 'config') {
+    clearTimeout(versionsTimer);
+    if (location.hash.startsWith('#config')) history.replaceState(null, '', location.pathname + location.search);
+  }
+  if (next === 'home') { homeAuditAt = 0; }
+  $('#config').hidden = next !== 'config';
+  for (const [b, v] of [[$('#settings'), 'config'], [$('#home-link'), 'home']]) {
+    if (v === next) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  if (!$('#panel').hidden) render();
+}
+
+async function openConfig(name = section) {
+  if (view === 'instances' && !(await leaveConf())) return;
+  setView('config');
+  showSection(sectionAllowed(name) ? name : 'general');
+}
+
+async function openHome() {
+  if (view === 'instances' && !(await leaveConf())) return;
+  setView('home');
+}
+
+function closeConfig() {
+  if (view === 'config') setView(before);
+}
+
+function showSection(name) {
+  section = name;
+  if (name !== 'versions') clearTimeout(versionsTimer);
+  document.querySelectorAll('[data-section]').forEach((b) => {
+    if (b.dataset.section === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== name; });
+  history.replaceState(null, '', `#config/${name}`);
+  if (name === 'general') {
+    const now = document.documentElement.dataset.theme || 'system';
+    document.querySelector(`[name=theme][value=${now}]`).checked = true;
+  }
+  if (name === 'accounts') loadAccounts();
+  if (name === 'versions') openVersions();
+  if (name === 'audit') loadAudit();
+}
+
+$('#settings').onclick = () => openConfig();
+$('#config-close').onclick = closeConfig;
+$('#home-link').onclick = openHome;
+$('#home-add').onclick = () => $('#add').click();
+$('#home-audit').onclick = () => openConfig('audit');
+document.querySelectorAll('[data-section]').forEach((b) => (b.onclick = () => showSection(b.dataset.section)));
 
 // ---------- Lista y detalle ----------
 
@@ -333,6 +396,7 @@ function stateText(i) {
 
 function render() {
   if (!selected()) select(instances[0]?.id ?? null, false);
+  const onDetail = view === 'instances';
   $('#list').replaceChildren(...instances.map((i) => {
     const ports = (i.server?.connectors || []).map((c) => c.port).join(', ');
     const button = el('button', { className: 'item' },
@@ -340,18 +404,20 @@ function render() {
       el('span', { className: 'item-text' },
         el('strong', { textContent: i.config.name }),
         el('small', { textContent: [stateText(i), ports].filter(Boolean).join(' · ') })));
-    if (i.id === current) button.setAttribute('aria-current', 'true');
-    button.onclick = async () => { if (i.id !== current && await leaveConf()) select(i.id); };
+    if (i.id === current && onDetail) button.setAttribute('aria-current', 'true');
+    button.onclick = () => openInstance(i.id);
     return button;
   }));
-  $('#empty').hidden = instances.length > 0;
+  $('#empty').hidden = instances.length > 0 || view === 'config';
   if (!instances.length && me && !can('admin')) {
     $('#empty-title').textContent = 'No tienes instancias asignadas';
     $('#empty-text').textContent = 'Pide a un admin que te dé acceso a las instancias que necesitas.';
   }
-  $('#detail').hidden = instances.length === 0;
+  $('#detail').hidden = instances.length === 0 || !onDetail;
+  $('#home').hidden = instances.length === 0 || view !== 'home';
+  if (view === 'home' && instances.length) renderHome();
   const i = selected();
-  if (i) renderDetail(i);
+  if (i && onDetail) renderDetail(i);
 }
 
 function renderDetail(i) {
@@ -446,6 +512,8 @@ function renderOp(i) {
 }
 
 function select(id, draw = true) {
+  // Elegir una instancia a propósito (no al refrescar) sale de Configuración.
+  if (draw && view !== 'instances') { view = 'instances'; setView('instances'); }
   if (id === current) return;
   current = id;
   appsKey = '';
@@ -477,6 +545,66 @@ const act = attempt(async (what) => {
   await refresh();
 });
 document.querySelectorAll('[data-do]').forEach((b) => (b.onclick = () => act(b.dataset.do)));
+
+// Abre el detalle de una instancia desde la lista o desde Inicio.
+async function openInstance(id) {
+  if (view === 'instances') { if (id !== current && await leaveConf()) select(id); return; }
+  if (id !== current) select(id, false);
+  setView('instances');
+}
+
+// ---------- Inicio: todas las instancias de un vistazo ----------
+
+let homeAuditAt = 0;
+function renderHome() {
+  const on = instances.filter((i) => i.running).length, busy = instances.filter((i) => i.op?.running).length;
+  const warns = instances.reduce((n, i) => n + i.warnings.length, 0);
+  $('#home-summary').textContent = [
+    `${instances.length} ${instances.length === 1 ? 'instancia' : 'instancias'}`,
+    `${on} ${on === 1 ? 'encendida' : 'encendidas'}`,
+    `${instances.length - on} ${instances.length - on === 1 ? 'detenida' : 'detenidas'}`,
+    busy && `${busy} con una operación en curso`,
+    warns && `${warns} ${warns === 1 ? 'aviso' : 'avisos'}`,
+  ].filter(Boolean).join(' · ');
+  // No se redibuja si nada cambió, así no se pierde el foco de un botón.
+  const key = JSON.stringify(instances.map((i) => [i.id, i.config.name, i.running, i.op?.running, i.op?.kind, i.version, i.warnings,
+    i.server?.connectors, i.proc && Math.round(i.proc.memory / 1048576), i.proc && Math.floor(i.proc.uptime / 60), me?.role]));
+  if ($('#home-cards').dataset.key !== key) {
+    $('#home-cards').dataset.key = key;
+    $('#home-cards').replaceChildren(...instances.map(homeCard));
+  }
+  if (Date.now() - homeAuditAt > 15000) { homeAuditAt = Date.now(); loadHomeActivity(); }
+}
+
+function homeCard(i) {
+  const busy = !!i.op?.running;
+  const ports = (i.server?.connectors || []).map((c) => `${c.kind.toUpperCase()} ${c.port}`).join(' · ');
+  const state = el('span', { className: `badge ${busy ? 'busy' : i.running ? 'on' : 'off'}`, textContent: stateText(i) });
+  const facts = el('dl', { className: 'inst-facts' });
+  const fact = (k, v) => v && facts.append(el('dt', { textContent: k }), el('dd', { textContent: v }));
+  fact('Versión', i.version ? `Tomcat ${i.version}` : 'Sin identificar');
+  fact('Puertos', ports || '—');
+  fact('Memoria', i.proc ? size(i.proc.memory) : '—');
+  fact('Encendido', i.proc ? `hace ${uptime(i.proc.uptime)}` : '—');
+  const actions = el('div', { className: 'inst-actions' }, el('button', { textContent: 'Abrir', onclick: () => openInstance(i.id) }));
+  const card = el('article', { className: `inst-card${i.warnings.length ? ' has-warn' : ''}` },
+    el('header', {},
+      el('h3', {}, el('button', { className: 'inst-name', textContent: i.config.name, onclick: () => openInstance(i.id) })), state),
+    facts);
+  if (busy) card.append(el('p', { className: 'inst-op' }, el('span', { className: 'spinner', ariaHidden: 'true' }), i.op.steps.at(-1) ?? i.op.kind));
+  if (i.warnings.length) card.append(el('p', { className: 'inst-warn', textContent: i.warnings.length === 1 ? i.warnings[0] : `${i.warnings.length} avisos: ${i.warnings[0]}` }));
+  card.append(actions);
+  return card;
+}
+
+const loadHomeActivity = attempt(async () => {
+  const rows = (await api('/audit')).slice(0, 8);
+  const names = { ok: 'Correcto', warn: 'Con aviso', error: 'Error' };
+  $('#home-activity').replaceChildren(...(rows.length ? rows.map((r) => el('tr', {},
+    el('td', { textContent: r.time }), el('td', { textContent: r.user ?? '' }), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
+    el('td', { className: r.result, textContent: names[r.result] ?? r.result })))
+    : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Todavía no hay actividad.' }))]));
+});
 
 // ---------- Aplicaciones ----------
 
@@ -803,12 +931,13 @@ const renderVersions = attempt(async () => {
   $('#installed-rows').replaceChildren(...(installed.length ? installed.map((v) => el('tr', {},
     el('td', { textContent: `Tomcat ${v.version}` }),
     el('td', { textContent: v.used_by.length ? v.used_by.join(', ') : 'Ninguna instancia', className: v.used_by.length ? '' : 'muted' }),
-    el('td', { className: 'row-actions' }, el('button', {
+    el('td', { className: 'row-actions' }, el('button', { textContent: 'Crear instancia', onclick: () => openCreate(v.version) }), el('button', {
       className: 'danger', textContent: 'Borrar', disabled: v.used_by.length > 0,
       title: v.used_by.length ? 'Quita primero las instancias que la usan.' : '',
       onclick: () => removeVersion(v.version),
     }))))
     : [el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'Todavía no hay versiones descargadas.' }))]));
+  if (!installed.length && $('#available-box').hidden && view === 'config' && section === 'versions') showAvailable(true);
 
   if (available) {
     $('#available-rows').replaceChildren(...available.map((v) => {
@@ -828,15 +957,22 @@ const renderVersions = attempt(async () => {
     }));
   }
   const busy = Object.values(downloads).some((d) => d.state !== 'error');
-  if (busy && $('#versions-dialog').open) versionsTimer = setTimeout(renderVersions, 1000);
+  if (busy && view === 'config' && section === 'versions') versionsTimer = setTimeout(renderVersions, 1000);
   if (!busy && $('#create-dialog').open) fillCreateVersions(installed);
 });
 
-async function openVersions() {
-  $('#versions-dialog').showModal();
-  available = null;
-  $('#available-rows').replaceChildren(el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'Consultando Apache…' })));
+// Al abrir la sección solo se muestran las descargadas; las de Apache se piden al pulsar el botón.
+function openVersions() {
   renderVersions();
+}
+
+async function showAvailable(open = true) {
+  $('#available-box').hidden = !open;
+  $('#versions-more').setAttribute('aria-expanded', String(open));
+  $('#versions-more').textContent = open ? 'Ocultar disponibles' : 'Descargar otra versión';
+  $('#versions-more').classList.toggle('primary', !open);
+  if (!open || available) { renderVersions(); return; }
+  $('#available-rows').replaceChildren(el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'Consultando Apache…' })));
   try {
     available = await api('/versions/available');
   } catch (e) {
@@ -845,11 +981,7 @@ async function openVersions() {
   }
   renderVersions();
 }
-$('#open-versions').onclick = () => { $('#settings-dialog').close(); openVersions(); };
-$('#versions-dialog').addEventListener('close', () => {
-  clearTimeout(versionsTimer);
-  if ($('#create-dialog').open) api('/versions').then((d) => fillCreateVersions(d.installed)).catch(() => {});
-});
+$('#versions-more').onclick = () => showAvailable($('#available-box').hidden);
 
 const downloadVersion = attempt(async (v) => {
   await api(`/versions/${v}`, 'POST');
@@ -882,14 +1014,15 @@ createForm.elements.version.onchange = () => {
   $('#create-java').textContent = java ? `Necesita Java ${java} o superior.` : '';
 };
 
-const openCreate = attempt(async () => {
+const openCreate = attempt(async (version) => {
   createForm.reset();
   createForm.querySelector('.form-error').textContent = '';
   const { installed } = await api('/versions');
   fillCreateVersions(installed);
+  if (typeof version === 'string') { createForm.elements.version.value = version; createForm.elements.version.onchange(); }
   $('#create-dialog').showModal();
 });
-$('#create-versions').onclick = () => openVersions();
+$('#create-versions').onclick = async () => { $('#create-dialog').close(); await openConfig('versions'); showAvailable(true); };
 
 createForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1983,13 +2116,13 @@ function renderAudit() {
   const inst = $('#audit-instance').value, result = $('#audit-result').value, q = $('#audit-filter').value.toLowerCase();
   const shown = auditRows.filter((r) => (!inst || r.instance === inst) && (!result || r.result === result)
     && (!q || `${r.time} ${r.user ?? ''} ${r.ip ?? ''} ${r.instance} ${r.action} ${r.detail}`.toLowerCase().includes(q)));
-  $('#audit-count').textContent = shown.length === auditRows.length ? `${auditRows.length} eventos.` : `${shown.length} de ${auditRows.length} eventos.`;
+  $('#audit-count').textContent = shown.length === auditRows.length ? `${auditRows.length} ${auditRows.length === 1 ? 'evento' : 'eventos'}.` : `${shown.length} de ${auditRows.length} eventos.`;
   $('#audit-rows').replaceChildren(...(shown.length ? shown.map((r) => el('tr', {},
     el('td', { textContent: r.time }), el('td', {}, r.user ?? '', r.ip ? el('small', { textContent: r.ip }) : null), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
     el('td', { className: r.result }, names[r.result] ?? r.result, r.detail ? el('small', { textContent: r.detail }) : null)))
     : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Ningún evento coincide.' }))]));
 }
-$('#audit').onclick = attempt(async () => {
+const loadAudit = attempt(async () => {
   auditRows = await api('/audit');
   const names = [...new Set(auditRows.map((r) => r.instance).filter(Boolean))].sort();
   const keep = $('#audit-instance').value;
@@ -1997,8 +2130,8 @@ $('#audit').onclick = attempt(async () => {
     ...names.map((n) => el('option', { value: n, textContent: n })));
   $('#audit-instance').value = names.includes(keep) ? keep : '';
   renderAudit();
-  $('#audit-dialog').showModal();
 });
+$('#audit-reload').onclick = loadAudit;
 for (const id of ['#audit-instance', '#audit-result']) $(id).onchange = renderAudit;
 $('#audit-filter').oninput = renderAudit;
 

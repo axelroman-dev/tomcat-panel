@@ -31,11 +31,13 @@ tomcat-panel
 | `--trust-proxy` | Detrás de un proxy: toma la IP del cliente de `X-Forwarded-For` para el historial y el bloqueo |
 | `--reset-password [USUARIO]` | Genera una contraseña nueva para ese usuario, o para el primer admin si no lo indicas. Reinicia el panel después |
 
+Al entrar se abre *Inicio*: una tarjeta por instancia con su estado, versión, puertos, memoria y tiempo encendida, sus avisos y un botón para abrirla, más la actividad reciente del historial. *Configuración* tiene su propia página con secciones: General (tu cuenta y el tema), Usuarios del panel, Versiones de Tomcat e Historial.
+
 Ejecuta el panel con el mismo usuario que ejecuta Tomcat. Con otro usuario puede no reconocer el proceso o no tener permiso sobre los archivos.
 
 ## Crear instancias desde el panel
 
-En *Configuración → Versiones de Tomcat* el panel muestra la última versión de Tomcat 9, 10.1 y 11 publicada en Apache. Al descargar una, verifica su SHA-512 y la guarda en `panel-data/tomcat/VERSIÓN`. Una versión se puede borrar cuando ninguna instancia la usa.
+*Configuración → Versiones de Tomcat* lista las versiones descargadas. Con *Descargar otra versión* el panel muestra la última de Tomcat 9, 10.1 y 11 publicada en Apache. Al descargar una, verifica su SHA-512 y la guarda en `panel-data/tomcat/VERSIÓN`. Una versión se puede borrar cuando ninguna instancia la usa. Cada versión descargada tiene un botón *Crear instancia*.
 
 Con *Agregar instancia → Crear una nueva* eliges el nombre, la versión y, si quieres, un `JAVA_HOME`. El panel:
 
@@ -146,7 +148,7 @@ Cada persona entra con su usuario. Hay tres roles:
 | Admin | Todo: agregar, crear y configurar instancias, editar archivos, usuarios de Tomcat y variables, descargar versiones, borrar para siempre y administrar los usuarios del panel |
 
 - Los usuarios se administran en *Configuración → Usuarios del panel*. Al crear un usuario o restablecer su contraseña, el panel genera una contraseña temporal y la muestra una sola vez. Al entrar, el usuario tiene que cambiarla antes de usar el panel.
-- Cada uno cambia su contraseña en *Configuración → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
+- Cada uno cambia su contraseña en *Configuración → General → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
 - Siempre queda al menos un admin, y nadie puede borrarse a sí mismo.
 - Un operador o un usuario de solo lectura se puede limitar a ciertas instancias, desde la columna *Instancias*. No ve las demás, el servidor le niega el acceso a ellas y en el historial solo ve los eventos de sus instancias y los suyos.
 - La sesión se cierra tras 30 minutos sin actividad. Las consultas automáticas de la interfaz no cuentan: solo cuentan los clics, las teclas y las acciones.
