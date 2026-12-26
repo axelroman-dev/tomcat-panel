@@ -102,11 +102,11 @@ $('#login-form').addEventListener('submit', async (e) => {
   error.textContent = '';
   button.disabled = true;
   try {
-    await api('/login', 'POST', { password: form.password.value });
+    await api('/login', 'POST', { username: form.username.value.trim(), password: form.password.value });
     form.reset();
     $('#login').hidden = true;
     current = null;
-    refresh();
+    await start();
   } catch (err) {
     error.textContent = err.message;
   }
@@ -120,6 +120,139 @@ $('#logout').onclick = attempt(async () => {
   if (!(await ask('¿Salir del panel?', lines, 'Salir'))) return;
   await api('/logout', 'POST');
   showLogin();
+});
+
+// ---------- Mi cuenta y usuarios del panel ----------
+
+let me = null;
+const ROLE_NAMES = { viewer: 'Solo lectura', operator: 'Operador', admin: 'Admin' };
+const can = (role) => ['viewer', 'operator', 'admin'].indexOf(me?.role) >= ['viewer', 'operator', 'admin'].indexOf(role);
+// Marca un botón creado desde JS con el rol mínimo que necesita.
+const need = (role, node) => { node.dataset.need = role; return node; };
+
+async function loadMe() {
+  me = await api('/me');
+  document.body.dataset.role = me.role;
+  $('#me').replaceChildren(el('strong', { textContent: me.username }), ` · ${me.role_name}`);
+  $('#me-detail').textContent = `Entraste como ${me.username}, con el rol ${me.role_name}.`;
+  // Si la pestaña abierta ya no está permitida, vuelve a Aplicaciones.
+  const tab = document.querySelector('[role=tab][aria-selected=true]');
+  if (tab?.dataset.need && !can(tab.dataset.need)) showTab('apps');
+}
+
+// Arranque y vuelta de un inicio de sesión: primero quién soy; con contraseña temporal,
+// hay que cambiarla antes de ver el panel.
+async function start() {
+  try { await loadMe(); } catch { return; }
+  if (me.must_change) { openPassword(true); return; }
+  refresh();
+}
+
+function openPassword(forced) {
+  const form = $('#password-form');
+  form.reset();
+  form.querySelector('.form-error').textContent = '';
+  $('#password-why').hidden = !forced;
+  $('#password-cancel').hidden = forced;
+  $('#password-logout').hidden = !forced;
+  $('#password-dialog').dataset.forced = forced ? '1' : '';
+  $('#password-dialog').showModal();
+  form.current.focus();
+}
+// Con contraseña temporal no se puede cerrar el diálogo con Escape.
+$('#password-dialog').addEventListener('cancel', (e) => { if ($('#password-dialog').dataset.forced) e.preventDefault(); });
+$('#my-password').onclick = () => { $('#settings-dialog').close(); openPassword(false); };
+$('#password-logout').onclick = attempt(async () => {
+  $('#password-dialog').dataset.forced = '';
+  await api('/logout', 'POST');
+  showLogin();
+});
+$('#password-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.target, error = form.querySelector('.form-error');
+  error.textContent = '';
+  if (form.new.value !== form.repeat.value) { error.textContent = 'Las contraseñas nuevas no coinciden.'; return; }
+  try {
+    await api('/me/password', 'POST', { current: form.current.value, new: form.new.value });
+  } catch (err) { error.textContent = err.message; return; }
+  const forced = !!$('#password-dialog').dataset.forced;
+  $('#password-dialog').dataset.forced = '';
+  $('#password-dialog').close();
+  toast('Contraseña cambiada.');
+  if (forced) start();
+});
+
+// Muestra una contraseña temporal una sola vez, con botón para copiarla.
+function showSecret(title, who, password) {
+  const code = el('code', { textContent: password });
+  const copy = el('button', { type: 'button', textContent: 'Copiar' });
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(password); copy.textContent = 'Copiada'; } catch {
+      getSelection().selectAllChildren(code); copy.textContent = 'Selecciónala y cópiala';
+    }
+  };
+  // Aquí no hay nada que cancelar: solo «Listo».
+  const no = $('#ask [value=no]');
+  no.hidden = true;
+  return ask(title, [
+    `Contraseña temporal de ${who}. Pásasela por un medio seguro: al entrar tendrá que elegir una propia.`,
+    el('div', { className: 'secret' }, code, copy),
+    'No se volverá a mostrar.',
+  ], 'Listo').finally(() => { no.hidden = false; });
+}
+
+const loadAccounts = attempt(async () => {
+  const rows = await api('/panel-users');
+  $('#account-rows').replaceChildren(...rows.map((u) => {
+    const role = el('select', { ariaLabel: `Rol de ${u.username}` },
+      ...Object.entries(ROLE_NAMES).map(([v, t]) => el('option', { value: v, textContent: t, selected: v === u.role })));
+    role.onchange = attempt(async () => {
+      try { await api(`/panel-users/${encodeURIComponent(u.username)}`, 'PUT', { role: role.value }); toast(`${u.username} ahora es ${ROLE_NAMES[role.value]}.`); }
+      finally { loadAccounts(); if (u.me) loadMe(); }
+    });
+    const state = [];
+    if (u.must_change) state.push('Contraseña temporal');
+    state.push(u.sessions ? `${u.sessions} ${u.sessions === 1 ? 'sesión abierta' : 'sesiones abiertas'}` : 'Sin sesiones');
+    const actions = el('td', { className: 'row-actions' });
+    if (u.me) actions.append(el('span', { className: 'muted', textContent: 'Tú' }));
+    else actions.append(
+      el('button', { textContent: 'Restablecer contraseña', onclick: () => resetAccount(u.username) }),
+      el('button', { className: 'danger', textContent: 'Borrar', onclick: () => deleteAccount(u.username) }));
+    return el('tr', {}, el('td', { textContent: u.username }), el('td', {}, role), el('td', { textContent: state.join(' · ') }), actions);
+  }));
+});
+$('#open-accounts').onclick = attempt(async () => {
+  $('#settings-dialog').close();
+  await loadAccounts();
+  $('#accounts-dialog').showModal();
+});
+$('#account-add').onclick = attempt(async () => {
+  const name = el('input', { placeholder: 'ana.perez', autocomplete: 'off', spellcheck: false, autocapitalize: 'off' });
+  const role = el('select', {}, ...Object.entries(ROLE_NAMES).map(([v, t]) => el('option', { value: v, textContent: t, selected: v === 'operator' })));
+  if (!(await ask('Agregar usuario del panel', [
+    el('label', {}, 'Usuario', name),
+    el('label', {}, 'Rol', role),
+    'El panel genera una contraseña temporal; al entrar, el usuario elige la suya.',
+  ], 'Agregar'))) return;
+  const r = await api('/panel-users', 'POST', { username: name.value.trim(), role: role.value });
+  await loadAccounts();
+  await showSecret('Usuario creado', name.value.trim(), r.password);
+});
+const resetAccount = attempt(async (name) => {
+  if (!(await ask(`¿Restablecer la contraseña de ${name}?`, [
+    'Se genera una contraseña temporal y se cierran sus sesiones abiertas.',
+  ], 'Restablecer', 'warning solid'))) return;
+  const r = await api(`/panel-users/${encodeURIComponent(name)}/reset`, 'POST');
+  await loadAccounts();
+  await showSecret('Contraseña restablecida', name, r.password);
+});
+const deleteAccount = attempt(async (name) => {
+  if (!(await ask(`¿Borrar el usuario ${name}?`, [
+    'Ya no podrá entrar al panel y se cierran sus sesiones. Lo que hizo sigue en el historial.',
+  ], 'Borrar', 'danger solid'))) return;
+  await api(`/panel-users/${encodeURIComponent(name)}`, 'DELETE');
+  toast(`${name} borrado.`);
+  loadAccounts();
 });
 
 // ---------- Tema ----------
@@ -262,10 +395,10 @@ function renderOp(i) {
     const row = el('div', { className: 'op-buttons' });
     if (op.rollback && op.outcome !== 'ok') {
       const [app, stamp] = op.rollback;
-      row.append(el('button', { textContent: 'Volver a la versión anterior', onclick: () => restore(app, stamp) }));
+      row.append(need('operator', el('button', { textContent: 'Volver a la versión anterior', onclick: () => restore(app, stamp) })));
     }
     if (op.outcome === 'error' && i.running && !i.config.service && op.message.includes('forzar')) {
-      row.append(el('button', { className: 'danger', textContent: 'Forzar cierre', onclick: () => act('kill') }));
+      row.append(need('operator', el('button', { className: 'danger', textContent: 'Forzar cierre', onclick: () => act('kill') })));
     }
     row.append(el('button', { className: 'link', textContent: 'Cerrar aviso', onclick: () => {
       dismissed[i.id] = true;
@@ -350,8 +483,8 @@ const loadApps = attempt(async (id) => {
       actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
     } else {
       actions.append(
-        el('button', { textContent: 'Reiniciar', title: locked ? lockedTitle : 'Recarga solo esta app, sin reiniciar Tomcat.', disabled: locked || stopped, onclick: () => reloadApp(a.name) }),
-        el('button', { textContent: 'Actualizar', title: locked ? lockedTitle : 'Sube un WAR nuevo de esta app.', disabled: locked, onclick: () => pickWar(a.name) }),
+        need('operator', el('button', { textContent: 'Reiniciar', title: locked ? lockedTitle : 'Recarga solo esta app, sin reiniciar Tomcat.', disabled: locked || stopped, onclick: () => reloadApp(a.name) })),
+        need('operator', el('button', { textContent: 'Actualizar', title: locked ? lockedTitle : 'Sube un WAR nuevo de esta app.', disabled: locked, onclick: () => pickWar(a.name) })),
         appMenu(a, n, i, locked));
     }
     
@@ -370,12 +503,12 @@ function appMenu(a, sessions, i, locked) {
   const list = el('div', { className: 'menu-list', hidden: true, role: 'menu' });
   const item = (text, onclick, extra = {}) => el('button', { type: 'button', role: 'menuitem', textContent: text, onclick: () => { list.hidden = true; onclick(); }, ...extra });
   const managed = i.running && i.config.manager_user;
-  if (a.state === 'stopped') list.append(item('Iniciar', () => powerApp(a.name, 'start', sessions), { disabled: locked || !managed }));
-  else list.append(item('Detener', () => powerApp(a.name, 'stop', sessions), { disabled: locked || !managed || a.state === 'missing',
-    title: managed ? '' : 'Necesita Tomcat encendido y el acceso al Manager.' }));
+  if (a.state === 'stopped') list.append(need('operator', item('Iniciar', () => powerApp(a.name, 'start', sessions), { disabled: locked || !managed })));
+  else list.append(need('operator', item('Detener', () => powerApp(a.name, 'stop', sessions), { disabled: locked || !managed || a.state === 'missing',
+    title: managed ? '' : 'Necesita Tomcat encendido y el acceso al Manager.' })));
   list.append(item('Historial y versiones', () => openHistory(a.name)));
   // Quitar no necesita Tomcat encendido.
-  list.append(item('Quitar…', () => removeApp(a.name, sessions), { className: 'danger', disabled: !!i.op?.running }));
+  list.append(need('operator', item('Quitar…', () => removeApp(a.name, sessions), { className: 'danger', disabled: !!i.op?.running })));
   const toggle = el('button', { type: 'button', textContent: 'Más ▾', ariaHasPopup: 'menu', ariaLabel: `Más acciones de ${a.name}` });
   toggle.onclick = (e) => {
     e.stopPropagation();
@@ -427,14 +560,14 @@ const openHistory = attempt(async (app) => {
   const locked = !i.running || !!i.op?.running;
   $('#history-versions').replaceChildren(...(a?.backups.length ? a.backups.map((b) => {
     const w = a.versions?.[b];
-    const back = el('button', { textContent: 'Volver a esta versión', disabled: locked, title: i.running ? '' : 'Inicia Tomcat para restaurar.' });
+    const back = need('operator', el('button', { textContent: 'Volver a esta versión', disabled: locked, title: i.running ? '' : 'Inicia Tomcat para restaurar.' }));
     back.onclick = () => { $('#history-dialog').close(); restore(app, b, a.restart); };
     return el('tr', {}, el('td', { textContent: versionText(w) }), el('td', { textContent: w?.file ?? '—' }),
       el('td', { textContent: stampDate(b) }), el('td', { className: 'row-actions' }, back));
   }) : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Todavía no hay versiones guardadas: se guarda una cada vez que despliegas encima.' }))]));
   const names = { ok: 'Bien', warn: 'Con aviso', error: 'Falló' };
   $('#history-rows').replaceChildren(...(rows.length ? rows.map((r) => el('tr', {},
-    el('td', { textContent: stampDate(r.id) }),
+    el('td', {}, stampDate(r.id), r.user ? el('small', { textContent: r.user }) : null),
     el('td', { textContent: r.action }),
     el('td', {}, el('span', { textContent: versionText(r) }), r.file ? el('small', { textContent: r.file }) : null),
     el('td', { textContent: r.mode }),
@@ -467,7 +600,7 @@ const removeApp = attempt(async (app, sessions) => {
     i.running ? 'Tomcat la descarga en unos segundos y deja de responder en su dirección.' : 'Tomcat está detenido: al iniciarlo ya no la cargará.',
   ];
   if (sessions > 0) lines.push(el('p', { className: 'notice warn', textContent: `Tiene ${sessions} ${sessions === 1 ? 'sesión activa' : 'sesiones activas'}: esos usuarios perderán lo que estaban haciendo.` }));
-  lines.push(el('label', { className: 'check' }, forever, ' Borrar para siempre, sin guardar respaldo'));
+  if (can('admin')) lines.push(el('label', { className: 'check' }, forever, ' Borrar para siempre, sin guardar respaldo'));
   if (!(await ask(`¿Quitar ${app} de ${i.config.name}?`, lines, 'Quitar', 'danger solid'))) return;
   await api(`/instances/${i.id}/apps?app=${encodeURIComponent(app)}${forever.checked ? '&forever=true' : ''}`, 'DELETE');
   toast(forever.checked ? `${app} borrada.` : `${app} quitada. Puedes restaurarla desde Quitadas.`);
@@ -486,10 +619,10 @@ function renderRemoved() {
         const label = [stampDate(b), w?.version && `v${w.version}`, n === 0 && 'la última'].filter(Boolean).join(' · ');
         return el('option', { value: b, textContent: label });
       }));
-    const back = el('button', { className: 'primary', textContent: 'Restaurar', disabled: locked,
-      title: i.running ? '' : 'Inicia Tomcat para restaurar.' });
+    const back = need('operator', el('button', { className: 'primary', textContent: 'Restaurar', disabled: locked,
+      title: i.running ? '' : 'Inicia Tomcat para restaurar.' }));
     back.onclick = () => { $('#removed-dialog').close(); restore(a.name, pick.value, a.restart); };
-    const purge = el('button', { className: 'danger', textContent: 'Borrar para siempre', disabled: !!i.op?.running });
+    const purge = need('admin', el('button', { className: 'danger', textContent: 'Borrar para siempre', disabled: !!i.op?.running }));
     purge.onclick = attempt(async () => {
       const yes = await ask(`¿Borrar ${a.name} para siempre?`,
         [`Se borran sus ${a.backups.length} ${a.backups.length === 1 ? 'respaldo' : 'respaldos'}. No se podrá restaurar.`], 'Borrar', 'danger solid');
@@ -523,7 +656,7 @@ const openSessions = attempt(async (app) => {
       el('td', { textContent: ms(s.created) }),
       el('td', { textContent: ms(s.last) }),
       el('td', {}, el('code', { textContent: `${s.id}…` })),
-      el('td', { className: 'row-actions' }, el('button', { className: 'link', textContent: 'Cerrar sesión', onclick: () => expireSessions(s) })))));
+      el('td', { className: 'row-actions' }, need('operator', el('button', { className: 'link', textContent: 'Cerrar sesión', onclick: () => expireSessions(s) }))))));
     $('#sessions-expire-all').disabled = !d.total;
   } catch (e) {
     $('#sessions-note').textContent = e.message;
@@ -1813,12 +1946,12 @@ function renderAudit() {
   const names = { ok: 'Correcto', warn: 'Con aviso', error: 'Error' };
   const inst = $('#audit-instance').value, result = $('#audit-result').value, q = $('#audit-filter').value.toLowerCase();
   const shown = auditRows.filter((r) => (!inst || r.instance === inst) && (!result || r.result === result)
-    && (!q || `${r.time} ${r.instance} ${r.action} ${r.detail}`.toLowerCase().includes(q)));
+    && (!q || `${r.time} ${r.user ?? ''} ${r.instance} ${r.action} ${r.detail}`.toLowerCase().includes(q)));
   $('#audit-count').textContent = shown.length === auditRows.length ? `${auditRows.length} eventos.` : `${shown.length} de ${auditRows.length} eventos.`;
   $('#audit-rows').replaceChildren(...(shown.length ? shown.map((r) => el('tr', {},
-    el('td', { textContent: r.time }), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
+    el('td', { textContent: r.time }), el('td', { textContent: r.user ?? '' }), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
     el('td', { className: r.result }, names[r.result] ?? r.result, r.detail ? el('small', { textContent: r.detail }) : null)))
-    : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Ningún evento coincide.' }))]));
+    : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Ningún evento coincide.' }))]));
 }
 $('#audit').onclick = attempt(async () => {
   auditRows = await api('/audit');
@@ -1835,4 +1968,4 @@ $('#audit-filter').oninput = renderAudit;
 
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
 
-refresh();
+start();

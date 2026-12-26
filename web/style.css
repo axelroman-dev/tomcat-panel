@@ -279,3 +279,13 @@ td.num { font-variant-numeric: tabular-nums; }
 .ask-body textarea.mono { width: 100%; font: 13px/1.5 var(--mono); resize: vertical; }
 .conf-side { display: grid; align-content: start; gap: 12px; min-width: 0; }
 .conf-add { display: grid; gap: 6px; }
+/* Roles: se ocultan los botones que el rol no puede usar (el servidor lo revisa igual). */
+body[data-role="viewer"] [data-need], body[data-role="operator"] [data-need="admin"] { display: none !important; }
+.me { margin: auto 0 10px; padding: 0 12px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.me + .aside-foot { margin-top: 0; }
+.me strong { color: var(--text); font-weight: 600; }
+.roles { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 4px 0 14px; font-size: 14px; }
+.roles dt { font-weight: 600; }
+.roles dd { margin: 0; color: var(--muted); }
+.secret { display: flex; gap: 8px; align-items: center; }
+.secret code { font-size: 16px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); user-select: all; }

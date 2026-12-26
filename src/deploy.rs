@@ -39,6 +39,9 @@ pub struct Entry {
     pub mode: String,
     pub result: String,
     pub detail: String,
+    /// Quién lo hizo (usuario del panel).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
 }
 
 fn history_path(inst: &Instance, app: &str) -> PathBuf {
@@ -362,7 +365,7 @@ pub async fn remove(inst: &Instance, app: &str, forever: bool) -> Result<Option<
         let _ = fs::remove_dir_all(backups_dir(inst, app).join(old));
     }
     let war = current(inst, app).map(|e| e.war).unwrap_or_default();
-    record(inst, app, &Entry { id: stamp.clone(), action: "Quitar".into(), war, mode: String::new(), result: "ok".into(), detail: format!("Respaldo {stamp}") });
+    record(inst, app, &Entry { id: stamp.clone(), action: "Quitar".into(), war, mode: String::new(), result: "ok".into(), detail: format!("Respaldo {stamp}"), user: crate::current_user() });
     Ok(Some(stamp))
 }
 
@@ -561,7 +564,7 @@ pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source,
         Err(e) => ("error", e.clone()),
     };
     let id = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-    record(inst, app, &Entry { id, action: action.into(), war, mode: mode.into(), result: outcome.into(), detail });
+    record(inst, app, &Entry { id, action: action.into(), war, mode: mode.into(), result: outcome.into(), detail, user: crate::current_user() });
     result
 }
 

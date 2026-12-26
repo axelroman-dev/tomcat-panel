@@ -14,12 +14,15 @@
 <main id="login" class="login" hidden>
   <form id="login-form">
     <h1>Tomcat Panel</h1>
+    <label>Usuario
+      <input name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+    </label>
     <label>Contraseña
       <input type="password" name="password" autocomplete="current-password" required>
     </label>
     <p class="form-error" role="alert"></p>
     <button class="primary">Entrar</button>
-    <p class="hint">Se mostró en la terminal la primera vez que abriste el panel. Si la perdiste, ejecuta <code>tomcat-panel --reset-password</code>.</p>
+    <p class="hint">Se mostró en la terminal la primera vez que abriste el panel. Si la perdiste, ejecuta <code>tomcat-panel --reset-password</code>. Si ya había una contraseña antes de los usuarios, entra como <code>admin</code>.</p>
   </form>
 </main>
 
@@ -27,7 +30,8 @@
   <aside>
     <h1>Tomcat Panel</h1>
     <nav id="list" aria-label="Instancias"></nav>
-    <button id="add">Agregar instancia</button>
+    <button id="add" data-need="admin">Agregar instancia</button>
+    <p id="me" class="me"></p>
     <div class="aside-foot">
       <button id="settings" class="link">Configuración</button>
       <button id="logout" class="link">Salir</button>
@@ -37,7 +41,7 @@
   <main id="empty" class="empty" hidden>
     <h2>Agrega tu primer Tomcat</h2>
     <p>Crea uno nuevo desde una versión que el panel descarga de Apache, o registra uno que ya tengas instalado.</p>
-    <button id="add-first" class="primary">Agregar instancia</button>
+    <button id="add-first" class="primary" data-need="admin">Agregar instancia</button>
   </main>
 
   <main id="detail" class="detail" hidden>
@@ -47,9 +51,9 @@
         <p id="facts" class="facts"></p>
       </div>
       <div class="actions">
-        <button data-do="start" class="success">Iniciar</button>
-        <button data-do="restart" class="warning">Reiniciar</button>
-        <button data-do="stop" class="danger">Detener</button>
+        <button data-do="start" class="success" data-need="operator">Iniciar</button>
+        <button data-do="restart" class="warning" data-need="operator">Reiniciar</button>
+        <button data-do="stop" class="danger" data-need="operator">Detener</button>
       </div>
     </header>
 
@@ -59,16 +63,16 @@
     <div class="tabs" role="tablist" aria-label="Secciones de la instancia">
       <button role="tab" id="tab-apps" aria-controls="apps-panel" aria-selected="true">Aplicaciones</button>
       <button role="tab" id="tab-console" aria-controls="console-panel" aria-selected="false" tabindex="-1">Consola</button>
-      <button role="tab" id="tab-users" aria-controls="users-panel" aria-selected="false" tabindex="-1">Usuarios</button>
-      <button role="tab" id="tab-settings" aria-controls="settings-panel" aria-selected="false" tabindex="-1">Ajustes</button>
-      <button role="tab" id="tab-conf" aria-controls="conf-panel" aria-selected="false" tabindex="-1">Archivos</button>
+      <button role="tab" data-need="admin" id="tab-users" aria-controls="users-panel" aria-selected="false" tabindex="-1">Usuarios</button>
+      <button role="tab" data-need="admin" id="tab-settings" aria-controls="settings-panel" aria-selected="false" tabindex="-1">Ajustes</button>
+      <button role="tab" data-need="operator" id="tab-conf" aria-controls="conf-panel" aria-selected="false" tabindex="-1">Archivos</button>
     </div>
 
     <section id="apps-panel" class="apps" role="tabpanel" aria-labelledby="tab-apps">
       <div class="section-head">
         <p id="apps-hint" class="muted grow"></p>
         <button id="removed-apps" class="link" hidden></button>
-        <button id="new-war">Subir WAR nuevo</button>
+        <button id="new-war" data-need="operator">Subir WAR nuevo</button>
       </div>
       <div class="table-wrap">
         <table>
@@ -178,8 +182,8 @@
       <div class="conf-side">
         <nav id="conf-files" class="conf-files" aria-label="Archivos de configuración"></nav>
         <div class="conf-add">
-          <button id="conf-new">Nuevo archivo</button>
-          <button id="conf-upload-btn">Subir archivo</button>
+          <button id="conf-new" data-need="admin">Nuevo archivo</button>
+          <button id="conf-upload-btn" data-need="admin">Subir archivo</button>
           <input id="conf-upload" type="file" hidden>
         </div>
       </div>
@@ -189,9 +193,9 @@
             <strong id="conf-name"></strong>
             <small id="conf-meta"></small>
           </div>
-          <button id="conf-edit" disabled>Editar</button>
+          <button id="conf-edit" data-need="admin" disabled>Editar</button>
           <button id="conf-history" disabled>Historial</button>
-          <button id="conf-delete" class="danger" hidden>Borrar</button>
+          <button id="conf-delete" class="danger" data-need="admin" hidden>Borrar</button>
           <button id="conf-discard" disabled>Descartar cambios</button>
           <button id="conf-save" class="primary" disabled>Revisar y guardar</button>
         </div>
@@ -406,6 +410,20 @@
     </fieldset>
     <div class="setting row">
       <div>
+        <strong>Mi cuenta</strong>
+        <small id="me-detail"></small>
+      </div>
+      <button id="my-password">Cambiar mi contraseña</button>
+    </div>
+    <div class="setting row" data-need="admin">
+      <div>
+        <strong>Usuarios del panel</strong>
+        <small>Quién entra al panel y qué puede hacer: admin, operador o solo lectura.</small>
+      </div>
+      <button id="open-accounts">Administrar</button>
+    </div>
+    <div class="setting row" data-need="admin">
+      <div>
         <strong>Versiones de Tomcat</strong>
         <small>Descarga versiones de Apache para crear instancias nuevas.</small>
       </div>
@@ -433,9 +451,49 @@
     <tbody id="sessions-rows"></tbody>
   </table></div>
   <div class="buttons">
-    <button id="sessions-expire-all" class="danger left">Cerrar todas las sesiones</button>
+    <button id="sessions-expire-all" class="danger left" data-need="operator">Cerrar todas las sesiones</button>
     <button data-close>Cerrar</button>
   </div>
+</dialog>
+
+<dialog id="accounts-dialog" class="wide">
+  <div class="section-head">
+    <h3 class="grow">Usuarios del panel</h3>
+    <button id="account-add" class="primary">Agregar usuario</button>
+  </div>
+  <dl class="roles">
+    <dt>Solo lectura</dt><dd>Ve las instancias, las apps, los logs y el historial.</dd>
+    <dt>Operador</dt><dd>Además inicia, detiene y reinicia Tomcat y las apps, despliega y restaura WAR, cierra sesiones y ve los archivos de configuración.</dd>
+    <dt>Admin</dt><dd>Todo: agrega y configura instancias, edita archivos, usuarios de Tomcat, variables y los usuarios del panel.</dd>
+  </dl>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
+    <tbody id="account-rows"></tbody>
+  </table></div>
+  <div class="buttons"><button data-close>Cerrar</button></div>
+</dialog>
+
+<dialog id="password-dialog">
+  <form id="password-form">
+    <h3>Cambiar mi contraseña</h3>
+    <p id="password-why" class="notice info" hidden>Entraste con una contraseña temporal. Elige una tuya para seguir.</p>
+    <label>Contraseña actual
+      <input type="password" name="current" autocomplete="current-password" required>
+    </label>
+    <label>Contraseña nueva
+      <input type="password" name="new" autocomplete="new-password" minlength="10" required>
+      <small>Al menos 10 caracteres. Se cierran tus otras sesiones abiertas.</small>
+    </label>
+    <label>Repite la contraseña nueva
+      <input type="password" name="repeat" autocomplete="new-password" minlength="10" required>
+    </label>
+    <p class="form-error" role="alert"></p>
+    <div class="buttons">
+      <button type="button" id="password-cancel" data-close>Cancelar</button>
+      <button type="button" id="password-logout" class="link left-link" hidden>Salir</button>
+      <button class="primary">Cambiar</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="audit-dialog" class="wide tall">
@@ -452,7 +510,7 @@
   </div>
   <p id="audit-count" class="hint"></p>
   <div class="table-wrap"><table>
-    <thead><tr><th>Fecha</th><th>Instancia</th><th>Acción</th><th>Resultado</th></tr></thead>
+    <thead><tr><th>Fecha</th><th>Usuario</th><th>Instancia</th><th>Acción</th><th>Resultado</th></tr></thead>
     <tbody id="audit-rows"></tbody>
   </table></div>
   <div class="buttons"><button data-close>Cerrar</button></div>

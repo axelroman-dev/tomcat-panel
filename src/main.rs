@@ -1,3 +1,4 @@
+mod accounts;
 mod confedit;
 mod deploy;
 mod envvars;
@@ -8,10 +9,7 @@ mod tomcat;
 mod users;
 mod versions;
 
-use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
-    Argon2,
-};
+use accounts::{Account, Role};
 use axum::{
     body::Body,
     extract::{Path, Query, Request, State},
@@ -50,9 +48,22 @@ const LOG_TAIL: u64 = 128 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Config {
+    /// La contraseña única de antes de los usuarios: al arrancar pasa al usuario «admin».
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     password_hash: String,
     #[serde(default)]
+    users: Vec<Account>,
+    #[serde(default)]
     instances: Vec<Instance>,
+}
+
+tokio::task_local! {
+    /// Quién hace la petición en curso, para anotarlo en los historiales.
+    static USER: String;
+}
+
+pub fn current_user() -> String {
+    USER.try_with(|u| u.clone()).unwrap_or_default()
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -80,7 +91,8 @@ struct App {
     /// Puerto del propio panel, para no dárselo a una instancia nueva.
     port: u16,
     config: Mutex<Config>,
-    sessions: Mutex<HashMap<String, Instant>>,
+    /// Token de la cookie → usuario y cuándo entró.
+    sessions: Mutex<HashMap<String, (String, Instant)>>,
     ops: Mutex<HashMap<String, Op>>,
     staged: Mutex<HashMap<String, Staged>>,
     audit: Mutex<()>,
@@ -129,15 +141,24 @@ impl App {
     }
 
     fn log_action(&self, instance: &str, action: &str, result: &str, detail: &str) {
+        self.log_as(&current_user(), instance, action, result, detail);
+    }
+
+    fn log_as(&self, user: &str, instance: &str, action: &str, result: &str, detail: &str) {
         let line = json!({
             "time": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            "instance": instance, "action": action, "result": result, "detail": detail,
+            "user": user, "instance": instance, "action": action, "result": result, "detail": detail,
         });
         let _guard = self.audit.lock().unwrap();
         let file = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("audit.log"));
         if let Err(e) = file.and_then(|mut f| writeln!(f, "{line}")) {
             eprintln!("No pude escribir el registro de acciones: {e}");
         }
+    }
+
+    /// Cierra las sesiones de un usuario, menos la indicada.
+    fn end_sessions(&self, user: &str, except: Option<&str>) {
+        self.sessions.lock().unwrap().retain(|token, (u, _)| u != user || Some(token.as_str()) == except);
     }
 
     fn clean_staged(&self) {
@@ -194,9 +215,10 @@ where
     }
     let rep = Arc::new(Reporter { app: app.clone(), id: inst.id.clone() });
     let name = inst.name.clone();
+    let user = current_user();
     // Tarea anidada: si algo entra en pánico, la instancia no se queda bloqueada.
-    let task = tokio::spawn(work(inst, rep.clone()));
-    tokio::spawn(async move {
+    let task = tokio::spawn(USER.scope(user.clone(), work(inst, rep.clone())));
+    tokio::spawn(USER.scope(user, async move {
         let result = task.await.unwrap_or_else(|_| Err("Error interno del panel.".into()));
         let (outcome, message) = match result {
             Ok(Health::Ok(m)) => ("ok", m),
@@ -209,7 +231,7 @@ where
             op.outcome = outcome.into();
             op.message = message;
         });
-    });
+    }));
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -225,44 +247,57 @@ async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response 
     if req.method() != Method::GET && !req.headers().contains_key("x-panel") {
         return Fail(StatusCode::FORBIDDEN, "Petición rechazada.".into()).into_response();
     }
-    if req.uri().path() != "/login" /* ya sin el prefijo /api */ {
-        let valid = session_of(req.headers()).is_some_and(|token| {
-            let mut sessions = app.sessions.lock().unwrap();
-            sessions.retain(|_, at| at.elapsed() < SESSION);
-            sessions.contains_key(&token)
-        });
-        if !valid {
-            return Fail(StatusCode::UNAUTHORIZED, "Inicia sesión.".into()).into_response();
-        }
+    let path = req.uri().path().to_string(); // ya sin el prefijo /api
+    if path == "/login" {
+        return next.run(req).await;
     }
-    next.run(req).await
+    let user = session_of(req.headers()).and_then(|token| {
+        let mut sessions = app.sessions.lock().unwrap();
+        sessions.retain(|_, (_, at)| at.elapsed() < SESSION);
+        sessions.get(&token).map(|(u, _)| u.clone())
+    });
+    // El rol se lee en cada petición: un cambio de rol vale al momento.
+    let account = user.and_then(|u| app.config.lock().unwrap().users.iter().find(|a| a.username == u).cloned());
+    let Some(account) = account else {
+        return Fail(StatusCode::UNAUTHORIZED, "Inicia sesión.".into()).into_response();
+    };
+    if account.must_change && !accounts::allowed_while_temporary(&path) {
+        return Fail(StatusCode::FORBIDDEN, "Cambia tu contraseña temporal para seguir.".into()).into_response();
+    }
+    let need = accounts::required(req.method(), &path, req.uri().query().unwrap_or(""));
+    if account.role < need {
+        let msg = format!("Tu rol ({}) no permite esta acción: hace falta {}.", account.role.name(), need.name());
+        return Fail(StatusCode::FORBIDDEN, msg).into_response();
+    }
+    USER.scope(account.username, next.run(req)).await
 }
 
 #[derive(Deserialize)]
 struct Login {
+    #[serde(default)]
+    username: String,
     password: String,
 }
 
 async fn login(State(app): State<Shared>, Json(body): Json<Login>) -> Res<Response> {
     // De uno en uno y con pausa al fallar, para frenar intentos por fuerza bruta.
     let _turn = app.login.lock().await;
-    let hash = app.config.lock().unwrap().password_hash.clone();
-    let ok = tokio::task::spawn_blocking(move || {
-        PasswordHash::new(&hash)
-            .is_ok_and(|h| Argon2::default().verify_password(body.password.as_bytes(), &h).is_ok())
-    })
-    .await
-    .unwrap_or(false);
-    if !ok {
+    let username = body.username.trim().to_string();
+    let account = app.config.lock().unwrap().users.iter().find(|a| a.username == username).cloned();
+    let hash = account.as_ref().map_or_else(|| accounts::dummy_hash().to_string(), |a| a.hash.clone());
+    let ok = tokio::task::spawn_blocking(move || accounts::verify(&hash, &body.password)).await.unwrap_or(false);
+    let Some(account) = account.filter(|_| ok) else {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        app.log_action("", "Inicio de sesión", "error", "Contraseña incorrecta");
-        return Err(Fail(StatusCode::UNAUTHORIZED, "Contraseña incorrecta.".into()));
-    }
+        // Solo se anota un nombre con forma de usuario: el campo lo escribe cualquiera.
+        let shown = if accounts::check_username(&username).is_ok() { username.as_str() } else { "" };
+        app.log_as(shown, "", "Inicio de sesión", "error", "Usuario o contraseña incorrectos");
+        return Err(Fail(StatusCode::UNAUTHORIZED, "Usuario o contraseña incorrectos.".into()));
+    };
     let token = random(48);
-    app.sessions.lock().unwrap().insert(token.clone(), Instant::now());
-    app.log_action("", "Inicio de sesión", "ok", "");
+    app.sessions.lock().unwrap().insert(token.clone(), (account.username.clone(), Instant::now()));
+    app.log_as(&account.username, "", "Inicio de sesión", "ok", if account.must_change { "Con contraseña temporal" } else { "" });
     let cookie = format!("panel={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", SESSION.as_secs());
-    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true, "must_change": account.must_change }))).into_response())
 }
 
 async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Json<Value> {
@@ -270,6 +305,164 @@ async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Json<Value> {
         app.sessions.lock().unwrap().remove(&token);
     }
     Json(json!({ "ok": true }))
+}
+
+// ---------- Usuarios del panel ----------
+
+fn account_json(a: &Account) -> Value {
+    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change })
+}
+
+async fn me(State(app): State<Shared>) -> Res<Json<Value>> {
+    let user = current_user();
+    let config = app.config.lock().unwrap();
+    let account = config.users.iter().find(|a| a.username == user).ok_or(Fail(StatusCode::UNAUTHORIZED, "Inicia sesión.".into()))?;
+    Ok(Json(account_json(account)))
+}
+
+#[derive(Deserialize)]
+struct OwnPassword {
+    current: String,
+    new: String,
+}
+
+async fn change_own_password(State(app): State<Shared>, headers: HeaderMap, Json(b): Json<OwnPassword>) -> Res<Json<Value>> {
+    let user = current_user();
+    accounts::check_password(&b.new)?;
+    if b.new == b.current {
+        return Err("La contraseña nueva tiene que ser distinta de la actual.".to_string().into());
+    }
+    let hash = app.config.lock().unwrap().users.iter().find(|a| a.username == user).map(|a| a.hash.clone()).unwrap_or_default();
+    let (current, new) = (b.current.clone(), b.new.clone());
+    let (ok, new_hash) = tokio::task::spawn_blocking(move || (accounts::verify(&hash, &current), accounts::hash(&new)))
+        .await
+        .map_err(|_| "Error interno del panel.".to_string())?;
+    if !ok {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        app.log_action("", "Cambiar mi contraseña", "error", "La contraseña actual no coincide");
+        return Err("La contraseña actual no es correcta.".to_string().into());
+    }
+    {
+        let mut config = app.config.lock().unwrap();
+        let account = config.users.iter_mut().find(|a| a.username == user).ok_or("Ese usuario ya no existe.".to_string())?;
+        account.hash = new_hash;
+        account.must_change = false;
+        app.save(&config)?;
+    }
+    // Las demás sesiones de este usuario se cierran: si alguien conocía la anterior, deja de servir.
+    app.end_sessions(&user, session_of(&headers).as_deref());
+    app.log_action("", "Cambiar mi contraseña", "ok", "");
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_accounts(State(app): State<Shared>) -> Json<Value> {
+    let me = current_user();
+    let mut active: HashMap<String, usize> = HashMap::new();
+    for (user, at) in app.sessions.lock().unwrap().values() {
+        if at.elapsed() < SESSION {
+            *active.entry(user.clone()).or_default() += 1;
+        }
+    }
+    let config = app.config.lock().unwrap();
+    let rows: Vec<Value> = config
+        .users
+        .iter()
+        .map(|a| {
+            let mut v = account_json(a);
+            v["sessions"] = json!(active.get(&a.username).copied().unwrap_or(0));
+            v["me"] = json!(a.username == me);
+            v
+        })
+        .collect();
+    Json(json!(rows))
+}
+
+#[derive(Deserialize)]
+struct NewAccount {
+    username: String,
+    role: Role,
+}
+
+async fn add_account(State(app): State<Shared>, Json(b): Json<NewAccount>) -> Res<Json<Value>> {
+    let username = b.username.trim().to_string();
+    accounts::check_username(&username)?;
+    let password = random(16);
+    let pw = password.clone();
+    let hash = tokio::task::spawn_blocking(move || accounts::hash(&pw)).await.map_err(|_| "Error interno del panel.".to_string())?;
+    {
+        let mut config = app.config.lock().unwrap();
+        if config.users.iter().any(|a| a.username.eq_ignore_ascii_case(&username)) {
+            return Err(format!("Ya existe el usuario {username}.").into());
+        }
+        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true });
+        app.save(&config)?;
+    }
+    app.log_action("", &format!("Crear usuario del panel {username}"), "ok", b.role.name());
+    Ok(Json(json!({ "password": password })))
+}
+
+fn admins(config: &Config) -> usize {
+    config.users.iter().filter(|a| a.role == Role::Admin).count()
+}
+
+#[derive(Deserialize)]
+struct RoleBody {
+    role: Role,
+}
+
+async fn set_role(State(app): State<Shared>, Path(name): Path<String>, Json(b): Json<RoleBody>) -> Res<Json<Value>> {
+    let old = {
+        let mut config = app.config.lock().unwrap();
+        let last_admin = admins(&config) == 1;
+        let account = config.users.iter_mut().find(|a| a.username == name).ok_or(Fail(StatusCode::NOT_FOUND, "Ese usuario ya no existe.".into()))?;
+        if account.role == Role::Admin && b.role != Role::Admin && last_admin {
+            return Err("Es el único admin: dale el rol de admin a otro usuario antes.".to_string().into());
+        }
+        let old = std::mem::replace(&mut account.role, b.role);
+        app.save(&config)?;
+        old
+    };
+    app.log_action("", &format!("Cambiar rol de {name}"), "ok", &format!("{} → {}", old.name(), b.role.name()));
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn reset_account(State(app): State<Shared>, Path(name): Path<String>) -> Res<Json<Value>> {
+    if name == current_user() {
+        return Err("Para tu propia contraseña usa «Cambiar mi contraseña».".to_string().into());
+    }
+    let password = random(16);
+    let pw = password.clone();
+    let hash = tokio::task::spawn_blocking(move || accounts::hash(&pw)).await.map_err(|_| "Error interno del panel.".to_string())?;
+    {
+        let mut config = app.config.lock().unwrap();
+        let account = config.users.iter_mut().find(|a| a.username == name).ok_or(Fail(StatusCode::NOT_FOUND, "Ese usuario ya no existe.".into()))?;
+        account.hash = hash;
+        account.must_change = true;
+        app.save(&config)?;
+    }
+    app.end_sessions(&name, None);
+    app.log_action("", &format!("Restablecer contraseña de {name}"), "ok", "Sesiones cerradas");
+    Ok(Json(json!({ "password": password })))
+}
+
+async fn delete_account(State(app): State<Shared>, Path(name): Path<String>) -> Res<Json<Value>> {
+    if name == current_user() {
+        return Err("No puedes borrar tu propio usuario: pídeselo a otro admin.".to_string().into());
+    }
+    {
+        let mut config = app.config.lock().unwrap();
+        let Some(pos) = config.users.iter().position(|a| a.username == name) else {
+            return Err(Fail(StatusCode::NOT_FOUND, "Ese usuario ya no existe.".into()));
+        };
+        if config.users[pos].role == Role::Admin && admins(&config) == 1 {
+            return Err("Es el único admin: no se puede borrar.".to_string().into());
+        }
+        config.users.remove(pos);
+        app.save(&config)?;
+    }
+    app.end_sessions(&name, None);
+    app.log_action("", &format!("Borrar usuario del panel {name}"), "ok", "Sesiones cerradas");
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- Instancias ----------
@@ -1524,18 +1717,45 @@ fn asset(mime: &'static str, file: &'static str, text: &'static str) -> axum::ro
     })
 }
 
-fn new_password(config: &mut Config) -> String {
+/// Prepara los usuarios al arrancar. Devuelve usuario y contraseña si hay que mostrarlos.
+fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Result<(bool, Option<(String, String)>), String> {
+    let mut changed = false;
+    // Paneles de antes de los usuarios: la contraseña única pasa al usuario «admin».
+    if config.users.is_empty() && !config.password_hash.is_empty() {
+        let hash = std::mem::take(&mut config.password_hash);
+        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false });
+        println!("\n  Ahora el panel tiene usuarios. Tu contraseña de siempre es la del usuario «admin».\n");
+        changed = true;
+    }
+    let resetting = reset.is_some();
+    let target = match reset {
+        Some(Some(name)) => Some(config.users.iter().position(|a| a.username == name).ok_or(format!("No existe el usuario {name}."))?),
+        Some(None) => config.users.iter().position(|a| a.role == Role::Admin),
+        None => None,
+    };
     let password = random(16);
-    let salt = SaltString::generate(&mut OsRng);
-    config.password_hash = Argon2::default().hash_password(password.as_bytes(), &salt).unwrap().to_string();
-    password
+    let shown = if let Some(n) = target {
+        let a = &mut config.users[n];
+        a.hash = accounts::hash(&password);
+        a.must_change = false;
+        Some((a.username.clone(), password))
+    } else if config.users.is_empty() || (resetting && !config.users.iter().any(|a| a.role == Role::Admin)) {
+        config.users.retain(|a| a.username != "admin");
+        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false });
+        Some(("admin".into(), password))
+    } else {
+        None
+    };
+    Ok((changed || shown.is_some(), shown))
 }
 
 const HELP: &str = "tomcat-panel [opciones]
 
   --bind IP:PUERTO    dónde escucha (por defecto 127.0.0.1:9090)
   --data CARPETA      dónde guarda su configuración (por defecto ./panel-data)
-  --reset-password    genera una contraseña nueva y termina
+  --reset-password [USUARIO]
+                      genera una contraseña nueva para ese usuario (o el primer
+                      admin) y termina
   --help              muestra esta ayuda";
 
 fn die(message: &str) -> ! {
@@ -1547,8 +1767,8 @@ fn die(message: &str) -> ! {
 async fn main() {
     let mut bind: SocketAddr = "127.0.0.1:9090".parse().unwrap();
     let mut dir = PathBuf::from("panel-data");
-    let mut reset = false;
-    let mut args = std::env::args().skip(1);
+    let mut reset: Option<Option<String>> = None;
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bind" => match args.next().and_then(|v| v.parse().ok()) {
@@ -1556,7 +1776,7 @@ async fn main() {
                 None => die("--bind necesita una dirección como 127.0.0.1:9090"),
             },
             "--data" => dir = args.next().map(PathBuf::from).unwrap_or_else(|| die("--data necesita una carpeta")),
-            "--reset-password" => reset = true,
+            "--reset-password" => reset = Some(args.next_if(|a| !a.starts_with("--"))),
             "--help" | "-h" => return println!("{HELP}"),
             other => die(&format!("Opción desconocida: {other}\n\n{HELP}")),
         }
@@ -1574,7 +1794,8 @@ async fn main() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(e) => die(&format!("No pude leer {}: {e}", file.display())),
     };
-    let password = (reset || config.password_hash.is_empty()).then(|| new_password(&mut config));
+    let resetting = reset.is_some();
+    let (changed, shown) = prepare_accounts(&mut config, reset).unwrap_or_else(|e| die(&e));
     let dir = fs::canonicalize(&dir).unwrap_or(dir);
     versions::clean_partial(&dir);
     let app = Arc::new(App {
@@ -1587,20 +1808,27 @@ async fn main() {
         audit: Default::default(),
         login: Default::default(),
     });
-    if let Some(password) = password {
+    if changed {
         let saved = app.save(&app.config.lock().unwrap());
         if let Err(e) = saved {
             die(&e);
         }
-        println!("\n  Contraseña del panel: {password}\n  Guárdala: no se volverá a mostrar.\n");
     }
-    if reset {
+    if let Some((user, password)) = shown {
+        println!("\n  Usuario: {user}\n  Contraseña del panel: {password}\n  Guárdala: no se volverá a mostrar.\n");
+    }
+    if resetting {
         return println!("Si el panel está abierto, reinícialo para usarla.");
     }
 
     let api = Router::new()
         .route("/login", post(login))
         .route("/logout", post(logout))
+        .route("/me", get(me))
+        .route("/me/password", post(change_own_password))
+        .route("/panel-users", get(list_accounts).post(add_account))
+        .route("/panel-users/{name}", put(set_role).delete(delete_account))
+        .route("/panel-users/{name}/reset", post(reset_account))
         .route("/audit", get(audit))
         .route("/instances", get(list_instances).post(add_instance))
         .route("/instances/{id}", put(edit_instance).delete(remove_instance))

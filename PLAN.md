@@ -25,7 +25,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Despliegue de WAR    | Sube y revisa el archivo, pide confirmación, respalda la versión actual, despliega y comprueba que la app responda. Detecta si la app falló al iniciar  |
 | Vuelta atrás         | Botón para volver a la versión anterior y menú para restaurar cualquiera de los últimos 5 respaldos                                                     |
 | Avisos               | Puertos repetidos entre instancias, WAR de otra versión de Tomcat (`javax` o `jakarta`) y puertos usados por un programa desconocido                    |
-| Acceso               | Contraseña con Argon2, sesión de 12 horas, protección CSRF y `--reset-password`                                                                         |
+| Acceso               | Usuarios con roles (admin, operador, solo lectura), contraseñas con Argon2, sesión de 12 horas, protección CSRF y `--reset-password`                    |
 | Historial            | Registra cada acción con fecha y resultado; se filtra por instancia, resultado y texto                                                                  |
 | Interfaz             | Funciona en escritorio y móvil, con tema claro y oscuro                                                                                                 |
 | Documentación        | README con uso, varias instancias, túnel SSH y servicio de `systemd`                                                                                    |
@@ -49,11 +49,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 24 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, y las variables de entorno.
+Hay 26 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol.
 
 ## Pendiente
 
-Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. Lo siguiente son los usuarios y permisos de la Fase 4. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. Falta lo demás de esa fase, como permisos por instancia y bloqueo tras varios intentos fallidos. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -116,15 +116,17 @@ Después del MVP:
 
 ### Fase 4: varios usuarios y seguridad
 
-- [ ] Usuarios con roles: administrador (todo), operador (iniciar, detener y desplegar) y solo lectura (estado y logs)
+- [x] Usuarios con roles: administrador (todo), operador (iniciar, detener y desplegar) y solo lectura (estado y logs). El servidor revisa el rol en cada petición
 - [ ] Permisos por instancia, para limitar a un usuario a ciertas instancias
-- [ ] Cada usuario cambia su contraseña; el administrador crea, desactiva y reinicia cuentas
-- [ ] Convertir la contraseña actual en el primer usuario administrador
+- [x] Cada usuario cambia su contraseña; el administrador crea, borra y restablece cuentas con una contraseña temporal que hay que cambiar al entrar
+- [ ] Desactivar una cuenta sin borrarla
+- [x] Convertir la contraseña actual en el primer usuario administrador
 - [ ] Bloqueo temporal tras varios inicios de sesión fallidos
 - [ ] Cerrar la sesión tras 30 minutos sin actividad
 - [ ] Pedir otra vez la contraseña antes de iniciar, detener o reiniciar Tomcat y antes de guardar archivos de configuración
 - [ ] Escribir el nombre para confirmar al quitar una instancia, un usuario o reemplazar una app
-- [ ] Auditoría: registrar usuario e IP en cada acción, incluidos los inicios de sesión fallidos
+- [x] Auditoría: registrar el usuario en cada acción, incluidos los inicios de sesión fallidos, y en el historial de despliegues
+- [ ] Auditoría: registrar también la IP
 - [ ] Auditoría: filtrar por fecha, usuario, instancia y acción, y exportar a CSV
 - [ ] Auditoría: un archivo por mes con retención configurable; el operador ve solo su actividad
 - [ ] HTTPS integrado con un certificado propio, sin depender de un túnel SSH o un proxy

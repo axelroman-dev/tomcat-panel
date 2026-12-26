@@ -20,7 +20,7 @@ El resultado queda en `target/release/tomcat-panel` (`tomcat-panel.exe` en Windo
 tomcat-panel
 ```
 
-1. La primera vez muestra una contraseña en la terminal. Guárdala.
+1. La primera vez crea el usuario `admin` y muestra su contraseña en la terminal. Guárdala.
 2. Abre http://127.0.0.1:9090 e inicia sesión.
 3. Agrega una instancia con la carpeta de Tomcat, por ejemplo `/opt/tomcat` o `C:\tomcat`.
 
@@ -28,7 +28,7 @@ tomcat-panel
 |---|---|
 | `--bind IP:PUERTO` | Dónde escucha. Por defecto `127.0.0.1:9090` |
 | `--data CARPETA` | Dónde guarda su configuración. Por defecto `./panel-data` |
-| `--reset-password` | Genera una contraseña nueva. Reinicia el panel después |
+| `--reset-password [USUARIO]` | Genera una contraseña nueva para ese usuario, o para el primer admin si no lo indicas. Reinicia el panel después |
 
 Ejecuta el panel con el mismo usuario que ejecuta Tomcat. Con otro usuario puede no reconocer el proceso o no tener permiso sobre los archivos.
 
@@ -133,6 +133,25 @@ Si la app no encuentra el archivo, el error dice qué ruta busca. Tiene que coin
 - **Binarios compartidos:** usa la misma carpeta de Tomcat y pon en *Opciones avanzadas* el `CATALINA_BASE` de cada una.
 
 Cada instancia necesita puertos propios en `conf/server.xml`, incluido el de apagado (8005). El panel avisa si dos comparten alguno.
+
+## Usuarios del panel
+
+Cada persona entra con su usuario. Hay tres roles:
+
+| Rol | Qué puede hacer |
+|---|---|
+| Solo lectura | Ver las instancias, las apps, las sesiones, los logs y el historial |
+| Operador | Además, iniciar, detener y reiniciar Tomcat y las apps, desplegar y restaurar WAR, quitar apps (con respaldo), cerrar sesiones y ver los archivos de configuración |
+| Admin | Todo: agregar, crear y configurar instancias, editar archivos, usuarios de Tomcat y variables, descargar versiones, borrar para siempre y administrar los usuarios del panel |
+
+- Los usuarios se administran en *Configuración → Usuarios del panel*. Al crear un usuario o restablecer su contraseña, el panel genera una contraseña temporal y la muestra una sola vez. Al entrar, el usuario tiene que cambiarla antes de usar el panel.
+- Cada uno cambia su contraseña en *Configuración → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
+- Siempre queda al menos un admin, y nadie puede borrarse a sí mismo.
+- El servidor revisa el rol en cada petición. La interfaz oculta lo que el rol no puede usar, pero no es lo que protege.
+- El historial del panel y el de despliegues anotan quién hizo cada acción. Los intentos fallidos de inicio de sesión quedan con el nombre que se escribió.
+- El operador puede ver los archivos de configuración, incluido `tomcat-users.xml` con sus contraseñas, y puede desplegar un WAR, que ejecuta código en el servidor. Da ese rol solo a quien confíes el servidor.
+
+Al actualizar desde una versión sin usuarios, la contraseña de siempre pasa al usuario `admin`.
 
 ## Consola
 
