@@ -53,6 +53,10 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - [x] Probar con Tomcat 9 y 11
 - [x] Probar el aviso de puertos repetidos
 - [ ] Usarlo unos días en un servidor de pruebas antes de producción
+- [ ] Explicar por qué no se detuvo cuando el puerto de apagado está desactivado (`<Server port="-1">`) y cómo evitarlo, sobre todo en Windows
+- [ ] Aceptar unidades de usuario de systemd con el prefijo `user:` (por ejemplo `user:tomcat`)
+- [ ] Documentar el permiso para controlar un servicio del sistema: regla de polkit, o `sudo -n` si `systemctl` lo rechaza
+- [ ] Documentar qué cambia en Windows cuando el panel corre como LocalSystem: variables, unidades de red, OneDrive y dueño de los archivos
 
 ### Fase 2: varios usuarios y seguridad
 
@@ -65,6 +69,10 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - [ ] Auditoría: filtrar por fecha, usuario, instancia y acción, y exportar a CSV
 - [ ] Auditoría: rotar el archivo para que no crezca sin límite
 - [ ] HTTPS integrado con un certificado propio, sin depender de un túnel SSH o un proxy
+- [ ] Cerrar la sesión tras 30 minutos sin actividad
+- [ ] Pedir otra vez la contraseña antes de iniciar, detener o reiniciar Tomcat y antes de guardar archivos de configuración
+- [ ] Escribir el nombre para confirmar al quitar una instancia, un usuario o reemplazar una app
+- [ ] Auditoría: un archivo por mes con retención configurable; el operador ve solo su actividad
 
 ### Fase 3: editor de configuración
 
@@ -74,6 +82,10 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - [ ] Avisar que hay que reiniciar Tomcat para aplicar el cambio
 - [ ] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
 - [ ] Editar puertos y memoria de una instancia con un formulario
+- [ ] No guardar si el archivo cambió en disco desde que se abrió
+- [ ] Conservar dueño, permisos, codificación (UTF-8 o ISO-8859-1) y fines de línea (LF o CRLF)
+- [ ] Guardar los respaldos de configuración con permiso 600, porque suelen tener claves
+- [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
 
 ### Fase 4: respaldos y restauración
 
@@ -117,6 +129,10 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - [ ] Detener, iniciar o recargar una sola app sin reiniciar Tomcat, con el Manager de Tomcat
 - [ ] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`
 - [ ] Avisar cuando hay una versión nueva del panel
+- [ ] Consola: leer `journalctl` en los Tomcat instalados como paquete
+- [ ] Consola: mostrar cada excepción junto con su traza, con «solo errores», «siguiente error» y pausa
+- [ ] Apps protegidas: que `/manager`, `/host-manager` y las rutas configuradas no se puedan reemplazar ni detener
+- [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
 
 ## Riesgos y decisiones
 
