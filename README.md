@@ -103,6 +103,8 @@ El ejecutable no se registra solo como servicio. Usa el Programador de tareas co
 
 Escribe el nombre del servicio en *Opciones avanzadas*. El panel usará `systemctl` o `sc.exe`, y su usuario necesita permiso para controlarlo. Tomcat instalado con el instalador de Windows funciona así.
 
+En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitStatus=143` en `[Service]`. Sin eso, `systemd` marca el servicio como fallido cada vez que se detiene, aunque se haya detenido bien.
+
 ## Archivos del código
 
 - `src/main.rs`: servidor web, sesión, API y logs en vivo

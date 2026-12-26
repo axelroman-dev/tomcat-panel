@@ -32,14 +32,13 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 
 ## Pruebas
 
-Linux está probado con Tomcat real; Windows solo en un emulador, y el control por servicio no se ha probado.
+Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador, y el control por servicio solo con systemctl en Linux.
 
-| Plataforma             | Qué se probó                                                                                                                                                                       | Pendiente                                                                                      |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Linux (Tomcat 10.1.63) | Dos instancias a la vez, iniciar, detener, reiniciar, forzar cierre, despliegue correcto y fallido, restauración, logs, puerto ocupado, accesos no válidos e interfaz en navegador | Aviso de puertos repetidos entre instancias                                                    |
-| Windows                | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado                                                                                             | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
-| Servicios              | Ninguna                                                                                                                                                                            | Control con `systemctl` y con `sc.exe`                                                         |
-| Tomcat 9 y 11          | Ninguna                                                                                                                                                                            | Comprobar versión, logs y detección de apps fallidas                                           |
+| Plataforma | Qué se probó | Pendiente |
+| --- | --- | --- |
+| Linux (Tomcat 9.0.123, 10.1.63 y 11.0.30) | Varias instancias a la vez, también con `CATALINA_BASE` compartido; iniciar, detener, reiniciar y forzar cierre; despliegue correcto y fallido; restauración; logs en vivo; puerto ocupado; aviso de puertos repetidos; avisos de `javax` y `jakarta`; accesos no válidos e interfaz en navegador | Nada |
+| Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
+| Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
 Hay 5 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas y deshacer movimientos de archivos.
 
@@ -51,8 +50,8 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 
 - [ ] Probar en Windows Server con Tomcat real
 - [ ] Probar Tomcat instalado como servicio, en Linux y Windows
-- [ ] Probar con Tomcat 9 y 11
-- [ ] Probar el aviso de puertos repetidos
+- [x] Probar con Tomcat 9 y 11
+- [x] Probar el aviso de puertos repetidos
 - [ ] Usarlo unos días en un servidor de pruebas antes de producción
 
 ### Fase 2: varios usuarios y seguridad

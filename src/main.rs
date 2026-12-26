@@ -277,22 +277,35 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
         let ports = |x: &tomcat::ServerXml| -> Vec<u16> {
             x.connectors.iter().map(|c| c.port).chain(x.shutdown).collect()
         };
+        let running: Vec<bool> = instances
+            .iter()
+            .map(|i| services.get(&i.id).copied().unwrap_or_else(|| tomcat::find_in(&procs, i).is_some()))
+            .collect();
         instances
             .iter()
             .enumerate()
             .map(|(n, i)| {
                 let proc = tomcat::find_in(&procs, i);
                 let mut warnings = Vec::new();
+                // Si otra instancia registrada y encendida tiene el puerto, ya se sabe quién lo ocupa.
+                let mut held_by_known = false;
                 match &xmls[n] {
                     Err(e) => warnings.push(e.clone()),
                     Ok(mine) => {
                         for (m, other) in xmls.iter().enumerate().filter(|(m, _)| *m != n) {
                             let Ok(other) = other else { continue };
                             for p in ports(mine).iter().filter(|p| ports(other).contains(p)) {
-                                warnings.push(format!(
-                                    "Comparte el puerto {p} con {}: no pueden estar encendidas a la vez.",
-                                    instances[m].name
-                                ));
+                                let name = &instances[m].name;
+                                if running[m] && !running[n] {
+                                    held_by_known = true;
+                                    warnings.push(format!(
+                                        "Comparte el puerto {p} con {name}, que está encendida: no podrás iniciar esta hasta detenerla."
+                                    ));
+                                } else {
+                                    warnings.push(format!(
+                                        "Comparte el puerto {p} con {name}: no pueden estar encendidas a la vez."
+                                    ));
+                                }
                             }
                         }
                     }
@@ -300,18 +313,18 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
                 let row = json!({
                     "id": i.id, "config": i, "version": i.version(),
                     "server": xmls[n].as_ref().ok(), "warnings": warnings,
-                    "running": services.get(&i.id).copied().unwrap_or(proc.is_some()),
+                    "running": running[n],
                     "proc": proc, "op": ops.get(&i.id),
                 });
-                (i.clone(), row)
+                (i.clone(), row, held_by_known)
             })
             .collect::<Vec<_>>()
     })
     .await
     .unwrap_or_default();
-    let rows = futures_util::future::join_all(rows.into_iter().map(|(inst, mut row)| async move {
+    let rows = futures_util::future::join_all(rows.into_iter().map(|(inst, mut row, held_by_known)| async move {
         let busy = row["op"]["running"].as_bool().unwrap_or(false);
-        if row["running"] == json!(false) && !busy {
+        if row["running"] == json!(false) && !busy && !held_by_known {
             if let (Some(w), Some(list)) = (tomcat::unknown_owner(&inst).await, row["warnings"].as_array_mut()) {
                 list.push(json!(w));
             }
