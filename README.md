@@ -112,6 +112,19 @@ Tomcat vuelve a leer solo, en unos segundos, `tomcat-users.xml`, `conf/web.xml` 
 
 Quien edita `server.xml` o `setenv` puede ejecutar cualquier programa en el servidor. Por eso el acceso al panel debe estar limitado a administradores.
 
+### Archivos de tus apps en conf/
+
+Muchas apps leen su configuración de un archivo en `conf/` de Tomcat, por ejemplo `conf/miapp.properties`. En *Archivos* están *Nuevo archivo* y *Subir archivo*:
+
+- **Nuevo archivo** lo crea vacío en `CATALINA_BASE/conf/` y lo abre para escribirlo.
+- **Subir archivo** sube uno de tu equipo tal cual, byte por byte, sin cambiar su codificación. Si ya existe uno con ese nombre, carga lo subido en el editor para que revises las diferencias antes de guardar.
+- Se aceptan `.properties`, `.xml`, `.policy`, `.json`, `.yml`, `.yaml`, `.conf`, `.ini` y `.txt`, de hasta 2 MB.
+- Un `.properties` nuevo se guarda en ISO-8859-1, que es como Java lo lee con `Properties.load` y un `FileInputStream`. Una letra que no cabe en ISO-8859-1 se escribe como `\uXXXX`.
+- Aparecen en el grupo *Tus archivos*. A diferencia de los de Tomcat, se pueden borrar, y queda una copia en su historial.
+- Tomcat no los lee: los lee tu app. Si la app los carga solo al iniciar, basta con reiniciar esa app.
+
+Si la app no encuentra el archivo, el error dice qué ruta busca. Tiene que coincidir con la carpeta `conf/` de la instancia, que el diálogo de *Nuevo archivo* muestra completa. Las instancias creadas por el panel tienen su propio `CATALINA_BASE`. Si la app busca en `CATALINA_HOME`, el archivo tiene que estar en la carpeta de la versión de Tomcat.
+
 ## Varias instancias
 
 - **Cada una con su Tomcat completo:** registra la carpeta de cada una.

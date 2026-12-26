@@ -11,7 +11,71 @@ use std::path::{Path, PathBuf};
 /// Más grande que esto no es un archivo de configuración.
 const MAX_SIZE: u64 = 2 * 1024 * 1024;
 const KEEP_BACKUPS: usize = 30;
-const EXTENSIONS: &[&str] = &["xml", "properties", "policy"];
+const EXTENSIONS: &[&str] = &["xml", "properties", "policy", "json", "yml", "yaml", "conf", "ini", "txt"];
+
+/// Los archivos que trae Tomcat en conf/: se editan, pero no se borran desde el panel.
+const TOMCAT_FILES: &[&str] = &[
+    "server.xml", "web.xml", "context.xml", "tomcat-users.xml", "tomcat-users.xsd", "catalina.properties",
+    "catalina.policy", "logging.properties", "jaspic-providers.xml", "jaspic-providers.xsd", "jaas.config",
+];
+
+/// Un archivo propio en conf/ (por ejemplo, la configuración de una app), no uno de Tomcat.
+pub fn is_own_file(path: &str) -> bool {
+    path.strip_prefix("conf/").is_some_and(|n| !n.contains('/') && !TOMCAT_FILES.contains(&n))
+}
+
+/// Comprueba el nombre de un archivo nuevo en conf/ y devuelve su ruta.
+pub fn new_path(inst: &Instance, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    let ok_chars = name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if name.is_empty() || name.len() > 100 || !ok_chars || name.contains("..") {
+        return Err("El nombre solo puede llevar letras sin tildes, números, punto, guion y guion bajo.".into());
+    }
+    if !editable_name(name) {
+        return Err(format!("Usa una de estas extensiones: {}.", EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ")));
+    }
+    let path = format!("conf/{name}");
+    if inst.base_dir().join(&path).exists() {
+        return Err(format!("Ya existe {path}: ábrelo en la lista."));
+    }
+    Ok(path)
+}
+
+/// Crea un archivo en conf/ con estos bytes tal cual (subido o vacío), tras validarlo.
+pub fn create(inst: &Instance, path: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+    let name = path.strip_prefix("conf/").ok_or("Solo se crean archivos en conf/.")?;
+    let path = new_path(inst, name)?;
+    if bytes.len() as u64 > MAX_SIZE {
+        return Err("El archivo es demasiado grande: el máximo es 2 MB.".into());
+    }
+    if bytes.contains(&0) {
+        return Err("Parece un archivo binario: aquí solo van archivos de texto.".into());
+    }
+    let warnings = check(inst, &path, &decode(bytes).text)?;
+    let file = inst.base_dir().join(&path);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| format!("No pude crear {}: {e}. Revisa los permisos del usuario del panel.", file.display()))?;
+    Ok(warnings)
+}
+
+/// Borra un archivo propio de conf/, guardando antes una copia en el historial.
+pub fn delete(inst: &Instance, path: &str, version: &str) -> Result<String, String> {
+    if !is_own_file(path) {
+        return Err("Los archivos de Tomcat no se borran desde el panel.".into());
+    }
+    let file = resolve(inst, path)?;
+    let bytes = read_bytes(&file)?.ok_or("Ese archivo ya no existe.")?;
+    if hash(&bytes) != version {
+        return Err("CONFLICT".into());
+    }
+    let backup = write_backup(inst, path, &bytes)?;
+    fs::remove_file(&file).map_err(|e| format!("No pude borrar {}: {e}", file.display()))?;
+    Ok(backup)
+}
 
 #[cfg(unix)]
 const SETENV: &str = "bin/setenv.sh";
@@ -23,6 +87,8 @@ pub struct Entry {
     pub path: String,
     pub exists: bool,
     pub size: u64,
+    /// Agregado por la persona (no es de Tomcat): se puede borrar.
+    pub own: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -83,23 +149,25 @@ pub fn list(inst: &Instance) -> Vec<Entry> {
     let conf = base.join("conf");
     let mut out: Vec<Entry> = files_in(&conf)
         .into_iter()
-        .map(|(n, size)| Entry { path: format!("conf/{n}"), exists: true, size })
+        .map(|(n, size)| Entry { own: is_own_file(&format!("conf/{n}")), path: format!("conf/{n}"), exists: true, size })
         .collect();
     // conf/Catalina/localhost/app.xml: el contexto de cada app.
     for engine in subdirs(&conf) {
         for host in subdirs(&conf.join(&engine)) {
             for (n, size) in files_in(&conf.join(&engine).join(&host)) {
-                out.push(Entry { path: format!("conf/{engine}/{host}/{n}"), exists: true, size });
+                out.push(Entry { path: format!("conf/{engine}/{host}/{n}"), exists: true, size, own: false });
             }
         }
     }
     let setenv = fs::metadata(base.join(SETENV)).ok().filter(|m| m.is_file());
-    out.push(Entry { path: SETENV.into(), exists: setenv.is_some(), size: setenv.map_or(0, |m| m.len()) });
+    out.push(Entry { path: SETENV.into(), exists: setenv.is_some(), size: setenv.map_or(0, |m| m.len()), own: false });
     out
 }
 
 fn resolve(inst: &Instance, path: &str) -> Result<PathBuf, String> {
-    if !list(inst).iter().any(|e| e.path == path) {
+    // Un archivo propio de conf/ que ya no existe se puede reabrir desde su historial.
+    let own_restorable = is_own_file(path) && path.strip_prefix("conf/").is_some_and(|n| editable_name(n) && !n.contains(".."));
+    if !own_restorable && !list(inst).iter().any(|e| e.path == path) {
         return Err("Ese archivo no se puede editar desde el panel.".into());
     }
     Ok(inst.base_dir().join(path))
@@ -380,8 +448,15 @@ pub fn save(inst: &Instance, path: &str, text: &str, version: &str) -> Result<Sa
     }
     let warnings = check(inst, path, text)?;
     let like = match &before {
-        Some(b) => decode(b),
-        None => Decoded { text: String::new(), encoding: "UTF-8", bom: false, crlf: cfg!(windows) },
+        Some(b) if !b.is_empty() => decode(b),
+        // Archivo nuevo o vacío. Java lee los .properties con Properties.load(InputStream)
+        // en ISO-8859-1: en UTF-8, las tildes saldrían mal.
+        _ => Decoded {
+            text: String::new(),
+            encoding: if path.ends_with(".properties") { "ISO-8859-1" } else { "UTF-8" },
+            bom: false,
+            crlf: cfg!(windows),
+        },
     };
     let bytes = encode(text, &like)?;
     if before.as_deref() == Some(&bytes[..]) {
@@ -413,6 +488,9 @@ pub fn effect(path: &str) -> &'static str {
         p if p.starts_with("conf/") && p.matches('/').count() == 3 => {
             "Tomcat vigila este archivo: si está encendido, recargará esa app en unos segundos."
         }
+        p if is_own_file(p) => {
+            "Tomcat no lee este archivo: lo lee tu app. Si lo carga solo al iniciar, reinicia la app desde Aplicaciones; no hace falta reiniciar Tomcat."
+        }
         _ => "Reinicia Tomcat para aplicar el cambio.",
     }
 }
@@ -420,6 +498,35 @@ pub fn effect(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archivos_propios_en_conf() {
+        let dir = std::env::temp_dir().join(format!("tp-own-{}", rand::random::<u64>()));
+        fs::create_dir_all(dir.join("conf")).unwrap();
+        fs::write(dir.join("conf/server.xml"), "<Server/>").unwrap();
+        let inst = Instance { home: dir.to_string_lossy().into(), ..Default::default() };
+        assert!(new_path(&inst, "../x.properties").is_err());
+        assert!(new_path(&inst, "app.exe").is_err());
+        assert!(new_path(&inst, "server.xml").is_err());
+        // Subido tal cual: un .properties en ISO-8859-1 conserva sus bytes.
+        create(&inst, "conf/kalte4.properties", b"nombre=Jos\xe9\n").unwrap();
+        assert_eq!(fs::read(dir.join("conf/kalte4.properties")).unwrap(), b"nombre=Jos\xe9\n");
+        assert!(create(&inst, "conf/kalte4.properties", b"x=1").is_err());
+        assert!(create(&inst, "conf/malo.xml", b"<a>").is_err());
+        // Uno nuevo y vacío se guarda en ISO-8859-1.
+        create(&inst, "conf/otro.properties", b"").unwrap();
+        save(&inst, "conf/otro.properties", "clave=ñandú\n", &hash(b"")).unwrap();
+        assert_eq!(fs::read(dir.join("conf/otro.properties")).unwrap(), b"clave=\xf1and\xfa\n");
+        assert!(effect("conf/kalte4.properties").contains("tu app"));
+        // Se borra con respaldo; los de Tomcat, no.
+        let v = open(&inst, "conf/kalte4.properties").unwrap().version;
+        delete(&inst, "conf/kalte4.properties", &v).unwrap();
+        assert!(!dir.join("conf/kalte4.properties").exists());
+        assert_eq!(backups(&inst, "conf/kalte4.properties").unwrap().len(), 1);
+        let v = open(&inst, "conf/server.xml").unwrap().version;
+        assert!(delete(&inst, "conf/server.xml", &v).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn conserva_codificacion_y_fines_de_linea() {

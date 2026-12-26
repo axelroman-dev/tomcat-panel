@@ -174,7 +174,14 @@
     </section>
 
     <section id="conf-panel" class="conf" role="tabpanel" aria-labelledby="tab-conf" hidden>
-      <nav id="conf-files" class="conf-files" aria-label="Archivos de configuración"></nav>
+      <div class="conf-side">
+        <nav id="conf-files" class="conf-files" aria-label="Archivos de configuración"></nav>
+        <div class="conf-add">
+          <button id="conf-new">Nuevo archivo</button>
+          <button id="conf-upload-btn">Subir archivo</button>
+          <input id="conf-upload" type="file" hidden>
+        </div>
+      </div>
       <div class="conf-main">
         <div class="section-head">
           <div class="grow">
@@ -183,6 +190,7 @@
           </div>
           <button id="conf-edit" disabled>Editar</button>
           <button id="conf-history" disabled>Historial</button>
+          <button id="conf-delete" class="danger" hidden>Borrar</button>
           <button id="conf-discard" disabled>Descartar cambios</button>
           <button id="conf-save" class="primary" disabled>Revisar y guardar</button>
         </div>

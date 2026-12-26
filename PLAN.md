@@ -31,7 +31,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Documentación        | README con uso, varias instancias, túnel SSH y servicio de `systemd`                                                                                    |
 | Sesiones | Cuenta las sesiones activas de cada app y muestra el usuario, el inicio y la última actividad de cada una, con el Manager de Tomcat (rol manager-jmx) |
 | Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, crea instancias con puertos libres y configura el usuario del panel en `tomcat-users.xml` |
-| Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio |
+| Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio. Crea, sube y borra archivos propios en `conf/`, como el `.properties` de una app |
 | Usuarios de Tomcat | Agrega, edita y quita usuarios de `tomcat-users.xml` con casillas para los roles, sin reiniciar y sin tocar el resto del archivo |
 | Variables y secretos | Variables de entorno por instancia que el panel pasa a Tomcat al iniciarlo; los secretos no vuelven al navegador ni quedan en el historial. Se pueden pegar como un `.env` |
 | Desplegar sin reiniciar | Cambia el WAR con Tomcat encendido, sigue la carga por JMX, comprueba la app y vuelve sola a la versión anterior si no arranca; si no se puede, reinicia Tomcat y dice por qué |
@@ -49,7 +49,7 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 23 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, y las variables de entorno.
+Hay 24 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, y las variables de entorno.
 
 ## Pendiente
 
@@ -109,6 +109,7 @@ Después del MVP:
 - [x] Variables de entorno y secretos por instancia, sin editar archivos a mano
 - [ ] Cifrar los secretos guardados con una clave aparte del archivo de configuración
 - [ ] Usar las variables dentro de `context.xml` (`${DB_CLAVE}` en un `Resource`), con `EnvironmentPropertySource`
+- [x] Crear, subir y borrar archivos propios en `conf/` (la configuración que leen las apps, como un `.properties`), sin cambiar su codificación
 - [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
 - [ ] Resaltado de sintaxis y búsqueda en el editor
 

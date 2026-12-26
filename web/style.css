@@ -241,3 +241,5 @@ td.num { font-variant-numeric: tabular-nums; }
   .editor { min-height: 60vh; }
 }
 .ask-body textarea.mono { width: 100%; font: 13px/1.5 var(--mono); resize: vertical; }
+.conf-side { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.conf-add { display: grid; gap: 6px; }

@@ -1143,6 +1143,50 @@ async fn conf_save(State(app): State<Shared>, Path(id): Path<String>, Json(b): J
     }
 }
 
+#[derive(Deserialize)]
+struct NewConf {
+    name: String,
+}
+
+/// Crea un archivo en conf/: vacío, o con lo que se subió, byte por byte.
+async fn conf_new(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<NewConf>, body: axum::body::Bytes) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let path = confedit::new_path(&inst, &q.name)?;
+    let action = format!("Crear {path}");
+    match confedit::create(&inst, &path, &body) {
+        Ok(warnings) => {
+            app.log_action(&inst.name, &action, "ok", if body.is_empty() { "Vacío" } else { "Subido" });
+            Ok(Json(json!({ "path": path, "warnings": warnings, "effect": confedit::effect(&path) })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ConfDelete {
+    path: String,
+    version: String,
+}
+
+async fn conf_delete(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<ConfDelete>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let action = format!("Borrar {}", q.path);
+    match confedit::delete(&inst, &q.path, &q.version) {
+        Ok(backup) => {
+            app.log_action(&inst.name, &action, "ok", &format!("Respaldo {backup}"));
+            Ok(Json(json!({ "backup": backup })))
+        }
+        Err(e) if e == "CONFLICT" => Err(Fail(StatusCode::CONFLICT, "El archivo cambió en disco desde que lo abriste. Vuelve a abrirlo.".into())),
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
 // ---------- Usuarios de Tomcat ----------
 
 async fn list_users(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
@@ -1582,7 +1626,8 @@ async fn main() {
         .route("/instances/{id}/sessions/detail", get(session_detail))
         .route("/instances/{id}/logs", get(logs))
         .route("/instances/{id}/conf", get(conf_files))
-        .route("/instances/{id}/conf/file", get(conf_open).put(conf_save))
+        .route("/instances/{id}/conf/file", get(conf_open).put(conf_save).delete(conf_delete))
+        .route("/instances/{id}/conf/new", put(conf_new))
         .route("/instances/{id}/conf/backup", get(conf_backup))
         .route("/instances/{id}/users", get(list_users).put(change_user))
         .route("/instances/{id}/settings", get(get_settings))

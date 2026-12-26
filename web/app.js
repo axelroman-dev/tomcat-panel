@@ -1182,8 +1182,10 @@ const loadConfFiles = attempt(async () => {
   confFor = id;
   const { files } = await api(`/instances/${id}/conf`);
   if (id !== current) return;
+  confFiles = files;
   const groups = [
-    ['Tomcat', files.filter((f) => /^conf\/[^/]+$/.test(f.path))],
+    ['Tomcat', files.filter((f) => /^conf\/[^/]+$/.test(f.path) && !f.own)],
+    ['Tus archivos', files.filter((f) => f.own)],
     ['Contextos de apps', files.filter((f) => /^conf\/.+\/.+\/.+$/.test(f.path))],
     ['Arranque', files.filter((f) => f.path.startsWith('bin/'))],
   ];
@@ -1206,6 +1208,73 @@ const loadConfFiles = attempt(async () => {
   $('#conf-files').replaceChildren(...nodes);
   const keep = conf && files.some((f) => f.path === conf.file.path) ? conf.file.path : null;
   if (keep) markFile(); else openConf(files.find((f) => f.path === 'conf/server.xml')?.path ?? files[0]?.path, false);
+});
+
+let confFiles = [];
+const isOwn = (path) => confFiles.some((f) => f.path === path && f.own);
+const confDir = () => { const c = selected()?.config; return `${(c?.base || c?.home || '').replace(/[\\/]+$/, '')}/conf/`; };
+
+$('#conf-new').onclick = attempt(async () => {
+  if (!(await leaveConf())) return;
+  const name = el('input', { placeholder: 'miapp.properties', spellcheck: false, autocomplete: 'off', className: 'mono' });
+  if (!(await ask('Nuevo archivo en conf/', [
+    `Se crea en ${confDir()}. Sirve para la configuración que lee tu app, como un .properties.`,
+    'Si la app no lo encuentra, revisa en el error qué ruta busca: tiene que ser esta carpeta.',
+    el('label', {}, 'Nombre', name),
+  ], 'Crear'))) return;
+  const r = await api(`/instances/${current}/conf/new?name=${encodeURIComponent(name.value.trim())}`, 'PUT');
+  toast(`${r.path} creado. Escribe su contenido y guarda.`);
+  await loadConfFiles();
+  await openConf(r.path, false);
+  confEditing = true;
+  text.readOnly = false;
+  updateConf();
+  text.focus();
+});
+
+// Sube un archivo de tu equipo: si no existe, tal cual; si existe, se carga en el editor
+// para revisar las diferencias antes de guardar.
+$('#conf-upload-btn').onclick = async () => { if (await leaveConf()) { $('#conf-upload').value = ''; $('#conf-upload').click(); } };
+$('#conf-upload').onchange = attempt(async () => {
+  const file = $('#conf-upload').files[0];
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) throw new Error('El archivo es demasiado grande: el máximo es 2 MB.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const path = `conf/${file.name}`;
+  if (confFiles.some((f) => f.path === path && f.exists)) {
+    let content;
+    try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { content = new TextDecoder('windows-1252').decode(bytes); }
+    if (!(await ask(`${path} ya existe`, [
+      'Se carga lo que subiste en el editor, en lugar del contenido actual. Revisa las diferencias y guarda si está bien.',
+      'Se conserva la codificación del archivo actual, y la versión actual queda en el historial.',
+    ], 'Cargar en el editor'))) return;
+    await openConf(path, false);
+    confEditing = true;
+    text.readOnly = !conf.file.writable;
+    text.value = content.replace(/\r\n/g, '\n');
+    updateConf();
+    return;
+  }
+  const r = await fetch(`/api/instances/${current}/conf/new?name=${encodeURIComponent(file.name)}`, {
+    method: 'PUT', headers: { 'x-panel': '1', 'content-type': 'application/octet-stream' }, body: bytes,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
+  toast(`${d.path} subido. ${d.effect}`);
+  await loadConfFiles();
+  await openConf(d.path, false);
+});
+
+$('#conf-delete').onclick = attempt(async () => {
+  const path = conf.file.path;
+  if (!(await ask(`¿Borrar ${path}?`, [
+    'Queda una copia en su historial: puedes recuperarla creando el archivo otra vez con el mismo nombre.',
+    'Si una app lo usa, dejará de encontrarlo la próxima vez que lo lea.',
+  ], 'Borrar', 'danger solid'))) return;
+  await api(`/instances/${current}/conf/file?path=${encodeURIComponent(path)}&version=${conf.file.version}`, 'DELETE');
+  toast(`${path} borrado.`);
+  conf = null;
+  await loadConfFiles();
 });
 
 function markFile() {
@@ -1252,6 +1321,7 @@ function updateConf() {
   $('#conf-save').disabled = !changed || !conf?.file.writable;
   $('#conf-discard').disabled = !changed;
   $('#conf-edit').hidden = confEditing;
+  $('#conf-delete').hidden = !conf || !conf.file.exists || !isOwn(conf.file.path) || dirty();
   $('#conf-edit').disabled = !conf || !conf.file.writable;
   $('#conf-save').hidden = $('#conf-discard').hidden = !confEditing;
   markFile();
@@ -1286,6 +1356,7 @@ const openConf = attempt(async (path, guard = true) => {
 $('#conf-edit').onclick = attempt(async () => {
   let ok = false;
   try { ok = localStorage.getItem('tp-edit-ok') === '1'; } catch {}
+  if (isOwn(conf?.file.path)) ok = true; // la configuración de tu app no es de Tomcat
   if (!ok) {
     const yes = await ask('Edición avanzada', [
       'Lo común es más seguro desde los formularios: usuarios en la pestaña Usuarios, y puertos, memoria y opciones de Java en Ajustes.',
