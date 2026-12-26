@@ -28,6 +28,7 @@ tomcat-panel
 |---|---|
 | `--bind IP:PUERTO` | Dónde escucha. Por defecto `127.0.0.1:9090` |
 | `--data CARPETA` | Dónde guarda su configuración. Por defecto `./panel-data` |
+| `--key-file ARCHIVO` | Dónde está la clave con la que se cifran los secretos de `config.json`. Por defecto `panel-data/secret.key`, que se crea si no existe |
 | `--trust-proxy` | Detrás de un proxy: toma la IP del cliente de `X-Forwarded-For` para el historial y el bloqueo |
 | `--tls-cert ARCHIVO --tls-key ARCHIVO` | Sirve HTTPS con tu certificado y su clave privada (PEM) |
 | `--tls-auto` | Sirve HTTPS con un certificado autofirmado que el panel genera y guarda en `panel-data/tls` |
@@ -114,8 +115,20 @@ En *Ajustes → Variables de entorno* se definen variables para cada instancia. 
 - No se pueden usar los nombres que ya definen el panel o los scripts de Tomcat (`CATALINA_*`, `JAVA_HOME`, `JAVA_OPTS`, `CLASSPATH`, `PATH` y otras).
 - Si `bin/setenv` define la misma variable, gana la de setenv, y el panel lo avisa.
 - Se aplican al iniciar o reiniciar Tomcat desde el panel. En los Tomcat que corren como servicio se configuran en el servicio.
-- Se guardan en `panel-data/config.json`, legible solo por el usuario del panel, sin cifrar. Cualquiera con acceso a ese usuario del sistema, o con permiso para ver el entorno del proceso de Tomcat, puede leerlas.
+- Los secretos se guardan cifrados en `panel-data/config.json` (ver [Secretos cifrados](#secretos-cifrados)); las demás variables, en texto plano. Tomcat las recibe descifradas en su entorno: quien pueda ver el entorno de ese proceso las puede leer.
 - No se guardan en la carpeta de la instancia: si quitas una instancia y la recuperas, hay que volver a escribirlas.
+
+### Secretos cifrados
+
+La contraseña del Manager de cada instancia y las variables secretas se guardan cifradas en `panel-data/config.json`, con AES-256-GCM. El panel las descifra solo en memoria, al arrancar.
+
+- La clave está en `panel-data/secret.key`, legible solo por el usuario del panel. Se crea sola en el primer arranque.
+- Con `--key-file ARCHIVO` se guarda en otro lado, por ejemplo en `/etc/tomcat-panel/secret.key`, fuera de la carpeta que respaldas o copias. Así, un `config.json` copiado no revela nada sin la clave.
+- Al actualizar el panel, los secretos que estaban en texto plano se cifran en el primer arranque, y el panel lo avisa en la terminal.
+- **Respalda la clave aparte.** Sin ella, el panel no arranca: avisa que falta y no genera otra encima, para no perder los secretos. Para recuperarlos, restaura el archivo o indica dónde está con `--key-file`.
+- Cada valor cifrado está atado a su instancia y a su campo: copiado a otro lugar del archivo, no se descifra.
+
+Esto protege `config.json` cuando sale del servidor: un respaldo, un adjunto o una captura. Quien tenga acceso al usuario del sistema con el que corre el panel puede leer la clave y los secretos.
 
 ## Archivos de configuración
 
@@ -372,6 +385,7 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/confedit.rs`: editor de archivos de configuración
 - `src/users.rs`: usuarios y roles de `tomcat-users.xml`
 - `src/credentials.rs`: claves con hash en el formato de Tomcat
+- `src/secrets.rs`: secretos cifrados en `config.json`
 - `src/settings.rs`: formulario de puertos y memoria
 - `src/envvars.rs`: variables de entorno y secretos
 - `src/tls.rs`: HTTPS propio

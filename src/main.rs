@@ -5,6 +5,7 @@ mod credentials;
 mod deploy;
 mod envvars;
 mod provision;
+mod secrets;
 mod sessions;
 mod tls;
 mod settings;
@@ -128,6 +129,8 @@ struct Staged {
 
 struct App {
     dir: PathBuf,
+    /// Cifra los secretos de config.json al guardarlo.
+    vault: secrets::Vault,
     /// Puerto del propio panel, para no dárselo a una instancia nueva.
     port: u16,
     config: Mutex<Config>,
@@ -178,7 +181,9 @@ impl App {
     }
 
     fn save(&self, config: &Config) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(config).unwrap();
+        let mut value = serde_json::to_value(config).unwrap();
+        self.vault.seal_config(&mut value);
+        let text = serde_json::to_string_pretty(&value).unwrap();
         let temp = self.dir.join("config.json.tmp");
         write_private(&temp, &text)
             .and_then(|_| fs::rename(&temp, self.dir.join("config.json")))
@@ -2214,6 +2219,8 @@ const HELP: &str = "tomcat-panel [opciones]
   --bind IP:PUERTO    dónde escucha (por defecto 127.0.0.1:9090)
   --data CARPETA      dónde guarda su configuración (por defecto ./panel-data)
   --trust-proxy       detrás de un proxy: toma la IP del cliente de X-Forwarded-For
+  --key-file ARCHIVO  clave con la que se cifran los secretos de config.json
+                      (por defecto panel-data/secret.key; se crea si no existe)
   --tls-cert ARCHIVO --tls-key ARCHIVO
                       sirve HTTPS con tu certificado y su clave privada (PEM)
   --tls-auto          sirve HTTPS con un certificado autofirmado que el panel
@@ -2236,6 +2243,7 @@ async fn main() {
     let mut dir = PathBuf::from("panel-data");
     let mut reset: Option<Option<String>> = None;
     let mut trust_proxy = false;
+    let mut key_file: Option<PathBuf> = None;
     let (mut tls_cert, mut tls_key, mut tls_auto, mut tls_names) = (None::<PathBuf>, None::<PathBuf>, false, Vec::new());
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
@@ -2246,6 +2254,7 @@ async fn main() {
             },
             "--data" => dir = args.next().map(PathBuf::from).unwrap_or_else(|| die("--data necesita una carpeta")),
             "--trust-proxy" => trust_proxy = true,
+            "--key-file" => key_file = Some(args.next().map(PathBuf::from).unwrap_or_else(|| die("--key-file necesita la ruta del archivo de la clave"))),
             "--tls-cert" => tls_cert = Some(args.next().map(PathBuf::from).unwrap_or_else(|| die("--tls-cert necesita el archivo del certificado"))),
             "--tls-key" => tls_key = Some(args.next().map(PathBuf::from).unwrap_or_else(|| die("--tls-key necesita el archivo de la clave privada"))),
             "--tls-auto" => tls_auto = true,
@@ -2272,14 +2281,22 @@ async fn main() {
         die(&format!("No pude crear {}: {e}", staging.display()));
     }
     let file = dir.join("config.json");
-    let mut config = match fs::read_to_string(&file) {
-        Ok(text) => serde_json::from_str(&text)
-            .unwrap_or_else(|e| die(&format!("{} está dañado: {e}", file.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+    let mut raw: Value = match fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| die(&format!("{} está dañado: {e}", file.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
         Err(e) => die(&format!("No pude leer {}: {e}", file.display())),
     };
+    let key_file = key_file.unwrap_or_else(|| dir.join("secret.key"));
+    let vault = secrets::Vault::open(&key_file, secrets::has_sealed(&mut raw)).unwrap_or_else(|e| die(&e));
+    let plain_secrets = vault.unseal_config(&mut raw).unwrap_or_else(|e| die(&e));
+    let mut config: Config = serde_json::from_value(raw).unwrap_or_else(|e| die(&format!("{} está dañado: {e}", file.display())));
     let resetting = reset.is_some();
-    let (changed, shown) = prepare_accounts(&mut config, reset).unwrap_or_else(|e| die(&e));
+    let (mut changed, shown) = prepare_accounts(&mut config, reset).unwrap_or_else(|e| die(&e));
+    if plain_secrets > 0 {
+        // Secretos de antes del cifrado: se guardan cifrados ahora mismo.
+        changed = true;
+        println!("Cifré {plain_secrets} {} de config.json con la clave {}.", if plain_secrets == 1 { "secreto" } else { "secretos" }, key_file.display());
+    }
     let dir = fs::canonicalize(&dir).unwrap_or(dir);
     let data_dir = dir.clone();
     versions::clean_partial(&dir);
@@ -2289,6 +2306,7 @@ async fn main() {
     audit::prune(&dir, config.audit_months, chrono::Local::now().date_naive());
     let app = Arc::new(App {
         dir,
+        vault,
         port: bind.port(),
         config: Mutex::new(config),
         sessions: Default::default(),
