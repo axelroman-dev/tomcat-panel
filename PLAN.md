@@ -4,7 +4,7 @@ Actualizado: 2026-12-25
 
 ## Resumen
 
-La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. Faltan varios usuarios, el editor de configuración, la descarga de Tomcat y las alertas por correo.
+La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Lo siguiente es descargar Tomcat y crear instancias desde el panel.
 
 - **Tecnología:** Rust con Axum y Tokio. Se eligió Rust por el bajo uso de memoria.
 - **Entrega:** un solo ejecutable de unos 3 MB que incluye la interfaz web.
@@ -45,7 +45,7 @@ Hay 5 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de app
 
 ## Pendiente
 
-Lo siguiente es probar en Windows real. Después van varios usuarios, porque cambian la sesión y la auditoría; el resto sigue en el orden de las fases.
+Lo siguiente es el MVP de la Fase 2: descargar Tomcat, crear instancias y que el panel configure solo su acceso al Manager. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -59,36 +59,63 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - [ ] Documentar el permiso para controlar un servicio del sistema: regla de polkit, o `sudo -n` si `systemctl` lo rechaza
 - [ ] Documentar qué cambia en Windows cuando el panel corre como LocalSystem: variables, unidades de red, OneDrive y dueño de los archivos
 
-### Fase 2: varios usuarios y seguridad
+### Fase 2: versiones de Tomcat e instancias
+
+MVP:
+
+- [ ] Listar la última versión de Tomcat 9, 10.1 y 11 desde `dlcdn.apache.org`
+- [ ] Descargar con barra de progreso, verificar SHA-512 y descomprimir (`.tar.gz` en Linux, `.zip` en Windows) en la carpeta del panel
+- [ ] Ver las versiones instaladas y borrar las que ninguna instancia usa
+- [ ] Crear una instancia desde una versión instalada: `CATALINA_BASE` propio, puertos libres, puerto de apagado solo en 127.0.0.1 y AJP desactivado
+- [ ] Al crearla, escribir en `tomcat-users.xml` un usuario del panel con clave aleatoria y los roles `manager-script` y `manager-jmx`
+- [ ] En una instancia existente, elegir entre configurar ese usuario automáticamente (con respaldo de `tomcat-users.xml`) o escribir uno propio
+- [ ] Comprobar la versión de Java: Tomcat 9 pide 8, 10.1 pide 11 y 11 pide 17
+
+Después del MVP:
+
+- [ ] Elegir versiones anteriores desde `archive.apache.org`
+- [ ] Cambiar una instancia a otra versión de Tomcat, avisando del cambio de `javax` a `jakarta` al pasar de 9 a 10 o superior
+- [ ] Descargar versiones de Java (por ejemplo Temurin) para no depender de la del servidor
+- [ ] Plantillas de instancia con memoria, puertos y Java predefinidos
+
+### Fase 3: varios usuarios y seguridad
 
 - [ ] Usuarios con roles: administrador (todo), operador (iniciar, detener y desplegar) y solo lectura (estado y logs)
 - [ ] Permisos por instancia, para limitar a un usuario a ciertas instancias
 - [ ] Cada usuario cambia su contraseña; el administrador crea, desactiva y reinicia cuentas
 - [ ] Convertir la contraseña actual en el primer usuario administrador
 - [ ] Bloqueo temporal tras varios inicios de sesión fallidos
-- [ ] Auditoría: registrar usuario e IP en cada acción, incluidos los inicios de sesión fallidos
-- [ ] Auditoría: filtrar por fecha, usuario, instancia y acción, y exportar a CSV
-- [ ] Auditoría: rotar el archivo para que no crezca sin límite
-- [ ] HTTPS integrado con un certificado propio, sin depender de un túnel SSH o un proxy
 - [ ] Cerrar la sesión tras 30 minutos sin actividad
 - [ ] Pedir otra vez la contraseña antes de iniciar, detener o reiniciar Tomcat y antes de guardar archivos de configuración
 - [ ] Escribir el nombre para confirmar al quitar una instancia, un usuario o reemplazar una app
+- [ ] Auditoría: registrar usuario e IP en cada acción, incluidos los inicios de sesión fallidos
+- [ ] Auditoría: filtrar por fecha, usuario, instancia y acción, y exportar a CSV
 - [ ] Auditoría: un archivo por mes con retención configurable; el operador ve solo su actividad
+- [ ] HTTPS integrado con un certificado propio, sin depender de un túnel SSH o un proxy
 
-### Fase 3: editor de configuración
+### Fase 4: apps sin reiniciar Tomcat
+
+- [ ] Detener, iniciar o recargar una sola app con el Manager de Tomcat
+- [ ] Desplegar sin detener Tomcat, para no cortar las otras apps
+- [ ] Historial de despliegues por app: quién, qué versión y cuándo, con volver atrás
+- [ ] Apps protegidas: que `/manager`, `/host-manager` y las rutas configuradas no se puedan reemplazar ni detener
+- [ ] Cerrar sesiones de una app desde la ventana de sesiones
+
+### Fase 5: configuración, variables y secretos
 
 - [ ] Editar `tomcat-users.xml`, `server.xml`, `context.xml` y `setenv.sh` o `setenv.bat` desde el panel
 - [ ] Validar el XML antes de guardar
 - [ ] Respaldar el archivo antes de cada cambio, mostrar las diferencias y permitir volver atrás
 - [ ] Avisar que hay que reiniciar Tomcat para aplicar el cambio
-- [ ] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
-- [ ] Editar puertos y memoria de una instancia con un formulario
 - [ ] No guardar si el archivo cambió en disco desde que se abrió
 - [ ] Conservar dueño, permisos, codificación (UTF-8 o ISO-8859-1) y fines de línea (LF o CRLF)
 - [ ] Guardar los respaldos de configuración con permiso 600, porque suelen tener claves
 - [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
+- [ ] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
+- [ ] Editar puertos y memoria de una instancia con un formulario
+- [ ] Variables de entorno y secretos por instancia o app, sin editar archivos a mano
 
-### Fase 4: respaldos y restauración
+### Fase 6: respaldos y restauración
 
 - [ ] Elegir cuántos respaldos guardar por app (hoy son 5 fijos)
 - [ ] Crear un respaldo manual sin desplegar
@@ -96,16 +123,15 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - [ ] Ver cuánto espacio ocupan los respaldos y borrar los que sobren
 - [ ] Exportar e importar la configuración del panel (`panel-data`) para moverlo a otro servidor o recuperarlo
 
-### Fase 5: descargar e instalar Tomcat
+### Fase 7: despliegue continuo
 
-- [ ] Listar versiones de 9, 10.1 y 11 desde `dlcdn.apache.org` y `archive.apache.org`
-- [ ] Descargar con barra de progreso y verificar SHA-512
-- [ ] Descomprimir `.tar.gz` en Linux y `.zip` en Windows
-- [ ] Crear una instancia nueva con puertos libres asignados automáticamente
-- [ ] Comprobar la versión de Java: Tomcat 9 pide 8, 10.1 pide 11 y 11 pide 17
-- [ ] Avisar al pasar de 9 a 10 o superior por el cambio de `javax` a `jakarta`
+- [ ] API con tokens para desplegar desde CI/CD (Jenkins, GitHub Actions)
+- [ ] Webhook que reciba un WAR o la señal de una versión nueva
+- [ ] Compilar desde Git con Maven o Gradle y desplegar el resultado
+- [ ] Desplegar el mismo WAR en varias instancias a la vez
+- [ ] Programar un despliegue para una fecha y hora
 
-### Fase 6: monitoreo y alertas
+### Fase 8: monitoreo y alertas
 
 - [ ] Configurar SMTP desde el panel: servidor, puerto, cifrado (STARTTLS o TLS), usuario, contraseña y remitente, con botón de correo de prueba
 - [ ] Alertas por correo cuando un Tomcat se cae, el disco se llena o un despliegue falla
@@ -115,25 +141,16 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - [ ] Gráficas de CPU, memoria y sesiones en el tiempo
 - [ ] Avisar cuando el certificado de un conector HTTPS de Tomcat está por vencer
 
-### Fase 7: automatización
-
-- [ ] API con tokens para desplegar desde CI/CD (Jenkins, GitHub Actions)
-- [ ] Desplegar el mismo WAR en varias instancias a la vez
-- [ ] Programar un despliegue para una fecha y hora
-
-### Fase 8: otras mejoras
+### Fase 9: otras mejoras
 
 - [ ] Descargar archivos de log
-- [ ] Desplegar sin detener Tomcat, para no cortar las otras apps
-- [ ] Instalar el panel como servicio de Windows sin herramientas externas
-- [ ] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`)
-- [ ] Detener, iniciar o recargar una sola app sin reiniciar Tomcat, con el Manager de Tomcat
-- [ ] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`
-- [ ] Avisar cuando hay una versión nueva del panel
 - [ ] Consola: leer `journalctl` en los Tomcat instalados como paquete
 - [ ] Consola: mostrar cada excepción junto con su traza, con «solo errores», «siguiente error» y pausa
-- [ ] Apps protegidas: que `/manager`, `/host-manager` y las rutas configuradas no se puedan reemplazar ni detener
+- [ ] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`
+- [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
+- [ ] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`)
+- [ ] Avisar cuando hay una versión nueva del panel
 
 ## Riesgos y decisiones
 
