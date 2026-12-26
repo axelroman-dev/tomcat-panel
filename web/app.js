@@ -312,7 +312,8 @@ const loadApps = attempt(async (id) => {
   if (i.running) $('#apps-hint').textContent = sessionsHint;
   const http = i.server?.connectors.find((c) => c.kind === 'http');
   const rows = list.map((a) => {
-    const name = i.running && http
+    const name = a.removed ? el('span', { className: 'muted', textContent: a.name })
+      : i.running && http
       ? el('a', { textContent: a.name, href: `http://${location.hostname}:${http.port}${a.url}`, target: '_blank', rel: 'noopener' })
       : el('span', { textContent: a.name });
     const actions = el('td', { className: 'row-actions' });
@@ -324,20 +325,56 @@ const loadApps = attempt(async (id) => {
       actions.append(pick);
     }
     if (a.protected) actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
-    else actions.append(el('button', { textContent: 'Actualizar', onclick: () => pickWar(a.name) }));
+    else if (!a.removed) actions.append(
+      el('button', { textContent: 'Reiniciar', title: 'Recarga solo esta app, sin reiniciar Tomcat.', onclick: () => reloadApp(a.name) }),
+      el('button', { textContent: 'Actualizar', title: 'Sube un WAR nuevo de esta app.', onclick: () => pickWar(a.name) }));
     if (!i.running || i.op?.running) actions.querySelectorAll('button, select').forEach((b) => {
       b.disabled = true;
-      b.title = i.running ? '' : 'Inicia Tomcat para desplegar o restaurar.';
+      b.title = i.running ? '' : 'Inicia Tomcat para reiniciar, desplegar o restaurar.';
     });
+    // Quitar no necesita Tomcat encendido.
+    if (!a.protected && !a.removed) {
+      actions.append(el('button', { className: 'danger', textContent: 'Quitar', disabled: !!i.op?.running, onclick: () => removeApp(a.name, n) }));
+    }
     const n = counts?.counts?.[contextOf(a.url)];
     const sessionsCell = el('td', { className: 'num' });
     if (n > 0) sessionsCell.append(el('button', { className: 'link', textContent: `${n} ${n === 1 ? 'sesión' : 'sesiones'}`, onclick: () => openSessions(a.name) }));
     else sessionsCell.textContent = n === 0 ? '0' : '—';
+    if (a.removed) {
+      return el('tr', { className: 'removed' }, el('td', {}, name, el('small', { textContent: 'Quitada: se puede restaurar' })),
+        el('td', { className: 'num', textContent: '—' }), el('td', { textContent: '—' }), el('td', { textContent: '—' }), actions);
+    }
     return el('tr', {}, el('td', {}, name), sessionsCell, el('td', { textContent: size(a.size) }),
       el('td', { textContent: date(a.modified) }), actions);
   });
   $('#apps').replaceChildren(...(rows.length ? rows
     : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Aún no hay aplicaciones. Sube un WAR para empezar.' }))]));
+});
+
+const reloadApp = attempt(async (app) => {
+  const i = selected();
+  const yes = await ask(`¿Reiniciar ${app}?`, [
+    'Se detiene y se vuelve a cargar solo esta app. Las demás apps y Tomcat siguen funcionando.',
+    'Mientras se carga no responde, y según cómo guarde sus sesiones, sus usuarios pueden tener que volver a entrar.',
+  ], 'Reiniciar', 'warning solid');
+  if (!yes) return;
+  toast(`Reiniciando ${app}…`);
+  await api(`/instances/${i.id}/apps/reload?app=${encodeURIComponent(app)}`, 'POST');
+  toast(`${app} se reinició.`);
+  loadApps(i.id);
+});
+
+const removeApp = attempt(async (app, sessions) => {
+  const i = selected();
+  const lines = [
+    'Su WAR y su carpeta pasan a un respaldo: la app queda en la lista como quitada y se puede restaurar.',
+    i.running ? 'Tomcat la descarga en unos segundos y deja de responder en su dirección.' : 'Tomcat está detenido: al iniciarlo ya no la cargará.',
+  ];
+  if (sessions > 0) lines.push(el('p', { className: 'notice warn', textContent: `Tiene ${sessions} ${sessions === 1 ? 'sesión activa' : 'sesiones activas'}: esos usuarios perderán lo que estaban haciendo.` }));
+  if (!(await ask(`¿Quitar ${app} de ${i.config.name}?`, lines, 'Quitar', 'danger solid'))) return;
+  await api(`/instances/${i.id}/apps?app=${encodeURIComponent(app)}`, 'DELETE');
+  toast(`${app} quitada. Puedes restaurarla desde la lista.`);
+  loadApps(i.id);
 });
 
 let sessionsApp = null;
@@ -381,10 +418,14 @@ $('#file').onchange = attempt(async () => {
   if (!i) return;
   const lines = [
     `${file.name} (${size(staged.size)}) se instalará como ${staged.app}.`,
-    staged.current
+    staged.current && !staged.current.removed
       ? `Reemplaza la versión del ${date(staged.current.modified)}. Se guardará un respaldo para poder volver.`
       : 'Es una aplicación nueva en esta instancia.',
   ];
+  // Desde "Subir WAR nuevo" con un nombre que ya existe: que no pase desapercibido.
+  if (!warTarget && staged.current && !staged.current.removed) {
+    lines.unshift(el('p', { className: 'notice warn', textContent: `Ya hay una app llamada ${staged.app} en esta instancia. Este WAR la reemplazará.` }));
+  }
   lines.push('Tomcat se reiniciará: todas las aplicaciones de esta instancia dejarán de responder por un momento.');
   lines.push(...staged.warnings.map((w) => el('p', { className: 'notice warn', textContent: w })));
   const yes = await ask(`¿Desplegar ${staged.app} en ${i.config.name}?`, lines, 'Desplegar');

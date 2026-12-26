@@ -71,17 +71,31 @@ fn base64(input: &[u8]) -> String {
 
 /// Hace una consulta al proxy JMX y devuelve el texto de la respuesta.
 async fn jmx(inst: &Instance, params: &[(&str, &str)]) -> Result<String, String> {
+    let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
+    manager(inst, &format!("/manager/jmxproxy?{}", query.join("&")), "manager-jmx").await
+}
+
+/// Recarga una app con el Manager (rol manager-script): la detiene y la vuelve a cargar
+/// sin reiniciar Tomcat ni tocar las demás apps.
+pub async fn reload(inst: &Instance, app: &str) -> Result<(), String> {
+    let mut query = format!("path={}", encode(&context_of(app)));
+    if let Some((_, version)) = app.split_once("##") {
+        query.push_str(&format!("&version={}", encode(version)));
+    }
+    manager(inst, &format!("/manager/text/reload?{query}"), "manager-script").await.map(|_| ())
+}
+
+/// Consulta al Manager desde el mismo equipo y traduce sus errores.
+async fn manager(inst: &Instance, path: &str, role: &str) -> Result<String, String> {
     let xml = inst.server_xml()?;
     let http = xml
         .connectors
         .iter()
         .find(|c| c.kind == "http")
         .ok_or("La instancia no tiene un conector HTTP para llegar al Manager.")?;
-    let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
     let auth = base64(format!("{}:{}", inst.manager_user, inst.manager_password).as_bytes());
     let req = format!(
-        "GET /manager/jmxproxy?{} HTTP/1.0\r\nHost: localhost:{}\r\nAuthorization: Basic {auth}\r\nUser-Agent: tomcat-panel\r\n\r\n",
-        query.join("&"),
+        "GET {path} HTTP/1.0\r\nHost: localhost:{}\r\nAuthorization: Basic {auth}\r\nUser-Agent: tomcat-panel\r\n\r\n",
         http.port
     );
     let read = async {
@@ -100,9 +114,9 @@ async fn jmx(inst: &Instance, params: &[(&str, &str)]) -> Result<String, String>
     let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
     match status {
         200 if body.starts_with("OK") => Ok(body.to_string()),
-        200 => Err(format!("El Manager respondió: {}", body.lines().next().unwrap_or("").trim())),
+        200 => Err(format!("El Manager respondió: {}", body.lines().next().unwrap_or("").trim().trim_start_matches("FAIL - "))),
         401 => Err("Usuario o clave del Manager incorrectos. Revísalos en Ajustes → Acceso al Manager.".into()),
-        403 => Err("Al usuario del Manager le falta el rol manager-jmx, o el RemoteAddrValve de la app manager no deja entrar al panel.".into()),
+        403 => Err(format!("Al usuario del Manager le falta el rol {role}, o el RemoteAddrValve de la app manager no deja entrar al panel. Agrégale el rol en la pestaña Usuarios.")),
         404 => Err("Este Tomcat no tiene instalada la app manager.".into()),
         s => Err(format!("El Manager respondió HTTP {s}.")),
     }

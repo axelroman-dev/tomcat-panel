@@ -23,6 +23,8 @@ pub struct App {
     pub backups: Vec<String>,
     /// Apps de Tomcat que el panel no reemplaza ni restaura.
     pub protected: bool,
+    /// Quitada desde el panel: solo quedan sus respaldos.
+    pub removed: bool,
 }
 
 /// El Manager lo usa el panel para leer sesiones; reemplazarlo lo dejaría sin acceso.
@@ -77,6 +79,15 @@ pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
             names.insert(n.to_string());
         }
     }
+    // Las apps quitadas siguen en la lista mientras tengan respaldos, para poder restaurarlas.
+    let present = names.clone();
+    let backups_root = inst.base_dir().join("panel-backups");
+    for e in fs::read_dir(&backups_root).into_iter().flatten().flatten() {
+        let Ok(n) = e.file_name().into_string() else { continue };
+        if valid_app(&n) && e.path().is_dir() && !list_backups(inst, &n).is_empty() {
+            names.insert(n);
+        }
+    }
     Ok(names
         .into_iter()
         .map(|name| {
@@ -91,6 +102,7 @@ pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
                     .map(|d| d.as_secs()),
                 backups: list_backups(inst, &name),
                 protected: PROTECTED.contains(&name.as_str()),
+                removed: !present.contains(&name),
                 name,
             }
         })
@@ -171,6 +183,31 @@ async fn move_app(app: &str, from: &Path, to: &Path) -> Result<bool, String> {
         moved.push(item);
     }
     Ok(!moved.is_empty())
+}
+
+/// Quita una app moviendo su WAR y su carpeta a un respaldo, que se puede restaurar.
+/// Con Tomcat encendido, Tomcat la descarga solo al ver que ya no está.
+pub async fn remove(inst: &Instance, app: &str) -> Result<String, String> {
+    check_not_protected(app)?;
+    let app_base = inst.server_xml()?.app_base;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let backup = backups_dir(inst, app).join(&stamp);
+    fs::create_dir_all(&backup).map_err(|e| format!("No pude crear el respaldo: {e}"))?;
+    match move_app(app, &app_base, &backup).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = fs::remove_dir(&backup);
+            return Err(format!("La app {app} ya no está en la instancia."));
+        }
+        Err(e) => {
+            let _ = fs::remove_dir(&backup);
+            return Err(format!("{e}. La app no se quitó."));
+        }
+    }
+    for old in list_backups(inst, app).into_iter().skip(KEEP_BACKUPS) {
+        let _ = fs::remove_dir_all(backups_dir(inst, app).join(old));
+    }
+    Ok(stamp)
 }
 
 pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source) -> Result<Health, String> {

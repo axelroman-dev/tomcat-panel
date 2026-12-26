@@ -117,7 +117,14 @@ Cada instancia necesita puertos propios en `conf/server.xml`, incluido el de apa
 - Se guardan los últimos 5 respaldos de cada app. Los más antiguos se borran.
 - La carpeta expandida se reemplaza. Si tu app guarda archivos de usuarios ahí dentro, quedarán en el respaldo y no en la versión nueva.
 - Los respaldos no incluyen la base de datos.
-- Para actualizar una app usa su botón *Actualizar*: conserva el nombre aunque el archivo se llame distinto. *Subir WAR nuevo* usa el nombre del archivo.
+- Para actualizar una app usa su botón *Actualizar*: conserva el nombre aunque el archivo se llame distinto. *Subir WAR nuevo* usa el nombre del archivo, y si ya hay una app con ese nombre lo avisa antes de reemplazarla.
+- Por ahora, desplegar reinicia Tomcat entero: todas las apps de la instancia dejan de responder por un momento. Desplegar sin reiniciar está en la Fase 5.
+
+## Reiniciar y quitar una app
+
+- **Reiniciar** recarga solo esa app con el Manager de Tomcat (`/manager/text/reload`), sin reiniciar Tomcat ni tocar las demás. Necesita el acceso al Manager con el rol `manager-script`, que el usuario `tomcat-panel` ya tiene.
+- **Quitar** mueve el WAR y la carpeta de la app a un respaldo, y Tomcat la descarga en unos segundos. Funciona también con Tomcat detenido. La app queda en la lista como *Quitada*, y se puede restaurar mientras tenga respaldos. Si tiene sesiones activas, el panel lo avisa antes de confirmar.
+- `manager` y `host-manager` no se reinician ni se quitan desde el panel.
 
 ## Puerto de apagado desactivado
 
