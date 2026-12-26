@@ -39,11 +39,13 @@ En *Configuración → Versiones de Tomcat* el panel muestra la última versión
 Con *Agregar instancia → Crear una nueva* eliges el nombre, la versión y, si quieres, un `JAVA_HOME`. El panel:
 
 1. Comprueba que la Java sirva para esa versión: Tomcat 9 pide Java 8, 10.1 pide 11 y 11 pide 17.
-2. Crea la carpeta de la instancia (`CATALINA_BASE`) en `panel-data/instances/ID`, con su `conf`, `logs`, `webapps`, la app `manager` y `ROOT`.
+2. Crea la carpeta de la instancia (`CATALINA_BASE`) en `panel-data/instances/ID`, con su `conf`, `logs` y `webapps`. Solo copia la app `manager`, que el panel usa para las sesiones y que Tomcat solo deja abrir desde este equipo. No copia `ROOT` ni los ejemplos: las apps se administran desde el panel.
 3. Elige puertos libres desde el 8080 (HTTP) y el 8005 (apagado), sin repetir los de otras instancias. El puerto de apagado escucha solo en `127.0.0.1` y con una palabra aleatoria.
 4. Crea en `tomcat-users.xml` el usuario `tomcat-panel`, con una clave aleatoria y los roles `manager-script` y `manager-jmx`, para que las sesiones funcionen sin configurar nada.
 
-Quitar una instancia del panel no borra su carpeta.
+Una instancia encendida no se puede quitar: hay que detenerla antes, para que no quede un Tomcat corriendo que el panel ya no ve. Al quitar una instancia creada por el panel, puedes borrar también su carpeta. Las instancias registradas nunca se borran del disco. Si quitas una instancia creada por el panel sin borrar su carpeta, puedes volver a agregarla desde *Agregar instancia → Recuperar una instancia del panel*: vuelve con sus apps, su configuración, sus logs y el acceso al Manager. La versión de Tomcat no se elige: el panel la lee de `panel-instance.json`, una ficha que guarda en la carpeta al crear la instancia. Si la carpeta no la tiene, busca la versión en los logs (`Apache Tomcat/X.Y.Z`). Si tampoco hay logs, compara los archivos de `conf/` con los de cada versión descargada. Si no logra identificarla, o la versión no está descargada, no deja agregar la instancia.
+
+El panel no deja reemplazar ni restaurar `manager` ni `host-manager`.
 
 ## Acceso al Manager en una instancia existente
 

@@ -309,14 +309,15 @@ const loadApps = attempt(async (id) => {
       ? el('a', { textContent: a.name, href: `http://${location.hostname}:${http.port}${a.url}`, target: '_blank', rel: 'noopener' })
       : el('span', { textContent: a.name });
     const actions = el('td', { className: 'row-actions' });
-    if (a.backups.length) {
+    if (a.backups.length && !a.protected) {
       const pick = el('select', { ariaLabel: `Restaurar ${a.name}` },
         el('option', { value: '', textContent: 'Restaurar…' }),
         ...a.backups.map((b) => el('option', { value: b, textContent: stampDate(b) })));
       pick.onchange = () => { const v = pick.value; pick.value = ''; if (v) restore(a.name, v); };
       actions.append(pick);
     }
-    actions.append(el('button', { textContent: 'Actualizar', onclick: () => pickWar(a.name) }));
+    if (a.protected) actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
+    else actions.append(el('button', { textContent: 'Actualizar', onclick: () => pickWar(a.name) }));
     if (!i.running || i.op?.running) actions.querySelectorAll('button, select').forEach((b) => {
       b.disabled = true;
       b.title = i.running ? '' : 'Inicia Tomcat para desplegar o restaurar.';
@@ -886,10 +887,57 @@ function openForm(i) {
   form.elements.manager_password.placeholder = i?.manager_password_set ? 'Sin cambios' : '';
   form.querySelector('details').open = FIELDS.slice(2).some((f) => i?.config[f]);
   $('#remove').hidden = !i;
+  $('#remove').disabled = !!i?.running;
+  $('#remove').title = i?.running ? 'Detén Tomcat antes de quitar la instancia.' : '';
   $('#manager-auto').hidden = !i;
   dialog.showModal();
 }
-$('#add').onclick = $('#add-first').onclick = () => $('#add-dialog').showModal();
+let lost = [];
+$('#add').onclick = $('#add-first').onclick = async () => {
+  lost = await api('/instances/unregistered').catch(() => []);
+  $('#choose-recover').hidden = lost.length === 0;
+  $('#recover-title').textContent = `Recuperar una instancia del panel (${lost.length})`;
+  $('#add-dialog').showModal();
+};
+$('#choose-recover').onclick = () => { $('#add-dialog').close(); openRecover(); };
+
+const openRecover = attempt(async () => {
+  const error = $('#recover-dialog .form-error');
+  error.textContent = '';
+  $('#recover-rows').replaceChildren(...lost.map((f) => {
+    const name = el('input', { value: f.name ?? '', placeholder: 'Nombre', ariaLabel: `Nombre para ${f.folder}` });
+    const v = f.version;
+    const from = { ficha: 'según su ficha', logs: 'según sus logs', conf: 'según sus archivos de conf' };
+    const version = v
+      ? [el('span', { textContent: `Tomcat ${v.number}` }), el('small', { textContent: from[v.from] })]
+      : [el('span', { className: 'form-error', textContent: 'No identificada' })];
+    if (v && !v.installed) version.push(el('small', { className: 'form-error', textContent: 'No está descargada. Descárgala en Configuración → Versiones de Tomcat.' }));
+    const add = el('button', { className: 'primary', textContent: 'Agregar', disabled: !v?.installed });
+    add.onclick = async () => {
+      error.textContent = '';
+      add.disabled = true;
+      try {
+        const r = await api('/instances/recover', 'POST', { folder: f.folder, name: name.value });
+        $('#recover-dialog').close();
+        current = null;
+        await refresh();
+        select(r.id);
+        toast(r.running ? 'Instancia recuperada. Estaba encendida: ya puedes administrarla.' : 'Instancia recuperada.');
+      } catch (e) {
+        error.textContent = e.message;
+        add.disabled = false;
+      }
+    };
+    return el('tr', {},
+      el('td', {}, name),
+      el('td', {}, ...version),
+      el('td', { textContent: f.ports?.join(', ') ?? '' }),
+      el('td', {}, el('code', { textContent: f.folder }),
+        el('small', { textContent: [f.running && 'Encendida', f.modified && `creada ${date(f.modified)}`].filter(Boolean).join(' · ') })),
+      el('td', { className: 'row-actions' }, add));
+  }));
+  $('#recover-dialog').showModal();
+});
 $('#choose-register').onclick = () => { $('#add-dialog').close(); openForm(null); };
 $('#choose-create').onclick = () => { $('#add-dialog').close(); openCreate(); };
 $('#edit').onclick = () => openForm(selected());
@@ -927,9 +975,21 @@ $('#manager-auto').onclick = attempt(async () => {
 $('#remove').onclick = attempt(async () => {
   const i = selected();
   dialog.close();
-  if (!(await ask(`¿Quitar ${i.config.name} del panel?`, ['Tomcat, sus archivos y sus respaldos no se tocan. Podrás registrarlo otra vez.'], 'Quitar', 'danger solid'))) return;
-  await api(`/instances/${i.id}`, 'DELETE');
+  if (i.running) throw new Error('Detén Tomcat antes de quitar la instancia: si no, seguiría encendido sin que el panel lo vea.');
+  const lines = [];
+  let files = null;
+  if (i.owned) {
+    files = el('input', { type: 'checkbox' });
+    lines.push('La creó el panel, así que también puede borrar su carpeta: configuración, apps, logs y respaldos.');
+    lines.push(el('label', { className: 'check' }, files, ' Borrar también su carpeta'));
+  } else {
+    lines.push('Tomcat, sus archivos y sus respaldos no se tocan. Podrás registrarlo otra vez.');
+  }
+  if (!(await ask(`¿Quitar ${i.config.name} del panel?`, lines, 'Quitar', 'danger solid'))) return;
+  const r = await api(`/instances/${i.id}${files?.checked ? '?files=true' : ''}`, 'DELETE');
   await refresh();
+  if (r.detail) toast(r.detail);
+  else if (i.owned) toast('Su carpeta sigue guardada: puedes volver a agregarla desde Agregar instancia → Recuperar.');
 });
 
 $('#audit').onclick = attempt(async () => {

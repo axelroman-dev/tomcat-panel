@@ -173,7 +173,12 @@ h4 { margin: 18px 0 8px; font-size: 14px; }
 .choices { display: grid; gap: 10px; margin: 16px 0 6px; }
 button.choice { display: grid; gap: 4px; text-align: left; white-space: normal; padding: 14px 16px; }
 button.choice strong { font-size: 15px; }
+label.check { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+label.check input { width: auto; min-height: 0; }
 .left-link { justify-self: start; padding-left: 0; }
+#recover-dialog td { vertical-align: top; white-space: normal; }
+#recover-dialog td:nth-child(2) { min-width: 150px; }
+#recover-dialog input { width: 150px; }
 #recover-dialog .table-wrap { margin: 12px 0; }
 #versions-dialog progress { width: 140px; accent-color: var(--accent); vertical-align: middle; }
 #sessions-dialog .table-wrap { max-height: 60vh; margin: 12px 0; }

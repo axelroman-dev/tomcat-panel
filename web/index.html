@@ -153,6 +153,10 @@
       <strong>Registrar una existente</strong>
       <small>Un Tomcat que ya está instalado en este servidor, como servicio o con sus scripts.</small>
     </button>
+    <button id="choose-recover" class="choice" hidden>
+      <strong id="recover-title">Recuperar una instancia del panel</strong>
+      <small>Instancias que creó el panel y se quitaron sin borrar su carpeta. Vuelven con sus apps, su configuración y sus logs.</small>
+    </button>
   </div>
   <div class="buttons"><button data-close>Cancelar</button></div>
 </dialog>
@@ -174,6 +178,17 @@
       <button class="primary">Crear</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="recover-dialog" class="wide">
+  <h3>Recuperar una instancia del panel</h3>
+  <p class="hint">Estas carpetas están en <code>panel-data/instances</code> pero no en el panel. La versión de Tomcat sale de cada carpeta: su ficha <code>panel-instance.json</code> o, en las más antiguas, sus logs o su <code>conf</code>.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Nombre</th><th>Versión de Tomcat</th><th>Puertos</th><th>Carpeta</th><th><span class="sr">Acciones</span></th></tr></thead>
+    <tbody id="recover-rows"></tbody>
+  </table></div>
+  <p class="form-error" role="alert"></p>
+  <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 
 <dialog id="versions-dialog" class="wide">

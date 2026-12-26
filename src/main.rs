@@ -277,6 +277,7 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
         services.insert(i.id.clone(), tomcat::service_running(&i.service).await);
     }
     let ops = app.ops.lock().unwrap().clone();
+    let owned: Vec<bool> = instances.iter().map(|i| owned_base(&app, i).is_some()).collect();
     let rows = tokio::task::spawn_blocking(move || {
         let procs = tomcat::scan();
         let xmls: Vec<_> = instances.iter().map(|i| i.server_xml()).collect();
@@ -289,8 +290,9 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
             .collect();
         instances
             .iter()
+            .zip(owned)
             .enumerate()
-            .map(|(n, i)| {
+            .map(|(n, (i, owned))| {
                 let proc = tomcat::find_in(&procs, i);
                 let mut warnings = Vec::new();
                 // Si otra instancia registrada y encendida tiene el puerto, ya se sabe quién lo ocupa.
@@ -328,7 +330,7 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
                 let row = json!({
                     "id": i.id, "config": shown, "manager_password_set": has_password, "version": i.version(),
                     "server": xmls[n].as_ref().ok(), "warnings": warnings,
-                    "running": running[n],
+                    "running": running[n], "owned": owned,
                     "proc": proc, "op": ops.get(&i.id),
                 });
                 (i.clone(), row, held_by_known)
@@ -385,6 +387,9 @@ async fn save_instance(app: Shared, id: Option<String>, body: Instance) -> Res<J
     }
     app.save(&config)?;
     drop(config);
+    if let (Some(base), Some(version)) = (owned_base(&app, &inst), inst.version()) {
+        provision::write_meta(&base, &provision::Meta { name: inst.name.clone(), version, java_home: inst.java_home.clone(), java_opts: inst.java_opts.clone() });
+    }
     app.log_action(&inst.name, if id.is_some() { "Editar instancia" } else { "Registrar instancia" }, "ok", "");
     Ok(Json(json!({ "id": inst.id })))
 }
@@ -398,18 +403,56 @@ async fn edit_instance(State(app): State<Shared>, Path(id): Path<String>, Json(b
 }
 
 /// Solo la quita del panel: no toca los archivos ni el proceso.
-async fn remove_instance(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+/// La carpeta de una instancia que creó el panel, si ninguna otra la usa. Solo esa se puede borrar.
+fn owned_base(app: &App, inst: &Instance) -> Option<PathBuf> {
+    if inst.base.is_empty() {
+        return None;
+    }
+    let base = fs::canonicalize(&inst.base).ok()?;
+    if base.parent()? != app.dir.join("instances") {
+        return None;
+    }
+    let shared = app.config.lock().unwrap().instances.iter().any(|i| {
+        i.id != inst.id && fs::canonicalize(i.base_dir()).is_ok_and(|b| b == base)
+    });
+    (!shared).then_some(base)
+}
+
+#[derive(Deserialize)]
+struct RemoveQuery {
+    #[serde(default)]
+    files: bool,
+}
+
+async fn remove_instance(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<RemoveQuery>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
     if app.ops.lock().unwrap().get(&id).is_some_and(|o| o.running) {
         return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
     }
-    let mut config = app.config.lock().unwrap();
-    config.instances.retain(|i| i.id != id);
-    app.save(&config)?;
-    drop(config);
+    // Encendida, seguiría corriendo sin que el panel la vea ni la pueda detener.
+    if tomcat::is_running(&inst).await {
+        return Err(Fail(StatusCode::CONFLICT, "Detén Tomcat antes de quitar la instancia: si no, seguiría encendido sin que el panel lo vea.".into()));
+    }
+    let delete = if q.files {
+        Some(owned_base(&app, &inst).ok_or("Solo se pueden borrar los archivos de una instancia creada por el panel.".to_string())?)
+    } else {
+        None
+    };
+    {
+        let mut config = app.config.lock().unwrap();
+        config.instances.retain(|i| i.id != id);
+        app.save(&config)?;
+    }
     app.ops.lock().unwrap().remove(&id);
-    app.log_action(&inst.name, "Quitar instancia", "ok", "");
-    Ok(Json(json!({ "ok": true })))
+    let mut detail = String::new();
+    if let Some(base) = delete {
+        detail = match fs::remove_dir_all(&base) {
+            Ok(()) => format!("Se borró {}", base.display()),
+            Err(e) => format!("No pude borrar {}: {e}", base.display()),
+        };
+    }
+    app.log_action(&inst.name, "Quitar instancia", "ok", &detail);
+    Ok(Json(json!({ "ok": true, "detail": detail })))
 }
 
 async fn action(State(app): State<Shared>, Path((id, what)): Path<(String, String)>) -> Res<Json<Value>> {
@@ -463,6 +506,7 @@ async fn upload(
     if !deploy::valid_app(&q.app) {
         return Err("El nombre de la app solo puede llevar letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
+    deploy::check_not_protected(&q.app)?;
     app.clean_staged();
     let token = random(32);
     let path = app.dir.join("staging").join(format!("{token}.war"));
@@ -560,6 +604,7 @@ async fn restore(State(app): State<Shared>, Path(id): Path<String>, Json(b): Jso
     if !deploy::valid_app(&b.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
+    deploy::check_not_protected(&b.app)?;
     run_op(&app, inst, format!("Restaurar {}", b.app), move |inst, rep| async move {
         deploy::install(&inst, &rep, &b.app, deploy::Source::Backup(b.backup)).await
     })
@@ -685,8 +730,109 @@ async fn create_instance(State(app): State<Shared>, Json(body): Json<NewInstance
             return Err(e.into());
         }
     }
+    provision::write_meta(&base, &provision::Meta { name: name.clone(), version: body.version.clone(), java_home: body.java_home.trim().into(), java_opts: String::new() });
     app.log_action(&name, "Crear instancia", "ok", &format!("Tomcat {}, puerto {}", body.version, created.http));
     Ok(Json(json!({ "id": id, "port": created.http })))
+}
+
+// ---------- Instancias del panel sin registrar ----------
+
+fn valid_folder(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Carpetas de panel-data/instances que ninguna instancia registrada usa: quedaron al quitar
+/// una instancia sin borrar sus archivos.
+fn unregistered_folders(app: &App) -> Vec<PathBuf> {
+    let used: Vec<PathBuf> = app.config.lock().unwrap().instances.iter()
+        .filter_map(|i| fs::canonicalize(i.base_dir()).ok())
+        .collect();
+    let mut out: Vec<PathBuf> = fs::read_dir(app.dir.join("instances"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("conf").join("server.xml").is_file())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(valid_folder))
+        .filter(|p| fs::canonicalize(p).is_ok_and(|p| !used.contains(&p)))
+        .collect();
+    out.sort();
+    out
+}
+
+async fn unregistered(State(app): State<Shared>) -> Json<Value> {
+    let folders = unregistered_folders(&app);
+    let procs = tokio::task::spawn_blocking(tomcat::scan).await.unwrap_or_default();
+    let rows: Vec<Value> = folders.iter().map(|base| {
+        let folder = base.file_name().unwrap().to_string_lossy().into_owned();
+        let meta = provision::read_meta(base);
+        let probe = Instance { base: base.to_string_lossy().into_owned(), home: base.to_string_lossy().into_owned(), ..Default::default() };
+        let modified = fs::metadata(base).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+        json!({
+            "folder": folder,
+            "name": meta.as_ref().map(|m| m.name.clone()),
+            "version": provision::identify_version(base, &app.dir).map(|(v, from)| {
+                let home = versions::root(&app.dir).join(&v);
+                json!({ "number": v, "from": from, "installed": home.join("lib").join("catalina.jar").is_file() })
+            }),
+            "ports": probe.server_xml().ok().map(|x| x.connectors.iter().map(|c| c.port).collect::<Vec<_>>()),
+            "running": tomcat::find_in(&procs, &probe).is_some(),
+            "modified": modified,
+        })
+    }).collect();
+    Json(json!(rows))
+}
+
+#[derive(Deserialize)]
+struct Recover {
+    folder: String,
+    name: String,
+}
+
+/// Vuelve a agregar una instancia creada por el panel a partir de su carpeta.
+async fn recover_instance(State(app): State<Shared>, Json(b): Json<Recover>) -> Res<Json<Value>> {
+    let name = b.name.trim().to_string();
+    if name.is_empty() {
+        return Err("Escribe un nombre para la instancia.".to_string().into());
+    }
+    let base = unregistered_folders(&app)
+        .into_iter()
+        .find(|p| valid_folder(&b.folder) && p.file_name().is_some_and(|n| n == b.folder.as_str()))
+        .ok_or("Esa carpeta ya no está o ya está registrada.".to_string())?;
+    // La versión sale de la carpeta, nunca de quien la recupera: con otra, Tomcat podría no arrancar.
+    let (version, _) = provision::identify_version(&base, &app.dir)
+        .ok_or("No pude identificar la versión de Tomcat de esa carpeta.".to_string())?;
+    let home = versions::root(&app.dir).join(&version);
+    if !home.join("lib").join("catalina.jar").is_file() {
+        return Err(format!("Esa instancia usa Tomcat {version}, que no está descargada. Descárgala en Configuración → Versiones de Tomcat.").into());
+    }
+    let meta = provision::read_meta(&base).unwrap_or_default();
+    let password = provision::panel_password(&base);
+    let mut id = b.folder.clone();
+    if app.config.lock().unwrap().instances.iter().any(|i| i.id == id) {
+        id = random(10);
+    }
+    let inst = Instance {
+        id: id.clone(),
+        name: name.clone(),
+        home: home.to_string_lossy().into_owned(),
+        base: base.to_string_lossy().into_owned(),
+        java_home: meta.java_home,
+        java_opts: meta.java_opts.clone(),
+        service: String::new(),
+        manager_user: if password.is_some() { provision::PANEL_USER.into() } else { String::new() },
+        manager_password: password.unwrap_or_default(),
+    };
+    inst.validate()?;
+    {
+        let mut config = app.config.lock().unwrap();
+        config.instances.push(inst.clone());
+        app.save(&config)?;
+    }
+    provision::write_meta(&base, &provision::Meta { name: name.clone(), version: version.clone(), java_home: inst.java_home.clone(), java_opts: meta.java_opts });
+    app.log_action(&name, "Recuperar instancia", "ok", &format!("Carpeta {}, Tomcat {version}", base.display()));
+    Ok(Json(json!({ "id": id, "running": tomcat::is_running(&inst).await })))
 }
 
 /// Agrega el usuario del panel al tomcat-users.xml de una instancia existente.
@@ -1022,6 +1168,8 @@ async fn main() {
         .route("/versions/available", get(available_versions))
         .route("/versions/{version}", post(download_version).delete(remove_version))
         .route("/instances/create", post(create_instance))
+        .route("/instances/unregistered", get(unregistered))
+        .route("/instances/recover", post(recover_instance))
         .route("/instances/{id}/manager-user", post(setup_manager_user))
         .route("/instances/{id}/sessions", get(session_counts))
         .route("/instances/{id}/sessions/detail", get(session_detail))

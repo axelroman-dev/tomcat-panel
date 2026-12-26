@@ -146,8 +146,9 @@ pub async fn create_base(home: &Path, base: &Path, taken: &HashSet<u16>) -> Resu
         for dir in ["logs", "temp", "work", "webapps"] {
             fs::create_dir_all(base.join(dir))?;
         }
-        // El Manager hace falta para las sesiones; ROOT, para que la raíz responda algo.
-        for app in ["manager", "ROOT"] {
+        // Solo el Manager, que el panel usa para las sesiones y solo responde desde este equipo.
+        // Sin ROOT ni ejemplos: las apps se administran desde el panel.
+        for app in ["manager"] {
             let from = home.join("webapps").join(app);
             if from.is_dir() {
                 copy_dir(&from, &base.join("webapps").join(app))?;
@@ -228,6 +229,90 @@ fn insert_before_close(text: &str, add: &str) -> Result<String, String> {
     Ok(format!("{}{}\n{}", &text[..at], add.trim_end(), &text[at..]))
 }
 
+/// Datos de una instancia creada por el panel, guardados en su carpeta para poder
+/// volver a agregarla si se quita del panel sin borrar sus archivos.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub struct Meta {
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub java_home: String,
+    #[serde(default)]
+    pub java_opts: String,
+}
+
+pub const META_FILE: &str = "panel-instance.json";
+
+pub fn write_meta(base: &Path, meta: &Meta) {
+    let text = serde_json::to_string_pretty(meta).unwrap();
+    if let Err(e) = fs::write(base.join(META_FILE), text) {
+        eprintln!("No pude guardar {} en {}: {e}", META_FILE, base.display());
+    }
+}
+
+pub fn read_meta(base: &Path) -> Option<Meta> {
+    serde_json::from_str(&fs::read_to_string(base.join(META_FILE)).ok()?).ok()
+}
+
+/// Versión de Tomcat de una carpeta sin ficha: Tomcat escribe "Apache Tomcat/X.Y.Z" al arrancar.
+pub fn version_from_logs(base: &Path) -> Option<String> {
+    let mut found: Option<(std::time::SystemTime, String)> = None;
+    for e in fs::read_dir(base.join("logs")).ok()?.flatten() {
+        let Ok(meta) = e.metadata() else { continue };
+        if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = fs::read(e.path()) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        let Some(at) = text.rfind("Apache Tomcat/") else { continue };
+        let version: String = text[at + 14..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let version = version.trim_end_matches('.').to_string();
+        let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        if crate::versions::valid(&version) && found.as_ref().is_none_or(|(t, _)| when > *t) {
+            found = Some((when, version));
+        }
+    }
+    found.map(|(_, v)| v)
+}
+
+/// Versión de una carpeta que no tiene ficha ni logs: la versión descargada con más archivos
+/// de conf/ idénticos a los suyos. Tomcat los cambia entre versiones.
+pub fn version_from_conf(base: &Path, data: &Path) -> Option<String> {
+    let files = ["catalina.properties", "catalina.policy", "web.xml", "context.xml", "logging.properties", "jaspic-providers.xml"];
+    let mine: Vec<Option<Vec<u8>>> = files.iter().map(|f| fs::read(base.join("conf").join(f)).ok()).collect();
+    crate::versions::installed(data)
+        .into_iter()
+        .map(|v| {
+            let home = crate::versions::root(data).join(&v.version).join("conf");
+            let same = files.iter().zip(&mine).filter(|(f, m)| m.is_some() && fs::read(home.join(f)).ok() == **m).count();
+            (same, v.version)
+        })
+        .filter(|(same, _)| *same >= 2)
+        .max()
+        .map(|(_, v)| v)
+}
+
+/// La versión de Tomcat de una carpeta de instancia: su ficha, sus logs o su conf/, en ese orden.
+pub fn identify_version(base: &Path, data: &Path) -> Option<(String, &'static str)> {
+    if let Some(m) = read_meta(base).filter(|m| crate::versions::valid(&m.version)) {
+        return Some((m.version, "ficha"));
+    }
+    if let Some(v) = version_from_logs(base) {
+        return Some((v, "logs"));
+    }
+    version_from_conf(base, data).map(|v| (v, "conf"))
+}
+
+/// La clave del usuario del panel, leída de conf/tomcat-users.xml.
+pub fn panel_password(base: &Path) -> Option<String> {
+    let text = fs::read_to_string(base.join("conf").join("tomcat-users.xml")).ok()?;
+    let doc = roxmltree::Document::parse(&text).ok()?;
+    doc.descendants()
+        .find(|n| n.has_tag_name("user") && n.attribute("username") == Some(PANEL_USER))
+        .and_then(|n| n.attribute("password"))
+        .map(String::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +348,13 @@ mod tests {
         let users: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("user")).filter_map(|n| n.attribute("username")).collect();
         assert_eq!(users, ["juan", PANEL_USER]);
         assert_eq!(doc.descendants().filter(|n| n.attribute("rolename") == Some("manager-jmx")).count(), 1);
+        let dir = std::env::temp_dir().join(format!("tp-meta-{}", std::process::id()));
+        fs::create_dir_all(dir.join("conf")).unwrap();
+        fs::write(dir.join("conf/tomcat-users.xml"), with_panel_user(t, "secreta").unwrap()).unwrap();
+        assert_eq!(panel_password(&dir).as_deref(), Some("secreta"));
+        write_meta(&dir, &Meta { name: "Prueba".into(), version: "11.0.30".into(), ..Default::default() });
+        assert_eq!(read_meta(&dir).unwrap().version, "11.0.30");
+        let _ = fs::remove_dir_all(&dir);
         assert!(out.contains("rolename=\"manager-script\""));
         // Repetirlo renueva la clave sin duplicar el usuario.
         let again = with_panel_user(&out, "nueva").unwrap();

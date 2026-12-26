@@ -21,6 +21,19 @@ pub struct App {
     pub size: Option<u64>,
     pub modified: Option<u64>,
     pub backups: Vec<String>,
+    /// Apps de Tomcat que el panel no reemplaza ni restaura.
+    pub protected: bool,
+}
+
+/// El Manager lo usa el panel para leer sesiones; reemplazarlo lo dejaría sin acceso.
+const PROTECTED: &[&str] = &["manager", "host-manager"];
+
+pub fn check_not_protected(app: &str) -> Result<(), String> {
+    if PROTECTED.contains(&app) {
+        Err(format!("{app} es una app de Tomcat que usa el panel: no se puede reemplazar desde aquí."))
+    } else {
+        Ok(())
+    }
 }
 
 pub fn valid_app(name: &str) -> bool {
@@ -77,6 +90,7 @@ pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs()),
                 backups: list_backups(inst, &name),
+                protected: PROTECTED.contains(&name.as_str()),
                 name,
             }
         })
