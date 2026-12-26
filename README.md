@@ -222,6 +222,21 @@ Al actualizar desde una versión sin usuarios, la contraseña de siempre pasa al
 - Un admin elige cuánto se guarda: siempre (por defecto) o 3, 6, 12, 24 o 36 meses. Acortarlo borra al momento los meses anteriores y pide la contraseña. Después, cada mes nuevo borra el más viejo.
 - Solo un admin ve los movimientos de todos. Un operador o un visor ve, y exporta, solo los suyos; en *Inicio* aparece como *Tu actividad reciente*.
 
+## Alertas por correo
+
+En *Configuración → Alertas* (solo admins) se configura el servidor de correo y qué eventos avisan:
+
+- **Servidor SMTP:** dirección, puerto, cifrado (STARTTLS en el 587, TLS en el 465 o sin cifrar), usuario y contraseña si el servidor los pide, y remitente. La contraseña se guarda cifrada con los demás secretos y no vuelve al navegador. Sin cifrar solo conviene con un servidor en el mismo equipo o la red interna.
+- **Destinatarios:** uno por línea, también con nombre (`Ana Pérez <ana@empresa.com>`).
+- **Qué avisa:**
+    - un Tomcat encendido se detuvo sin que nadie lo pidiera desde el panel, y otro aviso cuando vuelve;
+    - iniciar o reiniciar desde el panel falló;
+    - un despliegue o una restauración falló;
+    - el disco de una instancia o de `panel-data` pasa del límite (90 % por defecto).
+- **Enviar correo de prueba** usa lo que está en el formulario, sin guardarlo, y muestra el error del servidor con una pista si falla.
+
+El panel revisa las instancias cada 20 segundos y el disco cada 5 minutos. Detener, reiniciar o desplegar desde el panel no cuenta como caída. El mismo aviso no se repite en 10 minutos, y un disco que sigue lleno se recuerda una vez al día. Cada envío queda en el historial como usuario `sistema`, con su resultado. Cambiar la configuración o enviar el correo de prueba pide la contraseña otra vez.
+
 ## Consola
 
 La pestaña *Consola* muestra los logs de la instancia en vivo. Primero se elige el tipo de log: la consola de Tomcat, `catalina`, los errores de las apps (`localhost`), los accesos, el Manager… Si ese tipo rota por día, aparece una segunda lista con las fechas, con la más reciente primero. El filtro deja ver solo las líneas que contienen un texto, y los errores y avisos se marcan en color.
@@ -386,6 +401,7 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/users.rs`: usuarios y roles de `tomcat-users.xml`
 - `src/credentials.rs`: claves con hash en el formato de Tomcat
 - `src/secrets.rs`: secretos cifrados en `config.json`
+- `src/alerts.rs`: alertas por correo y monitoreo
 - `src/settings.rs`: formulario de puertos y memoria
 - `src/envvars.rs`: variables de entorno y secretos
 - `src/tls.rs`: HTTPS propio

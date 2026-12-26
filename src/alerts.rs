@@ -1,0 +1,313 @@
+//! Alertas por correo: la configuración de SMTP, el envío y el estado del monitoreo
+//! (qué instancias estaban encendidas, qué ya se avisó) para no repetir avisos.
+
+use lettre::{
+    message::{header::ContentType, Mailbox},
+    transport::smtp::{
+        authentication::Credentials,
+        client::{Tls, TlsParameters},
+    },
+    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Security {
+    /// STARTTLS en el puerto 587: lo normal.
+    #[default]
+    Starttls,
+    /// TLS desde el principio, en el puerto 465.
+    Tls,
+    /// Sin cifrar: solo para un relay en el mismo equipo o la red interna.
+    None,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Smtp {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub security: Security,
+    #[serde(default)]
+    pub username: String,
+    /// Se guarda cifrada en config.json y nunca vuelve al navegador.
+    #[serde(default)]
+    pub password: String,
+    /// Remitente, por ejemplo tomcat-panel@empresa.com.
+    #[serde(default)]
+    pub from: String,
+}
+
+fn default_port() -> u16 {
+    587
+}
+
+impl Default for Smtp {
+    fn default() -> Self {
+        Smtp { host: String::new(), port: 587, security: Security::Starttls, username: String::new(), password: String::new(), from: String::new() }
+    }
+}
+
+/// Qué eventos avisan.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Events {
+    /// Un Tomcat encendido se detuvo sin que el panel lo pidiera (y cuando vuelve).
+    #[serde(default = "yes")]
+    pub down: bool,
+    /// Iniciar o reiniciar desde el panel falló.
+    #[serde(default = "yes")]
+    pub start: bool,
+    /// Un despliegue o una restauración falló.
+    #[serde(default = "yes")]
+    pub deploy: bool,
+    /// Un disco de las instancias o del panel pasó del límite.
+    #[serde(default = "yes")]
+    pub disk: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        Events { down: true, start: true, deploy: true, disk: true }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Alerts {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub smtp: Smtp,
+    #[serde(default)]
+    pub recipients: Vec<String>,
+    #[serde(default)]
+    pub events: Events,
+    /// Porcentaje de uso del disco desde el que se avisa.
+    #[serde(default = "default_disk")]
+    pub disk_percent: u8,
+}
+
+fn default_disk() -> u8 {
+    90
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Alerts { enabled: false, smtp: Smtp::default(), recipients: Vec::new(), events: Events::default(), disk_percent: 90 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Down,
+    Start,
+    Deploy,
+    Disk,
+}
+
+impl Alerts {
+    pub fn wants(&self, event: Event) -> bool {
+        self.enabled
+            && !self.recipients.is_empty()
+            && match event {
+                Event::Down => self.events.down,
+                Event::Start => self.events.start,
+                Event::Deploy => self.events.deploy,
+                Event::Disk => self.events.disk,
+            }
+    }
+
+    /// Revisa lo que llega del formulario y lo deja limpio.
+    pub fn validate(&mut self) -> Result<(), String> {
+        let s = &mut self.smtp;
+        s.host = s.host.trim().to_string();
+        s.username = s.username.trim().to_string();
+        s.from = s.from.trim().to_string();
+        if s.host.chars().any(|c| c.is_whitespace() || c == '/' || c == '@') {
+            return Err("El servidor SMTP va sin espacios, como smtp.empresa.com.".into());
+        }
+        if s.port == 0 {
+            return Err("Escribe el puerto del servidor SMTP.".into());
+        }
+        if !s.from.is_empty() && s.from.parse::<lettre::Address>().is_err() {
+            return Err(format!("El remitente «{}» no es una dirección de correo válida.", s.from));
+        }
+        let mut seen = HashSet::new();
+        let mut clean = Vec::new();
+        for r in self.recipients.iter().flat_map(|r| r.split([',', ';', '\n'])).map(str::trim).filter(|r| !r.is_empty()) {
+            if r.parse::<Mailbox>().is_err() {
+                return Err(format!("«{r}» no es una dirección de correo válida."));
+            }
+            if seen.insert(r.to_lowercase()) {
+                clean.push(r.to_string());
+            }
+        }
+        if clean.len() > 50 {
+            return Err("Son demasiados destinatarios: usa una lista de distribución.".into());
+        }
+        self.recipients = clean;
+        if !(50..=99).contains(&self.disk_percent) {
+            return Err("El límite del disco va entre 50 % y 99 %.".into());
+        }
+        if self.enabled && (s.host.is_empty() || s.from.is_empty() || self.recipients.is_empty()) {
+            return Err("Para enviar alertas faltan el servidor SMTP, el remitente o algún destinatario.".into());
+        }
+        Ok(())
+    }
+}
+
+/// Envía un correo de texto a los destinatarios configurados.
+pub async fn send(cfg: &Alerts, subject: &str, body: &str) -> Result<(), String> {
+    let s = &cfg.smtp;
+    if s.host.is_empty() || s.from.is_empty() {
+        return Err("Falta configurar el servidor SMTP o el remitente.".into());
+    }
+    if cfg.recipients.is_empty() {
+        return Err("No hay destinatarios.".into());
+    }
+    let from = Mailbox::new(Some("Tomcat Panel".into()), s.from.parse().map_err(|e| format!("Remitente no válido: {e}"))?);
+    let mut message = Message::builder().from(from).subject(subject).header(ContentType::TEXT_PLAIN);
+    for r in &cfg.recipients {
+        message = message.to(r.parse().map_err(|e| format!("Destinatario «{r}» no válido: {e}"))?);
+    }
+    let message = message.body(body.to_string()).map_err(|e| format!("No pude armar el correo: {e}"))?;
+
+    let tls = || TlsParameters::new(s.host.clone()).map_err(|e| format!("No pude preparar TLS: {e}"));
+    let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&s.host).port(s.port).timeout(Some(Duration::from_secs(20)));
+    builder = match s.security {
+        Security::Starttls => builder.tls(Tls::Required(tls()?)),
+        Security::Tls => builder.tls(Tls::Wrapper(tls()?)),
+        Security::None => builder.tls(Tls::None),
+    };
+    if !s.username.is_empty() {
+        builder = builder.credentials(Credentials::new(s.username.clone(), s.password.clone()));
+    }
+    builder.build().send(message).await.map(|_| ()).map_err(|e| explain(&e.to_string(), s))
+}
+
+/// El error de lettre, con una pista de qué revisar.
+fn explain(error: &str, s: &Smtp) -> String {
+    let lower = error.to_lowercase();
+    let hint = if lower.contains("connection refused") || lower.contains("timed out") || lower.contains("dns") || lower.contains("resolve") {
+        format!(" Revisa que {}:{} sea correcto y se pueda alcanzar desde este equipo.", s.host, s.port)
+    } else if lower.contains("certificate") || lower.contains("tls") || lower.contains("handshake") {
+        " Revisa el tipo de cifrado: STARTTLS suele ir en el puerto 587 y TLS en el 465.".to_string()
+    } else if lower.contains("auth") || lower.contains("535") || lower.contains("credentials") {
+        " Revisa el usuario y la contraseña.".to_string()
+    } else {
+        String::new()
+    };
+    format!("El servidor de correo respondió: {error}.{hint}")
+}
+
+// ---------- Estado del monitoreo ----------
+
+/// Lo que el monitoreo recuerda entre una vuelta y la siguiente.
+#[derive(Default)]
+pub struct Watch {
+    /// Si cada instancia estaba encendida en la vuelta anterior. Sin dato = recién empieza.
+    pub running: HashMap<String, bool>,
+    /// Instancias de las que ya se avisó que se cayeron, para avisar cuando vuelvan.
+    pub down: HashSet<String>,
+    /// Discos ya avisados (por punto de montaje) y cuándo.
+    pub disks: HashMap<PathBuf, Instant>,
+    /// Último aviso de cada clave, para no mandar el mismo muchas veces seguidas.
+    pub sent: HashMap<String, Instant>,
+}
+
+/// Cada cuánto se puede repetir el mismo aviso.
+pub const QUIET: Duration = Duration::from_secs(10 * 60);
+/// Un disco que sigue lleno se recuerda una vez al día.
+pub const DISK_REMIND: Duration = Duration::from_secs(24 * 3600);
+
+impl Watch {
+    /// ¿Se puede mandar este aviso ahora? Si sí, lo anota.
+    pub fn allow(&mut self, key: &str) -> bool {
+        let now = Instant::now();
+        if self.sent.get(key).is_some_and(|t| now.duration_since(*t) < QUIET) {
+            return false;
+        }
+        self.sent.insert(key.to_string(), now);
+        true
+    }
+}
+
+pub struct DiskUse {
+    pub mount: PathBuf,
+    pub percent: u8,
+    pub available: u64,
+    pub total: u64,
+}
+
+/// El disco de cada carpeta: el de punto de montaje más largo que la contiene.
+pub fn disks_for(folders: &[PathBuf]) -> Vec<(DiskUse, Vec<PathBuf>)> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let mut out: Vec<(DiskUse, Vec<PathBuf>)> = Vec::new();
+    for folder in folders {
+        let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
+        let Some(d) = disks
+            .iter()
+            .filter(|d| folder.starts_with(d.mount_point()) && d.total_space() > 0)
+            .max_by_key(|d| d.mount_point().as_os_str().len())
+        else {
+            continue;
+        };
+        let mount = d.mount_point().to_path_buf();
+        if let Some((_, list)) = out.iter_mut().find(|(u, _)| u.mount == mount) {
+            list.push(folder);
+            continue;
+        }
+        let (total, available) = (d.total_space(), d.available_space());
+        let percent = (((total - available.min(total)) as f64 / total as f64) * 100.0).round() as u8;
+        out.push((DiskUse { mount, percent, available, total }, vec![folder]));
+    }
+    out
+}
+
+pub fn gib(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+}
+
+pub fn host_name() -> String {
+    sysinfo::System::host_name().unwrap_or_else(|| "este servidor".into())
+}
+
+pub fn shown_path(p: &Path) -> String {
+    p.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valida_la_configuracion() {
+        let mut a = Alerts { recipients: vec!["ops@empresa.com, Ana@empresa.com; ops@EMPRESA.com".into(), "luis@empresa.com".into()], ..Default::default() };
+        a.smtp.host = " smtp.empresa.com ".into();
+        a.smtp.from = "panel@empresa.com".into();
+        a.validate().unwrap();
+        assert_eq!(a.smtp.host, "smtp.empresa.com");
+        assert_eq!(a.recipients, ["ops@empresa.com", "Ana@empresa.com", "luis@empresa.com"]);
+        a.recipients.push("no es correo".into());
+        assert!(a.validate().unwrap_err().contains("no es correo"));
+        let mut b = Alerts { enabled: true, ..Default::default() };
+        assert!(b.validate().unwrap_err().contains("faltan"));
+        b.disk_percent = 100;
+        b.enabled = false;
+        assert!(b.validate().is_err());
+        let mut w = Watch::default();
+        assert!(w.allow("x") && !w.allow("x") && w.allow("y"));
+        assert!(!Alerts::default().wants(Event::Down));
+    }
+}

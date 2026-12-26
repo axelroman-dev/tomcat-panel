@@ -22,7 +22,7 @@ rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"]
 # PBKDF2 para las claves de tomcat-users.xml; ya viene con rustls, no agrega código.
 ring = "0.17"
 sha2 = "0.10"
-sysinfo = { version = "0.36", default-features = false, features = ["system", "network"] }
+sysinfo = { version = "0.36", default-features = false, features = ["system", "network", "disk"] }
 tokio = { version = "1", features = ["full"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
@@ -32,9 +32,12 @@ libc = "0.2"
 # Descargas de Tomcat por HTTPS: TLS en Rust puro en Linux, el de Windows (Schannel) en Windows.
 [target.'cfg(not(windows))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+# Alertas por correo, con el mismo TLS que las descargas en cada sistema.
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "tokio1-rustls-tls"] }
 
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "tokio1-native-tls"] }
 
 [profile.release]
 lto = "thin"

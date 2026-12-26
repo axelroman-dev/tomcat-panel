@@ -91,30 +91,44 @@ impl Vault {
 /// Los secretos de config.json: (lugar, para el aad; descripción, para los mensajes; valor).
 fn secrets_in(config: &mut serde_json::Value) -> Vec<(String, String, &mut serde_json::Value)> {
     let mut out = Vec::new();
-    let Some(instances) = config.get_mut("instances").and_then(|v| v.as_array_mut()) else { return out };
-    for inst in instances {
-        let id = inst.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let name = inst.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let Some(obj) = inst.as_object_mut() else { continue };
-        let (env, rest): (Vec<_>, Vec<_>) = obj.iter_mut().partition(|(k, _)| k.as_str() == "env");
-        for (key, value) in rest {
-            if key == "manager_password" && value.as_str().is_some_and(|v| !v.is_empty()) {
-                out.push((format!("instancia:{id}:manager"), format!("{name}: contraseña del Manager"), value));
+    let Some(root) = config.as_object_mut() else { return out };
+    for (key, section) in root.iter_mut() {
+        match key.as_str() {
+            "alerts" => {
+                if let Some(p) = section.get_mut("smtp").and_then(|s| s.get_mut("password")).filter(|p| p.as_str().is_some_and(|v| !v.is_empty())) {
+                    out.push(("alertas:smtp".to_string(), "contraseña de SMTP".to_string(), p));
+                }
             }
+            "instances" => {
+                for inst in section.as_array_mut().into_iter().flatten() {
+                    instance_secrets(inst, &mut out);
+                }
+            }
+            _ => {}
         }
-        for (_, list) in env {
-            for var in list.as_array_mut().into_iter().flatten() {
+    }
+    out
+}
+
+fn instance_secrets<'a>(inst: &'a mut serde_json::Value, out: &mut Vec<(String, String, &'a mut serde_json::Value)>) {
+    let id = inst.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let name = inst.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let Some(obj) = inst.as_object_mut() else { return };
+    for (key, value) in obj.iter_mut() {
+        if key == "manager_password" && value.as_str().is_some_and(|v| !v.is_empty()) {
+            out.push((format!("instancia:{id}:manager"), format!("{name}: contraseña del Manager"), value));
+        } else if key == "env" {
+            for var in value.as_array_mut().into_iter().flatten() {
                 if var.get("secret").and_then(|v| v.as_bool()) != Some(true) {
                     continue;
                 }
                 let var_name = var.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if let Some(value) = var.get_mut("value") {
-                    out.push((format!("instancia:{id}:env:{var_name}"), format!("{name}: secreto {var_name}"), value));
+                if let Some(v) = var.get_mut("value") {
+                    out.push((format!("instancia:{id}:env:{var_name}"), format!("{name}: secreto {var_name}"), v));
                 }
             }
         }
     }
-    out
 }
 
 impl Vault {
@@ -186,18 +200,18 @@ mod tests {
         // Un valor de antes del cifrado se lee tal cual.
         assert_eq!(again.unseal("plano", "x").unwrap(), "plano");
         // config.json completo: solo los secretos se cifran, y vuelven igual.
-        let original = serde_json::json!({"users": [], "instances": [{"id": "a", "name": "Prod", "manager_user": "tomcat-panel", "manager_password": "m1",
+        let original = serde_json::json!({"users": [], "alerts": {"smtp": {"host": "smtp.x", "password": "smtp-clave"}}, "instances": [{"id": "a", "name": "Prod", "manager_user": "tomcat-panel", "manager_password": "m1",
             "env": [{"name": "DB_URL", "value": "jdbc:x", "secret": false}, {"name": "DB_PASS", "value": "s3", "secret": true}]}]});
         let mut config = original.clone();
         assert!(!has_sealed(&mut config));
         again.seal_config(&mut config);
         let text = config.to_string();
-        assert!(!text.contains("\"m1\"") && !text.contains("\"s3\"") && text.contains("jdbc:x"), "{text}");
+        assert!(!text.contains("\"m1\"") && !text.contains("\"s3\"") && !text.contains("smtp-clave") && text.contains("jdbc:x"), "{text}");
         assert!(has_sealed(&mut config));
         assert_eq!(again.unseal_config(&mut config).unwrap(), 0);
         assert_eq!(config, original);
         let mut plain = original.clone();
-        assert_eq!(again.unseal_config(&mut plain).unwrap(), 2);
+        assert_eq!(again.unseal_config(&mut plain).unwrap(), 3);
         // Un secreto copiado a otro lugar no se descifra.
         let mut moved = original.clone();
         again.seal_config(&mut moved);

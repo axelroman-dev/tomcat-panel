@@ -1,4 +1,5 @@
 mod accounts;
+mod alerts;
 mod audit;
 mod confedit;
 mod credentials;
@@ -62,6 +63,9 @@ struct Config {
     /// Meses de historial que se guardan; 0 = todos.
     #[serde(default)]
     audit_months: u32,
+    /// Correo para las alertas y qué eventos avisan.
+    #[serde(default)]
+    alerts: alerts::Alerts,
 }
 
 /// Quién hace la petición en curso y desde dónde, para anotarlo en los historiales.
@@ -117,6 +121,9 @@ struct Op {
     /// Errores de configuración que detuvieron un reinicio antes de apagar Tomcat
     #[serde(skip_serializing_if = "Vec::is_empty")]
     config_errors: Vec<String>,
+    /// Cuándo terminó, para que el monitoreo no confunda un Detener con una caída.
+    #[serde(skip)]
+    finished: Option<Instant>,
 }
 
 struct Staged {
@@ -129,6 +136,8 @@ struct Staged {
 
 struct App {
     dir: PathBuf,
+    /// Lo que recuerda el monitoreo de alertas entre vueltas.
+    watch: Mutex<alerts::Watch>,
     /// Cifra los secretos de config.json al guardarlo.
     vault: secrets::Vault,
     /// Puerto del propio panel, para no dárselo a una instancia nueva.
@@ -291,13 +300,196 @@ where
             Err(m) => ("error", m),
         };
         rep.app.log_action(&name, &kind, outcome, &message);
+        if outcome == "error" {
+            let event = if kind.starts_with("Desplegar ") || kind.starts_with("Restaurar ") {
+                Some((alerts::Event::Deploy, "falló un despliegue"))
+            } else if kind == "Iniciar" || kind.starts_with("Reiniciar") {
+                Some((alerts::Event::Start, "Tomcat no arrancó"))
+            } else {
+                None
+            };
+            if let Some((event, what)) = event {
+                let body = format!("{kind} en la instancia {name} terminó con error:\n\n{message}\n\nRevisa la consola de la instancia en el panel.");
+                notify(&rep.app, event, &format!("{}:{kind}", rep.id), &name, &format!("{name}: {what}"), &body);
+            }
+        }
         rep.edit(|op| {
             op.running = false;
             op.outcome = outcome.into();
             op.message = message;
+            op.finished = Some(Instant::now());
         });
     }));
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Alertas ----------
+
+/// Manda una alerta si ese evento está activado, sin repetir la misma en 10 minutos.
+/// El envío va aparte: quien avisa no espera al servidor de correo.
+fn notify(app: &Shared, event: alerts::Event, key: &str, instance: &str, subject: &str, body: &str) {
+    let cfg = app.config.lock().unwrap().alerts.clone();
+    if !cfg.wants(event) || !app.watch.lock().unwrap().allow(key) {
+        return;
+    }
+    let (app, instance, subject) = (app.clone(), instance.to_string(), format!("[Tomcat Panel] {subject}"));
+    let body = format!("{body}\n\n—\nServidor: {}\nFecha: {}\nEnviado por Tomcat Panel. Las alertas se configuran en Configuración → Alertas.", alerts::host_name(), chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    tokio::spawn(async move {
+        let result = alerts::send(&cfg, &subject, &body).await;
+        let (outcome, detail) = match &result {
+            Ok(()) => ("ok", format!("{subject} → {}", cfg.recipients.join(", "))),
+            Err(e) => ("error", format!("{subject}: {e}")),
+        };
+        app.log_as("sistema", &instance, "Enviar alerta", outcome, &detail);
+    });
+}
+
+/// Cada 20 segundos: instancias que se cayeron o volvieron, y discos llenos.
+async fn monitor(app: Shared) {
+    let mut tick = tokio::time::interval(Duration::from_secs(20));
+    let mut disk_check = Instant::now() - Duration::from_secs(3600);
+    loop {
+        tick.tick().await;
+        let instances = app.config.lock().unwrap().instances.clone();
+        for inst in &instances {
+            let running = tomcat::is_running(inst).await;
+            let before = app.watch.lock().unwrap().running.insert(inst.id.clone(), running);
+            match (before, running) {
+                (Some(true), false) => {
+                    // No es una caída si el panel lo está deteniendo o reiniciando, si lo acaba de
+                    // detener a propósito, o si la operación falló (de eso ya avisó la alerta de
+                    // arranque o de despliegue).
+                    let expected = app.ops.lock().unwrap().get(&inst.id).is_some_and(|o| {
+                        let recent = o.finished.is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+                        o.running || (recent && (matches!(o.kind.as_str(), "Detener" | "Forzar cierre") || o.outcome == "error"))
+                    });
+                    if expected {
+                        continue;
+                    }
+                    app.watch.lock().unwrap().down.insert(inst.id.clone());
+                    let body = format!(
+                        "La instancia {} estaba encendida y se detuvo sin que nadie lo pidiera desde el panel.\n\nPuede haberse caído (falta de memoria, un error de Java) o haberse detenido fuera del panel. Revisa la consola de la instancia y catalina.out.",
+                        inst.name
+                    );
+                    notify(&app, alerts::Event::Down, &format!("{}:down", inst.id), &inst.name, &format!("{}: Tomcat se detuvo", inst.name), &body);
+                }
+                (Some(false), true) if app.watch.lock().unwrap().down.remove(&inst.id) => {
+                    let body = format!("La instancia {} volvió a estar encendida.", inst.name);
+                    notify(&app, alerts::Event::Down, &format!("{}:up", inst.id), &inst.name, &format!("{}: Tomcat volvió", inst.name), &body);
+                }
+                _ => {}
+            }
+        }
+        {
+            let ids: std::collections::HashSet<&str> = instances.iter().map(|i| i.id.as_str()).collect();
+            let mut watch = app.watch.lock().unwrap();
+            watch.running.retain(|id, _| ids.contains(id.as_str()));
+            watch.down.retain(|id| ids.contains(id.as_str()));
+        }
+        // El disco cambia despacio: basta con mirarlo cada 5 minutos.
+        if disk_check.elapsed() >= Duration::from_secs(300) {
+            disk_check = Instant::now();
+            check_disks(&app, &instances);
+        }
+    }
+}
+
+fn check_disks(app: &Shared, instances: &[Instance]) {
+    let limit = app.config.lock().unwrap().alerts.disk_percent;
+    let mut folders: Vec<PathBuf> = instances.iter().map(|i| i.base_dir()).collect();
+    folders.push(app.dir.clone());
+    for (disk, used_by) in alerts::disks_for(&folders) {
+        let mut watch = app.watch.lock().unwrap();
+        if disk.percent < limit.saturating_sub(2) {
+            watch.disks.remove(&disk.mount);
+            continue;
+        }
+        if disk.percent < limit || watch.disks.get(&disk.mount).is_some_and(|t| t.elapsed() < alerts::DISK_REMIND) {
+            continue;
+        }
+        watch.disks.insert(disk.mount.clone(), Instant::now());
+        drop(watch);
+        let mut names: Vec<String> = instances.iter().filter(|i| used_by.iter().any(|f| fs::canonicalize(i.base_dir()).is_ok_and(|b| &b == f))).map(|i| i.name.clone()).collect();
+        if used_by.iter().any(|f| fs::canonicalize(&app.dir).is_ok_and(|d| &d == f)) {
+            names.push(format!("los datos del panel ({})", app.dir.display()));
+        }
+        let body = format!(
+            "El disco {} está al {} % (quedan {} de {}).\n\nLo usan: {}.\n\nCuando se llena, Tomcat no puede escribir logs ni desplegar WAR. Libera espacio: logs viejos, respaldos de apps (panel-backups) o versiones de Tomcat que no uses.",
+            alerts::shown_path(&disk.mount),
+            disk.percent,
+            alerts::gib(disk.available),
+            alerts::gib(disk.total),
+            names.join(", ")
+        );
+        notify(app, alerts::Event::Disk, &format!("disk:{}", disk.mount.display()), "", &format!("disco al {} % en {}", disk.percent, alerts::host_name()), &body);
+    }
+}
+
+#[derive(Deserialize)]
+struct AlertsBody {
+    #[serde(flatten)]
+    alerts: alerts::Alerts,
+}
+
+/// Lo que ve el navegador: todo menos la contraseña.
+fn alerts_json(a: &alerts::Alerts) -> Value {
+    let mut v = json!(a);
+    let set = !a.smtp.password.is_empty();
+    v["smtp"]["password"] = json!("");
+    v["smtp"]["password_set"] = json!(set);
+    v
+}
+
+async fn get_alerts(State(app): State<Shared>) -> Res<Json<Value>> {
+    let cfg = app.config.lock().unwrap().alerts.clone();
+    Ok(Json(alerts_json(&cfg)))
+}
+
+/// Lo del formulario, con la contraseña guardada si se dejó vacía.
+fn alerts_from(app: &App, b: AlertsBody) -> Result<alerts::Alerts, String> {
+    let mut a = b.alerts;
+    if a.smtp.password.is_empty() {
+        a.smtp.password = app.config.lock().unwrap().alerts.smtp.password.clone();
+    }
+    if a.smtp.username.trim().is_empty() {
+        a.smtp.password.clear();
+    }
+    a.validate()?;
+    Ok(a)
+}
+
+async fn save_alerts(State(app): State<Shared>, Json(b): Json<AlertsBody>) -> Res<Json<Value>> {
+    let a = alerts_from(&app, b)?;
+    let detail = format!("{} · {}:{} · {} {}", if a.enabled { "activadas" } else { "desactivadas" }, a.smtp.host, a.smtp.port, a.recipients.len(), if a.recipients.len() == 1 { "destinatario" } else { "destinatarios" });
+    {
+        let mut config = app.config.lock().unwrap();
+        config.alerts = a.clone();
+        app.save(&config)?;
+    }
+    app.log_action("", "Cambiar alertas", "ok", &detail);
+    Ok(Json(alerts_json(&a)))
+}
+
+/// Correo de prueba con lo que está en el formulario, sin guardarlo.
+async fn test_alerts(State(app): State<Shared>, Json(b): Json<AlertsBody>) -> Res<Json<Value>> {
+    let mut a = alerts_from(&app, b)?;
+    a.enabled = true;
+    let body = format!(
+        "Este es un correo de prueba de Tomcat Panel, enviado por {}.\n\nSi lo recibes, las alertas van a llegar a esta dirección.\n\nServidor: {}\nFecha: {}",
+        current_user(),
+        alerts::host_name(),
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+    );
+    match alerts::send(&a, "[Tomcat Panel] Correo de prueba", &body).await {
+        Ok(()) => {
+            app.log_action("", "Enviar correo de prueba", "ok", &a.recipients.join(", "));
+            Ok(Json(json!({ "ok": true, "to": a.recipients })))
+        }
+        Err(e) => {
+            app.log_action("", "Enviar correo de prueba", "error", &e);
+            Err(e.into())
+        }
+    }
 }
 
 // ---------- Sesión ----------
@@ -2310,6 +2502,7 @@ async fn main() {
     audit::prune(&dir, config.audit_months, chrono::Local::now().date_naive());
     let app = Arc::new(App {
         dir,
+        watch: Default::default(),
         vault,
         port: bind.port(),
         config: Mutex::new(config),
@@ -2334,6 +2527,7 @@ async fn main() {
     if resetting {
         return println!("Si el panel está abierto, reinícialo para usarla.");
     }
+    tokio::spawn(monitor(app.clone()));
 
     let api = Router::new()
         .route("/login", post(login))
@@ -2350,6 +2544,8 @@ async fn main() {
         .route("/audit", get(audit_list))
         .route("/audit.csv", get(audit_csv))
         .route("/audit/retention", put(set_audit_retention))
+        .route("/alerts", get(get_alerts).put(save_alerts))
+        .route("/alerts/test", post(test_alerts))
         .route("/instances", get(list_instances).post(add_instance))
         .route("/instances/{id}", put(edit_instance).delete(remove_instance))
         .route("/instances/{id}/action/{what}", post(action))

@@ -398,3 +398,14 @@ a.button:hover { border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .tour-hole, .tour-card { transition: none; } }
 .tour-buttons .grow { flex: 1; }
 .tour-buttons [hidden] { display: none; }
+
+/* Alertas. */
+.fields.two { grid-template-columns: 1fr 1fr; }
+.fields.two .span2 { grid-column: 1 / -1; }
+.inline-num { width: 4.5em !important; min-height: 0 !important; padding: 2px 6px !important; display: inline-block; }
+#alerts-form .wide-card { grid-column: 1 / -1; }
+#alerts-form .wide-card .buttons { justify-content: flex-end; }
+#alerts-form fieldset label.check { font-weight: 400; }
+@media (max-width: 560px) { .fields.two { grid-template-columns: 1fr; } }
+#alerts-form .stack { display: grid; gap: 16px; align-content: start; min-width: 0; }
+#alerts-form textarea { padding: 8px 12px; font: 13px/1.5 var(--mono); }

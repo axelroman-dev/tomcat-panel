@@ -76,6 +76,7 @@
         <button class="item" data-section="general">General</button>
         <button class="item" data-section="accounts" data-need="admin">Usuarios del panel</button>
         <button class="item" data-section="versions" data-need="admin">Versiones de Tomcat</button>
+        <button class="item" data-section="alerts" data-need="admin">Alertas</button>
         <button class="item" data-section="audit">Historial</button>
       </nav>
 
@@ -108,6 +109,57 @@
             <small>Se guarda en este navegador. «Sistema» sigue el modo de tu equipo.</small>
           </fieldset>
         </div>
+      </section>
+
+      <section class="config-section" data-panel="alerts" data-need="admin" aria-labelledby="cfg-alerts-title" hidden>
+        <div class="config-title">
+          <div class="section-head">
+            <h3 id="cfg-alerts-title">Alertas</h3>
+            <label class="check switch"><input id="alerts-enabled" type="checkbox" form="alerts-form"> Enviar alertas</label>
+          </div>
+          <p class="hint">Un correo cuando algo necesita atención. El panel revisa las instancias cada 20 segundos y el disco cada 5 minutos, y no repite el mismo aviso en 10 minutos. Cada envío queda en el historial.</p>
+        </div>
+        <form id="alerts-form" class="cards" novalidate>
+          <div class="card">
+            <h4>Servidor de correo (SMTP)</h4>
+            <div class="fields two">
+              <label class="span2">Servidor <input name="host" placeholder="smtp.empresa.com" autocomplete="off" spellcheck="false"></label>
+              <label>Puerto <input name="port" type="number" min="1" max="65535" value="587"></label>
+              <label>Cifrado
+                <select name="security">
+                  <option value="starttls">STARTTLS (587)</option>
+                  <option value="tls">TLS (465)</option>
+                  <option value="none">Sin cifrar (25)</option>
+                </select>
+              </label>
+              <label>Usuario <input name="username" placeholder="Si el servidor lo pide" autocomplete="off" spellcheck="false"></label>
+              <label>Contraseña <input name="password" type="password" autocomplete="new-password"></label>
+              <label class="span2">Remitente <input name="from" type="email" placeholder="tomcat-panel@empresa.com" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <p id="alerts-plain" class="notice warn" hidden>Sin cifrar, la contraseña y los correos viajan en texto plano. Úsalo solo con un servidor en este equipo o en la red interna.</p>
+          </div>
+          <div class="stack">
+            <div class="card">
+              <h4>Destinatarios</h4>
+              <label>Uno por línea <textarea name="recipients" rows="4" placeholder="ops@empresa.com" spellcheck="false"></textarea></label>
+            </div>
+            <fieldset class="card">
+              <legend class="sr">Qué avisa</legend>
+              <h4 aria-hidden="true">Qué avisa</h4>
+              <label class="check"><input type="checkbox" name="down"> Un Tomcat se detuvo sin que nadie lo pidiera desde el panel, y cuando vuelve</label>
+              <label class="check"><input type="checkbox" name="start"> Iniciar o reiniciar desde el panel falló</label>
+              <label class="check"><input type="checkbox" name="deploy"> Un despliegue o una restauración falló</label>
+              <label class="check"><input type="checkbox" name="disk"> El disco pasa del <input name="disk_percent" type="number" min="50" max="99" class="inline-num" aria-label="Porcentaje del disco"> %</label>
+            </fieldset>
+          </div>
+          <div class="card wide-card">
+            <p class="form-error" role="alert"></p>
+            <div class="buttons">
+              <button type="button" id="alerts-test">Enviar correo de prueba</button>
+              <button type="submit" class="primary">Guardar</button>
+            </div>
+          </div>
+        </form>
       </section>
 
       <section class="config-section" data-panel="accounts" aria-labelledby="cfg-accounts-title" hidden>

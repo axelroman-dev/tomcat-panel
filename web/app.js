@@ -233,7 +233,7 @@ function tourSteps() {
     admin && { at: '#add', title: 'Agregar instancia', text: 'Crea un Tomcat nuevo desde una versión que el panel descarga de Apache, con puertos libres y acceso al Manager ya configurado. También puedes registrar uno que ya tengas instalado.' },
     any && { at: '#home-cards .inst-card', title: 'Cada instancia', text: operator ? 'Su estado y sus datos principales. Con Abrir entras a ella; ahí están Iniciar, Detener y Reiniciar.' : 'Su estado y sus datos principales. Con Abrir entras a ella para ver sus apps y su consola.' },
     { at: '.home-activity', title: admin ? 'Actividad reciente' : 'Tu actividad reciente', text: admin ? 'Lo último que se hizo en el panel: quién, qué y con qué resultado. El historial completo está en Configuración.' : 'Lo último que hiciste en el panel. Tu historial completo está en Configuración.' },
-    { at: '#settings', title: 'Configuración', text: admin ? 'Tu cuenta y el tema claro u oscuro. Como administrador, también los usuarios del panel, las versiones de Tomcat y el historial.' : 'Tu cuenta, el tema claro u oscuro y tu historial.' },
+    { at: '#settings', title: 'Configuración', text: admin ? 'Tu cuenta y el tema claro u oscuro. Como administrador, también los usuarios del panel, las versiones de Tomcat, las alertas por correo y el historial.' : 'Tu cuenta, el tema claro u oscuro y tu historial.' },
     { at: '#me', title: 'Tu sesión', text: 'La sesión se cierra tras 30 minutos sin actividad. Las acciones delicadas, como detener Tomcat, te piden la contraseña otra vez.' },
     { title: 'Listo', text: 'Ya puedes empezar. Si quieres volver a ver este recorrido, está en Configuración → General.' },
   ].filter(Boolean);
@@ -527,7 +527,85 @@ function showSection(name) {
   if (name === 'accounts') loadAccounts();
   if (name === 'versions') openVersions();
   if (name === 'audit') loadAudit();
+  if (name === 'alerts') loadAlerts();
 }
+
+// ---------- Alertas ----------
+const alertsForm = $('#alerts-form');
+let alertsPasswordSet = false;
+
+const loadAlerts = attempt(async () => {
+  const a = await api('/alerts');
+  const f = alertsForm;
+  f.host.value = a.smtp.host; f.port.value = a.smtp.port; f.security.value = a.smtp.security;
+  f.username.value = a.smtp.username; f.from.value = a.smtp.from;
+  f.password.value = '';
+  alertsPasswordSet = a.smtp.password_set;
+  f.password.placeholder = alertsPasswordSet ? 'Guardada; escribe otra para cambiarla' : '';
+  f.recipients.value = a.recipients.join('\n');
+  for (const k of ['down', 'start', 'deploy', 'disk']) f[k].checked = a.events[k];
+  f.disk_percent.value = a.disk_percent;
+  $('#alerts-enabled').checked = a.enabled;
+  f.querySelector('.form-error').textContent = '';
+  syncAlerts();
+});
+
+function syncAlerts() {
+  const f = alertsForm;
+  $('#alerts-plain').hidden = f.security.value !== 'none';
+  f.password.disabled = !f.username.value.trim();
+  f.disk_percent.disabled = !f.disk.checked;
+}
+
+// Al cambiar el cifrado, el puerto de siempre para ese tipo (si no se había cambiado a mano).
+alertsForm.security.onchange = () => {
+  const ports = { starttls: '587', tls: '465', none: '25' }, f = alertsForm;
+  if (Object.values(ports).includes(f.port.value)) f.port.value = ports[f.security.value];
+  syncAlerts();
+};
+alertsForm.username.oninput = syncAlerts;
+alertsForm.disk.onchange = syncAlerts;
+
+function alertsBody() {
+  const f = alertsForm;
+  return {
+    enabled: $('#alerts-enabled').checked,
+    smtp: { host: f.host.value, port: Number(f.port.value) || 0, security: f.security.value, username: f.username.value, password: f.password.value, from: f.from.value },
+    recipients: f.recipients.value.split(/[\n,;]/).map((r) => r.trim()).filter(Boolean),
+    events: { down: f.down.checked, start: f.start.checked, deploy: f.deploy.checked, disk: f.disk.checked },
+    disk_percent: Number(f.disk_percent.value) || 0,
+  };
+}
+
+alertsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = alertsForm.querySelector('.form-error');
+  error.textContent = '';
+  try {
+    await api('/alerts', 'PUT', alertsBody());
+    toast('Alertas guardadas.');
+    loadAlerts();
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
+});
+$('#alerts-enabled').onchange = () => alertsForm.requestSubmit();
+
+$('#alerts-test').onclick = async () => {
+  const b = $('#alerts-test'), error = alertsForm.querySelector('.form-error');
+  error.textContent = '';
+  b.disabled = true;
+  b.textContent = 'Enviando…';
+  try {
+    const r = await api('/alerts/test', 'POST', alertsBody());
+    toast(`Correo de prueba enviado a ${r.to.join(', ')}.`);
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  } finally {
+    b.disabled = false;
+    b.textContent = 'Enviar correo de prueba';
+  }
+};
 
 $('#settings').onclick = () => openConfig();
 $('#config-close').onclick = closeConfig;
