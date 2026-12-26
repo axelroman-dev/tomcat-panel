@@ -28,6 +28,7 @@ tomcat-panel
 |---|---|
 | `--bind IP:PUERTO` | Dónde escucha. Por defecto `127.0.0.1:9090` |
 | `--data CARPETA` | Dónde guarda su configuración. Por defecto `./panel-data` |
+| `--trust-proxy` | Detrás de un proxy: toma la IP del cliente de `X-Forwarded-For` para el historial y el bloqueo |
 | `--reset-password [USUARIO]` | Genera una contraseña nueva para ese usuario, o para el primer admin si no lo indicas. Reinicia el panel después |
 
 Ejecuta el panel con el mismo usuario que ejecuta Tomcat. Con otro usuario puede no reconocer el proceso o no tener permiso sobre los archivos.
@@ -147,6 +148,10 @@ Cada persona entra con su usuario. Hay tres roles:
 - Los usuarios se administran en *Configuración → Usuarios del panel*. Al crear un usuario o restablecer su contraseña, el panel genera una contraseña temporal y la muestra una sola vez. Al entrar, el usuario tiene que cambiarla antes de usar el panel.
 - Cada uno cambia su contraseña en *Configuración → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
 - Siempre queda al menos un admin, y nadie puede borrarse a sí mismo.
+- Un operador o un usuario de solo lectura se puede limitar a ciertas instancias, desde la columna *Instancias*. No ve las demás, el servidor le niega el acceso a ellas y en el historial solo ve los eventos de sus instancias y los suyos.
+- La sesión se cierra tras 30 minutos sin actividad. Las consultas automáticas de la interfaz no cuentan: solo cuentan los clics, las teclas y las acciones.
+- 5 intentos fallidos con un mismo usuario desde una misma IP bloquean esa combinación 15 minutos; 20 fallos desde una IP la bloquean entera. Así nadie puede bloquear tu cuenta desde otra máquina.
+- El historial anota la IP de cada acción. Detrás de un proxy, arranca el panel con `--trust-proxy` para que tome la IP del cliente de `X-Forwarded-For`; sin proxy no lo uses, porque cualquiera podría escribir ese encabezado.
 - El servidor revisa el rol en cada petición. La interfaz oculta lo que el rol no puede usar, pero no es lo que protege.
 - El historial del panel y el de despliegues anotan quién hizo cada acción. Los intentos fallidos de inicio de sesión quedan con el nombre que se escribió.
 - El operador puede ver los archivos de configuración, incluido `tomcat-users.xml` con sus contraseñas, y puede desplegar un WAR, que ejecuta código en el servidor. Da ese rol solo a quien confíes el servidor.

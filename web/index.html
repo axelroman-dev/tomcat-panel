@@ -39,8 +39,8 @@
   </aside>
 
   <main id="empty" class="empty" hidden>
-    <h2>Agrega tu primer Tomcat</h2>
-    <p>Crea uno nuevo desde una versión que el panel descarga de Apache, o registra uno que ya tengas instalado.</p>
+    <h2 id="empty-title">Agrega tu primer Tomcat</h2>
+    <p id="empty-text">Crea uno nuevo desde una versión que el panel descarga de Apache, o registra uno que ya tengas instalado.</p>
     <button id="add-first" class="primary" data-need="admin">Agregar instancia</button>
   </main>
 
@@ -461,13 +461,14 @@
     <h3 class="grow">Usuarios del panel</h3>
     <button id="account-add" class="primary">Agregar usuario</button>
   </div>
+  <p class="hint">Un operador o un usuario de solo lectura se puede limitar a ciertas instancias: no verá las demás ni sus eventos en el historial. La sesión se cierra tras 30 minutos sin actividad, y 5 intentos fallidos seguidos bloquean el inicio de sesión 15 minutos.</p>
   <dl class="roles">
     <dt>Solo lectura</dt><dd>Ve las instancias, las apps, los logs y el historial.</dd>
     <dt>Operador</dt><dd>Además inicia, detiene y reinicia Tomcat y las apps, despliega y restaura WAR, cierra sesiones y ve los archivos de configuración.</dd>
     <dt>Admin</dt><dd>Todo: agrega y configura instancias, edita archivos, usuarios de Tomcat, variables y los usuarios del panel.</dd>
   </dl>
   <div class="table-wrap"><table>
-    <thead><tr><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
+    <thead><tr><th>Usuario</th><th>Rol</th><th>Instancias</th><th>Estado</th><th></th></tr></thead>
     <tbody id="account-rows"></tbody>
   </table></div>
   <div class="buttons"><button data-close>Cerrar</button></div>

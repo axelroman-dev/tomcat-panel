@@ -18,8 +18,16 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// Actividad de la persona: las consultas automáticas no mantienen viva la sesión, así
+// se cierra tras 30 minutos sin uso aunque la pestaña quede abierta.
+let lastInput = Date.now();
+for (const ev of ['pointerdown', 'keydown', 'wheel', 'pointermove', 'touchstart']) {
+  addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
+}
+
 async function api(path, method = 'GET', body) {
   const options = { method, headers: { 'x-panel': '1' } };
+  if (Date.now() - lastInput < 60_000) options.headers['x-active'] = '1';
   if (body !== undefined) {
     options.headers['content-type'] = 'application/json';
     options.body = JSON.stringify(body);
@@ -31,7 +39,7 @@ async function api(path, method = 'GET', body) {
     throw new Error('No hay conexión con el panel.');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== '/login') showLogin();
+  if (res.status === 401 && path !== '/login') showLogin(data.error !== 'Inicia sesión.' ? data.error : '');
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
   return data;
 }
@@ -87,7 +95,8 @@ function ask(title, lines, yes, kind = 'primary') {
 
 // ---------- Sesión ----------
 
-function showLogin() {
+function showLogin(reason = '') {
+  if (reason) $('#login-form .form-error').textContent = reason;
   clearTimeout(timer);
   closeLog();
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
@@ -213,12 +222,16 @@ const loadAccounts = attempt(async () => {
     const state = [];
     if (u.must_change) state.push('Contraseña temporal');
     state.push(u.sessions ? `${u.sessions} ${u.sessions === 1 ? 'sesión abierta' : 'sesiones abiertas'}` : 'Sin sesiones');
+    const scope = el('td');
+    if (u.role === 'admin') scope.append(el('span', { className: 'muted', textContent: 'Todas' }));
+    else scope.append(el('button', { className: 'link', textContent: !u.instances ? 'Todas' : `${u.instances.length} de ${instances.length}`,
+      title: (u.instances ?? []).map((id) => instances.find((i) => i.id === id)?.config.name ?? id).join(', '), onclick: () => editScope(u) }));
     const actions = el('td', { className: 'row-actions' });
     if (u.me) actions.append(el('span', { className: 'muted', textContent: 'Tú' }));
     else actions.append(
       el('button', { textContent: 'Restablecer contraseña', onclick: () => resetAccount(u.username) }),
       el('button', { className: 'danger', textContent: 'Borrar', onclick: () => deleteAccount(u.username) }));
-    return el('tr', {}, el('td', { textContent: u.username }), el('td', {}, role), el('td', { textContent: state.join(' · ') }), actions);
+    return el('tr', {}, el('td', { textContent: u.username }), el('td', {}, role), scope, el('td', { textContent: state.join(' · ') }), actions);
   }));
 });
 $('#open-accounts').onclick = attempt(async () => {
@@ -238,6 +251,25 @@ $('#account-add').onclick = attempt(async () => {
   await loadAccounts();
   await showSecret('Usuario creado', name.value.trim(), r.password);
 });
+// Qué instancias ve un operador o un usuario de solo lectura.
+const editScope = attempt(async (u) => {
+  const all = el('input', { type: 'checkbox', checked: !u.instances });
+  const boxes = instances.map((i) => {
+    const box = el('input', { type: 'checkbox', value: i.id, checked: !u.instances || u.instances.includes(i.id), disabled: !u.instances });
+    return [box, el('label', { className: 'check' }, box, ` ${i.config.name}`)];
+  });
+  all.onchange = () => boxes.forEach(([b]) => { b.disabled = all.checked; if (all.checked) b.checked = true; });
+  if (!(await ask(`Instancias de ${u.username}`, [
+    el('label', { className: 'check' }, all, ' Todas, también las que se agreguen después'),
+    ...boxes.map(([, l]) => l),
+    'Las demás no aparecen en su lista ni en su historial, y el servidor le niega el acceso.',
+  ], 'Guardar'))) return;
+  const list = all.checked ? null : boxes.filter(([b]) => b.checked).map(([b]) => b.value);
+  await api(`/panel-users/${encodeURIComponent(u.username)}/instances`, 'PUT', { instances: list });
+  toast(list ? `${u.username} ve ${list.length} ${list.length === 1 ? 'instancia' : 'instancias'}.` : `${u.username} ve todas las instancias.`);
+  loadAccounts();
+});
+
 const resetAccount = attempt(async (name) => {
   if (!(await ask(`¿Restablecer la contraseña de ${name}?`, [
     'Se genera una contraseña temporal y se cierran sus sesiones abiertas.',
@@ -313,6 +345,10 @@ function render() {
     return button;
   }));
   $('#empty').hidden = instances.length > 0;
+  if (!instances.length && me && !can('admin')) {
+    $('#empty-title').textContent = 'No tienes instancias asignadas';
+    $('#empty-text').textContent = 'Pide a un admin que te dé acceso a las instancias que necesitas.';
+  }
   $('#detail').hidden = instances.length === 0;
   const i = selected();
   if (i) renderDetail(i);
@@ -1946,10 +1982,10 @@ function renderAudit() {
   const names = { ok: 'Correcto', warn: 'Con aviso', error: 'Error' };
   const inst = $('#audit-instance').value, result = $('#audit-result').value, q = $('#audit-filter').value.toLowerCase();
   const shown = auditRows.filter((r) => (!inst || r.instance === inst) && (!result || r.result === result)
-    && (!q || `${r.time} ${r.user ?? ''} ${r.instance} ${r.action} ${r.detail}`.toLowerCase().includes(q)));
+    && (!q || `${r.time} ${r.user ?? ''} ${r.ip ?? ''} ${r.instance} ${r.action} ${r.detail}`.toLowerCase().includes(q)));
   $('#audit-count').textContent = shown.length === auditRows.length ? `${auditRows.length} eventos.` : `${shown.length} de ${auditRows.length} eventos.`;
   $('#audit-rows').replaceChildren(...(shown.length ? shown.map((r) => el('tr', {},
-    el('td', { textContent: r.time }), el('td', { textContent: r.user ?? '' }), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
+    el('td', { textContent: r.time }), el('td', {}, r.user ?? '', r.ip ? el('small', { textContent: r.ip }) : null), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
     el('td', { className: r.result }, names[r.result] ?? r.result, r.detail ? el('small', { textContent: r.detail }) : null)))
     : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Ningún evento coincide.' }))]));
 }

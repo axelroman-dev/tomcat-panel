@@ -36,6 +36,70 @@ pub struct Account {
     /// Tiene una contraseña temporal: debe cambiarla antes de usar el panel.
     #[serde(default)]
     pub must_change: bool,
+    /// Instancias que puede ver; sin lista, todas. Un admin siempre las ve todas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instances: Option<Vec<String>>,
+}
+
+impl Account {
+    pub fn sees(&self, instance_id: &str) -> bool {
+        self.role == Role::Admin || self.instances.as_ref().is_none_or(|l| l.iter().any(|i| i == instance_id))
+    }
+
+    pub fn restricted(&self) -> bool {
+        self.role != Role::Admin && self.instances.is_some()
+    }
+}
+
+/// La instancia a la que apunta una ruta /instances/{id}/..., si apunta a una.
+pub fn instance_in_path(path: &str) -> Option<&str> {
+    let mut parts = path.trim_matches('/').split('/');
+    if parts.next() != Some("instances") {
+        return None;
+    }
+    parts.next().filter(|id| !matches!(*id, "create" | "unregistered" | "recover" | ""))
+}
+
+/// Intentos fallidos de inicio de sesión, por clave (usuario e IP, o solo IP).
+#[derive(Default)]
+pub struct Failures {
+    map: std::collections::HashMap<String, (u32, std::time::Instant, Option<std::time::Instant>)>,
+}
+
+pub const FAIL_WINDOW: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+pub const LOCK_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+impl Failures {
+    /// Cuánto falta para que se desbloquee la primera clave bloqueada.
+    pub fn locked(&mut self, keys: &[(String, u32)]) -> Option<std::time::Duration> {
+        let now = std::time::Instant::now();
+        self.map.retain(|_, (_, since, until)| until.map_or(since.elapsed() < FAIL_WINDOW, |u| u > now));
+        keys.iter().filter_map(|(k, _)| self.map.get(k)?.2).map(|u| u - now).max()
+    }
+
+    /// Anota un fallo. Devuelve los fallos de la primera clave y si quedó bloqueada.
+    pub fn fail(&mut self, keys: &[(String, u32)]) -> (u32, bool) {
+        let now = std::time::Instant::now();
+        let mut first = None;
+        let mut locked = false;
+        for (key, max) in keys {
+            let entry = self.map.entry(key.clone()).or_insert((0, now, None));
+            if entry.1.elapsed() >= FAIL_WINDOW {
+                *entry = (0, now, None);
+            }
+            entry.0 += 1;
+            if entry.0 >= *max {
+                entry.2 = Some(now + LOCK_FOR);
+                locked = true;
+            }
+            first.get_or_insert(entry.0);
+        }
+        (first.unwrap_or(0), locked)
+    }
+
+    pub fn clear(&mut self, key: &str) {
+        self.map.remove(key);
+    }
 }
 
 pub const MIN_PASSWORD: usize = 10;
@@ -125,6 +189,35 @@ mod tests {
         assert_eq!(required(&post, "/instances", ""), Role::Admin);
         assert_eq!(required(&post, "/versions/11.0.30", ""), Role::Admin);
         assert!(Role::Admin > Role::Operator && Role::Operator > Role::Viewer);
+    }
+
+    #[test]
+    fn bloqueo_tras_intentos_fallidos() {
+        let mut f = Failures::default();
+        let keys = [("u:ana|1.2.3.4".to_string(), 5), ("ip:1.2.3.4".to_string(), 20)];
+        for n in 1..5 {
+            assert_eq!(f.fail(&keys), (n, false));
+            assert!(f.locked(&keys).is_none());
+        }
+        assert_eq!(f.fail(&keys), (5, true));
+        assert!(f.locked(&keys).is_some());
+        // Desde otra IP, la misma cuenta sigue disponible.
+        let other = [("u:ana|5.6.7.8".to_string(), 5), ("ip:5.6.7.8".to_string(), 20)];
+        assert!(f.locked(&other).is_none());
+        f.clear("u:ana|1.2.3.4");
+        assert!(f.locked(&keys).is_none());
+    }
+
+    #[test]
+    fn instancias_por_usuario() {
+        let mut a = Account { username: "ana".into(), hash: String::new(), role: Role::Operator, must_change: false, instances: Some(vec!["A".into()]) };
+        assert!(a.sees("A") && !a.sees("B") && a.restricted());
+        a.role = Role::Admin;
+        assert!(a.sees("B") && !a.restricted());
+        assert_eq!(instance_in_path("/instances/A/apps"), Some("A"));
+        assert_eq!(instance_in_path("/instances/create"), None);
+        assert_eq!(instance_in_path("/instances"), None);
+        assert_eq!(instance_in_path("/audit"), None);
     }
 
     #[test]

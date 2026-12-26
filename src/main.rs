@@ -12,7 +12,7 @@ mod versions;
 use accounts::{Account, Role};
 use axum::{
     body::Body,
-    extract::{Path, Query, Request, State},
+    extract::{ConnectInfo, Path, Query, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{
@@ -57,13 +57,42 @@ struct Config {
     instances: Vec<Instance>,
 }
 
+/// Quién hace la petición en curso y desde dónde, para anotarlo en los historiales.
+#[derive(Clone, Default)]
+struct Who {
+    user: String,
+    ip: String,
+}
+
 tokio::task_local! {
-    /// Quién hace la petición en curso, para anotarlo en los historiales.
-    static USER: String;
+    static WHO: Who;
 }
 
 pub fn current_user() -> String {
-    USER.try_with(|u| u.clone()).unwrap_or_default()
+    WHO.try_with(|w| w.user.clone()).unwrap_or_default()
+}
+
+fn current_ip() -> String {
+    WHO.try_with(|w| w.ip.clone()).unwrap_or_default()
+}
+
+/// Sin actividad de la persona durante este tiempo, la sesión se cierra. En las compilaciones
+/// de desarrollo, TP_IDLE_SECS lo acorta para probarlo.
+fn idle() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(secs) = std::env::var("TP_IDLE_SECS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_secs(secs);
+    }
+    Duration::from_secs(30 * 60)
+}
+const MAX_FAILS_USER: u32 = 5;
+const MAX_FAILS_IP: u32 = 20;
+
+struct Session {
+    user: String,
+    started: Instant,
+    /// Última acción de la persona; las consultas automáticas de la interfaz no cuentan.
+    active: Instant,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -92,7 +121,10 @@ struct App {
     port: u16,
     config: Mutex<Config>,
     /// Token de la cookie → usuario y cuándo entró.
-    sessions: Mutex<HashMap<String, (String, Instant)>>,
+    sessions: Mutex<HashMap<String, Session>>,
+    failures: Mutex<accounts::Failures>,
+    /// Detrás de un proxy: la IP del cliente sale de X-Forwarded-For.
+    trust_proxy: bool,
     ops: Mutex<HashMap<String, Op>>,
     staged: Mutex<HashMap<String, Staged>>,
     audit: Mutex<()>,
@@ -147,7 +179,7 @@ impl App {
     fn log_as(&self, user: &str, instance: &str, action: &str, result: &str, detail: &str) {
         let line = json!({
             "time": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            "user": user, "instance": instance, "action": action, "result": result, "detail": detail,
+            "user": user, "ip": current_ip(), "instance": instance, "action": action, "result": result, "detail": detail,
         });
         let _guard = self.audit.lock().unwrap();
         let file = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("audit.log"));
@@ -158,7 +190,11 @@ impl App {
 
     /// Cierra las sesiones de un usuario, menos la indicada.
     fn end_sessions(&self, user: &str, except: Option<&str>) {
-        self.sessions.lock().unwrap().retain(|token, (u, _)| u != user || Some(token.as_str()) == except);
+        self.sessions.lock().unwrap().retain(|token, s| s.user != user || Some(token.as_str()) == except);
+    }
+
+    fn account(&self, user: &str) -> Option<Account> {
+        self.config.lock().unwrap().users.iter().find(|a| a.username == user).cloned()
     }
 
     fn clean_staged(&self) {
@@ -215,10 +251,10 @@ where
     }
     let rep = Arc::new(Reporter { app: app.clone(), id: inst.id.clone() });
     let name = inst.name.clone();
-    let user = current_user();
+    let who = WHO.try_with(|w| w.clone()).unwrap_or_default();
     // Tarea anidada: si algo entra en pánico, la instancia no se queda bloqueada.
-    let task = tokio::spawn(USER.scope(user.clone(), work(inst, rep.clone())));
-    tokio::spawn(USER.scope(user, async move {
+    let task = tokio::spawn(WHO.scope(who.clone(), work(inst, rep.clone())));
+    tokio::spawn(WHO.scope(who, async move {
         let result = task.await.unwrap_or_else(|_| Err("Error interno del panel.".into()));
         let (outcome, message) = match result {
             Ok(Health::Ok(m)) => ("ok", m),
@@ -242,34 +278,66 @@ fn session_of(headers: &HeaderMap) -> Option<String> {
     cookies.split(';').find_map(|c| c.trim().strip_prefix("panel=").map(String::from))
 }
 
-async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response {
+fn client_ip(app: &App, addr: SocketAddr, headers: &HeaderMap) -> String {
+    if app.trust_proxy {
+        // El proxy agrega la IP del cliente al final; lo anterior lo puede escribir cualquiera.
+        let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next());
+        if let Some(ip) = forwarded.map(str::trim).filter(|ip| ip.parse::<std::net::IpAddr>().is_ok()) {
+            return ip.to_string();
+        }
+    }
+    addr.ip().to_string()
+}
+
+async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
     // Un formulario de otro sitio no puede mandar este encabezado (CSRF).
     if req.method() != Method::GET && !req.headers().contains_key("x-panel") {
         return Fail(StatusCode::FORBIDDEN, "Petición rechazada.".into()).into_response();
     }
+    let ip = client_ip(&app, addr, req.headers());
     let path = req.uri().path().to_string(); // ya sin el prefijo /api
     if path == "/login" {
-        return next.run(req).await;
+        return WHO.scope(Who { user: String::new(), ip }, next.run(req)).await;
     }
-    let user = session_of(req.headers()).and_then(|token| {
-        let mut sessions = app.sessions.lock().unwrap();
-        sessions.retain(|_, (_, at)| at.elapsed() < SESSION);
-        sessions.get(&token).map(|(u, _)| u.clone())
-    });
+    // Las consultas automáticas (GET sin x-active) no cuentan como actividad.
+    let active = req.method() != Method::GET || req.headers().contains_key("x-active");
+    let user = match session_of(req.headers()) {
+        None => None,
+        Some(token) => {
+            let mut sessions = app.sessions.lock().unwrap();
+            sessions.retain(|_, s| s.started.elapsed() < SESSION && s.active.elapsed() < idle() + Duration::from_secs(3600));
+            match sessions.get_mut(&token) {
+                Some(s) if s.active.elapsed() >= idle() => {
+                    sessions.remove(&token);
+                    return Fail(StatusCode::UNAUTHORIZED, "Tu sesión se cerró tras 30 minutos sin actividad.".into()).into_response();
+                }
+                Some(s) if s.started.elapsed() >= SESSION => None,
+                Some(s) => {
+                    if active {
+                        s.active = Instant::now();
+                    }
+                    Some(s.user.clone())
+                }
+                None => None,
+            }
+        }
+    };
     // El rol se lee en cada petición: un cambio de rol vale al momento.
-    let account = user.and_then(|u| app.config.lock().unwrap().users.iter().find(|a| a.username == u).cloned());
-    let Some(account) = account else {
+    let Some(account) = user.and_then(|u| app.account(&u)) else {
         return Fail(StatusCode::UNAUTHORIZED, "Inicia sesión.".into()).into_response();
     };
     if account.must_change && !accounts::allowed_while_temporary(&path) {
         return Fail(StatusCode::FORBIDDEN, "Cambia tu contraseña temporal para seguir.".into()).into_response();
+    }
+    if accounts::instance_in_path(&path).is_some_and(|id| !account.sees(id)) {
+        return Fail(StatusCode::FORBIDDEN, "No tienes acceso a esa instancia.".into()).into_response();
     }
     let need = accounts::required(req.method(), &path, req.uri().query().unwrap_or(""));
     if account.role < need {
         let msg = format!("Tu rol ({}) no permite esta acción: hace falta {}.", account.role.name(), need.name());
         return Fail(StatusCode::FORBIDDEN, msg).into_response();
     }
-    USER.scope(account.username, next.run(req)).await
+    WHO.scope(Who { user: account.username, ip }, next.run(req)).await
 }
 
 #[derive(Deserialize)]
@@ -279,22 +347,42 @@ struct Login {
     password: String,
 }
 
+fn minutes(d: Duration) -> u64 {
+    d.as_secs().div_ceil(60).max(1)
+}
+
 async fn login(State(app): State<Shared>, Json(body): Json<Login>) -> Res<Response> {
     // De uno en uno y con pausa al fallar, para frenar intentos por fuerza bruta.
     let _turn = app.login.lock().await;
     let username = body.username.trim().to_string();
-    let account = app.config.lock().unwrap().users.iter().find(|a| a.username == username).cloned();
+    // Solo se anota un nombre con forma de usuario: el campo lo escribe cualquiera.
+    let shown = if accounts::check_username(&username).is_ok() { username.clone() } else { String::new() };
+    let ip = current_ip();
+    // Usuario e IP juntos: así nadie bloquea tu cuenta desde otra máquina.
+    let keys = [(format!("u:{}|{ip}", username.to_lowercase()), MAX_FAILS_USER), (format!("ip:{ip}"), MAX_FAILS_IP)];
+    if let Some(left) = app.failures.lock().unwrap().locked(&keys) {
+        app.log_as(&shown, "", "Inicio de sesión", "error", "Bloqueado por intentos fallidos");
+        let msg = format!("Demasiados intentos fallidos. Vuelve a intentarlo en {} min.", minutes(left));
+        return Err(Fail(StatusCode::TOO_MANY_REQUESTS, msg));
+    }
+    let account = app.account(&username);
     let hash = account.as_ref().map_or_else(|| accounts::dummy_hash().to_string(), |a| a.hash.clone());
     let ok = tokio::task::spawn_blocking(move || accounts::verify(&hash, &body.password)).await.unwrap_or(false);
     let Some(account) = account.filter(|_| ok) else {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        // Solo se anota un nombre con forma de usuario: el campo lo escribe cualquiera.
-        let shown = if accounts::check_username(&username).is_ok() { username.as_str() } else { "" };
-        app.log_as(shown, "", "Inicio de sesión", "error", "Usuario o contraseña incorrectos");
+        let (count, locked) = app.failures.lock().unwrap().fail(&keys);
+        if locked {
+            app.log_as(&shown, "", "Inicio de sesión", "error", &format!("Usuario o contraseña incorrectos. Bloqueado {} min", minutes(accounts::LOCK_FOR)));
+            let msg = format!("Demasiados intentos fallidos. Vuelve a intentarlo en {} min.", minutes(accounts::LOCK_FOR));
+            return Err(Fail(StatusCode::TOO_MANY_REQUESTS, msg));
+        }
+        app.log_as(&shown, "", "Inicio de sesión", "error", &format!("Usuario o contraseña incorrectos ({count} de {MAX_FAILS_USER})"));
         return Err(Fail(StatusCode::UNAUTHORIZED, "Usuario o contraseña incorrectos.".into()));
     };
+    app.failures.lock().unwrap().clear(&keys[0].0);
     let token = random(48);
-    app.sessions.lock().unwrap().insert(token.clone(), (account.username.clone(), Instant::now()));
+    let now = Instant::now();
+    app.sessions.lock().unwrap().insert(token.clone(), Session { user: account.username.clone(), started: now, active: now });
     app.log_as(&account.username, "", "Inicio de sesión", "ok", if account.must_change { "Con contraseña temporal" } else { "" });
     let cookie = format!("panel={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", SESSION.as_secs());
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true, "must_change": account.must_change }))).into_response())
@@ -310,7 +398,7 @@ async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Json<Value> {
 // ---------- Usuarios del panel ----------
 
 fn account_json(a: &Account) -> Value {
-    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change })
+    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change, "instances": a.instances })
 }
 
 async fn me(State(app): State<Shared>) -> Res<Json<Value>> {
@@ -358,9 +446,9 @@ async fn change_own_password(State(app): State<Shared>, headers: HeaderMap, Json
 async fn list_accounts(State(app): State<Shared>) -> Json<Value> {
     let me = current_user();
     let mut active: HashMap<String, usize> = HashMap::new();
-    for (user, at) in app.sessions.lock().unwrap().values() {
-        if at.elapsed() < SESSION {
-            *active.entry(user.clone()).or_default() += 1;
+    for s in app.sessions.lock().unwrap().values() {
+        if s.started.elapsed() < SESSION && s.active.elapsed() < idle() {
+            *active.entry(s.user.clone()).or_default() += 1;
         }
     }
     let config = app.config.lock().unwrap();
@@ -394,7 +482,7 @@ async fn add_account(State(app): State<Shared>, Json(b): Json<NewAccount>) -> Re
         if config.users.iter().any(|a| a.username.eq_ignore_ascii_case(&username)) {
             return Err(format!("Ya existe el usuario {username}.").into());
         }
-        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true });
+        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true, instances: None });
         app.save(&config)?;
     }
     app.log_action("", &format!("Crear usuario del panel {username}"), "ok", b.role.name());
@@ -423,6 +511,38 @@ async fn set_role(State(app): State<Shared>, Path(name): Path<String>, Json(b): 
         old
     };
     app.log_action("", &format!("Cambiar rol de {name}"), "ok", &format!("{} → {}", old.name(), b.role.name()));
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct InstancesBody {
+    /// Sin lista: todas las instancias.
+    instances: Option<Vec<String>>,
+}
+
+async fn set_account_instances(State(app): State<Shared>, Path(name): Path<String>, Json(b): Json<InstancesBody>) -> Res<Json<Value>> {
+    let detail = {
+        let mut config = app.config.lock().unwrap();
+        let names: HashMap<String, String> = config.instances.iter().map(|i| (i.id.clone(), i.name.clone())).collect();
+        if let Some(list) = &b.instances {
+            if let Some(bad) = list.iter().find(|id| !names.contains_key(*id)) {
+                return Err(format!("La instancia {bad} ya no está registrada.").into());
+            }
+        }
+        let account = config.users.iter_mut().find(|a| a.username == name).ok_or(Fail(StatusCode::NOT_FOUND, "Ese usuario ya no existe.".into()))?;
+        if account.role == Role::Admin {
+            return Err("Un admin ve todas las instancias: cambia antes su rol.".to_string().into());
+        }
+        account.instances = b.instances.clone();
+        let detail = match &b.instances {
+            None => "Todas".to_string(),
+            Some(l) if l.is_empty() => "Ninguna".to_string(),
+            Some(l) => l.iter().map(|id| names[id].clone()).collect::<Vec<_>>().join(", "),
+        };
+        app.save(&config)?;
+        detail
+    };
+    app.log_action("", &format!("Cambiar instancias de {name}"), "ok", &detail);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -468,7 +588,9 @@ async fn delete_account(State(app): State<Shared>, Path(name): Path<String>) -> 
 // ---------- Instancias ----------
 
 async fn list_instances(State(app): State<Shared>) -> Json<Value> {
-    let instances = app.config.lock().unwrap().instances.clone();
+    let account = app.account(&current_user());
+    let mut instances = app.config.lock().unwrap().instances.clone();
+    instances.retain(|i| account.as_ref().is_some_and(|a| a.sees(&i.id)));
     let mut services = HashMap::new();
     for i in instances.iter().filter(|i| !i.service.is_empty()) {
         services.insert(i.id.clone(), tomcat::service_running(&i.service).await);
@@ -1684,8 +1806,25 @@ async fn log_stream(
 }
 
 async fn audit(State(app): State<Shared>) -> Json<Value> {
+    let me = current_user();
+    // Con instancias limitadas: solo los eventos de esas instancias y los propios.
+    let allowed: Option<Vec<String>> = app.account(&me).filter(|a| a.restricted()).map(|a| {
+        let config = app.config.lock().unwrap();
+        config.instances.iter().filter(|i| a.sees(&i.id)).map(|i| i.name.clone()).collect()
+    });
     let text = fs::read_to_string(app.dir.join("audit.log")).unwrap_or_default();
-    let rows: Vec<Value> = text.lines().rev().take(200).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let rows: Vec<Value> = text
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|r| {
+            allowed.as_ref().is_none_or(|names| {
+                let inst = r["instance"].as_str().unwrap_or("");
+                r["user"] == me.as_str() || (!inst.is_empty() && names.iter().any(|n| n == inst))
+            })
+        })
+        .take(200)
+        .collect();
     Json(json!(rows))
 }
 
@@ -1723,7 +1862,7 @@ fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Resul
     // Paneles de antes de los usuarios: la contraseña única pasa al usuario «admin».
     if config.users.is_empty() && !config.password_hash.is_empty() {
         let hash = std::mem::take(&mut config.password_hash);
-        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false });
+        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false, instances: None });
         println!("\n  Ahora el panel tiene usuarios. Tu contraseña de siempre es la del usuario «admin».\n");
         changed = true;
     }
@@ -1741,7 +1880,7 @@ fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Resul
         Some((a.username.clone(), password))
     } else if config.users.is_empty() || (resetting && !config.users.iter().any(|a| a.role == Role::Admin)) {
         config.users.retain(|a| a.username != "admin");
-        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false });
+        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false, instances: None });
         Some(("admin".into(), password))
     } else {
         None
@@ -1753,6 +1892,7 @@ const HELP: &str = "tomcat-panel [opciones]
 
   --bind IP:PUERTO    dónde escucha (por defecto 127.0.0.1:9090)
   --data CARPETA      dónde guarda su configuración (por defecto ./panel-data)
+  --trust-proxy       detrás de un proxy: toma la IP del cliente de X-Forwarded-For
   --reset-password [USUARIO]
                       genera una contraseña nueva para ese usuario (o el primer
                       admin) y termina
@@ -1768,6 +1908,7 @@ async fn main() {
     let mut bind: SocketAddr = "127.0.0.1:9090".parse().unwrap();
     let mut dir = PathBuf::from("panel-data");
     let mut reset: Option<Option<String>> = None;
+    let mut trust_proxy = false;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1776,6 +1917,7 @@ async fn main() {
                 None => die("--bind necesita una dirección como 127.0.0.1:9090"),
             },
             "--data" => dir = args.next().map(PathBuf::from).unwrap_or_else(|| die("--data necesita una carpeta")),
+            "--trust-proxy" => trust_proxy = true,
             "--reset-password" => reset = Some(args.next_if(|a| !a.starts_with("--"))),
             "--help" | "-h" => return println!("{HELP}"),
             other => die(&format!("Opción desconocida: {other}\n\n{HELP}")),
@@ -1803,6 +1945,8 @@ async fn main() {
         port: bind.port(),
         config: Mutex::new(config),
         sessions: Default::default(),
+        failures: Default::default(),
+        trust_proxy,
         ops: Default::default(),
         staged: Default::default(),
         audit: Default::default(),
@@ -1829,6 +1973,7 @@ async fn main() {
         .route("/panel-users", get(list_accounts).post(add_account))
         .route("/panel-users/{name}", put(set_role).delete(delete_account))
         .route("/panel-users/{name}/reset", post(reset_account))
+        .route("/panel-users/{name}/instances", put(set_account_instances))
         .route("/audit", get(audit))
         .route("/instances", get(list_instances).post(add_instance))
         .route("/instances/{id}", put(edit_instance).delete(remove_instance))
@@ -1880,7 +2025,7 @@ async fn main() {
     if !bind.ip().is_loopback() {
         println!("AVISO: el panel es visible en la red sin cifrar. Ponlo detrás de HTTPS o usa un túnel SSH.");
     }
-    if let Err(e) = axum::serve(listener, router).await {
+    if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await {
         die(&format!("El servidor web se detuvo: {e}"));
     }
 }
