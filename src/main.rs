@@ -2586,6 +2586,7 @@ async fn main() {
         .route("/app.js", asset("text/javascript; charset=utf-8", "app.js", include_str!("../web/app.js")))
         .route("/theme.js", asset("text/javascript; charset=utf-8", "theme.js", include_str!("../web/theme.js")))
         .route("/style.css", asset("text/css; charset=utf-8", "style.css", include_str!("../web/style.css")))
+        .route("/favicon.svg", asset("image/svg+xml", "favicon.svg", include_str!("../web/favicon.svg")))
         .nest("/api", api)
         .layer(middleware::from_fn(security_headers))
         .with_state(app);

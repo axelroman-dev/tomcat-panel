@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Tomcat Panel: una pila de tres servidores; el de arriba, encendido. Sin fondo, para
+       que se vea igual en pestañas claras y oscuras. -->
+  <rect x="1" y="1.5" width="30" height="8.5" rx="2.4" fill="#4fb3c7"/>
+  <rect x="1" y="11.75" width="30" height="8.5" rx="2.4" fill="#3a93a5"/>
+  <rect x="1" y="22" width="30" height="8.5" rx="2.4" fill="#2b7383"/>
+  <rect x="4.5" y="4.75" width="12" height="2" rx="1" fill="#0d3a44" fill-opacity=".45"/>
+  <rect x="4.5" y="15" width="12" height="2" rx="1" fill="#0d3a44" fill-opacity=".45"/>
+  <rect x="4.5" y="25.25" width="12" height="2" rx="1" fill="#0d3a44" fill-opacity=".45"/>
+  <circle cx="25.5" cy="5.75" r="2.6" fill="#0d3a44" fill-opacity=".5"/>
+  <circle cx="25.5" cy="5.75" r="1.9" fill="#4ee08a"/>
+  <circle cx="25.5" cy="16" r="1.9" fill="#0d3a44" fill-opacity=".45"/>
+  <circle cx="25.5" cy="26.25" r="1.9" fill="#0d3a44" fill-opacity=".45"/>
+</svg>
