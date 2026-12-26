@@ -158,6 +158,8 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
         ["instances", _, "apps"] if *method == Method::DELETE => query.split('&').any(|p| p == "forever=true" || p == "forever"),
         ["instances", _, "conf", "file"] if *method == Method::DELETE => true,
         ["instances", _, "env"] => true,
+        // Acortar la retención borra historial.
+        ["audit", "retention"] => true,
         // Detener o reiniciar Tomcat deja sin servicio a todas sus apps.
         ["instances", _, "action", "stop" | "restart" | "kill"] => true,
         _ => false,
@@ -213,6 +215,8 @@ mod tests {
         assert_eq!(required(&post, "/instances", ""), Role::Admin);
         assert_eq!(required(&post, "/versions/11.0.30", ""), Role::Admin);
         assert_eq!(required(&post, "/me/confirm", ""), Role::Viewer);
+        assert_eq!(required(&Method::GET, "/audit.csv", "from=2026-01-01"), Role::Viewer);
+        assert_eq!(required(&Method::PUT, "/audit/retention", ""), Role::Admin);
         assert!(Role::Admin > Role::Operator && Role::Operator > Role::Viewer);
     }
 
@@ -229,6 +233,8 @@ mod tests {
         assert!(sensitive(&Method::PUT, "/panel-users/ana/active", ""));
         assert!(!sensitive(&Method::GET, "/panel-users", ""));
         assert!(sensitive(&Method::POST, "/instances/a/action/stop", ""));
+        assert!(sensitive(&Method::PUT, "/audit/retention", ""));
+        assert!(!sensitive(&Method::GET, "/audit.csv", ""));
         assert!(sensitive(&Method::POST, "/instances/a/action/restart", ""));
         assert!(sensitive(&Method::POST, "/instances/a/action/kill", ""));
         assert!(!sensitive(&Method::POST, "/instances/a/action/start", ""));

@@ -1,4 +1,5 @@
 mod accounts;
+mod audit;
 mod confedit;
 mod deploy;
 mod envvars;
@@ -55,6 +56,9 @@ struct Config {
     users: Vec<Account>,
     #[serde(default)]
     instances: Vec<Instance>,
+    /// Meses de historial que se guardan; 0 = todos.
+    #[serde(default)]
+    audit_months: u32,
 }
 
 /// Quién hace la petición en curso y desde dónde, para anotarlo en los historiales.
@@ -184,9 +188,17 @@ impl App {
             "user": user, "ip": current_ip(), "instance": instance, "action": action, "result": result, "detail": detail,
         });
         let _guard = self.audit.lock().unwrap();
-        let file = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("audit.log"));
+        let path = audit::file_for(&self.dir, &chrono::Local::now().format("%Y-%m").to_string());
+        let new_month = !path.exists();
+        let file = fs::create_dir_all(audit::folder(&self.dir))
+            .and_then(|_| fs::OpenOptions::new().create(true).append(true).open(&path));
         if let Err(e) = file.and_then(|mut f| writeln!(f, "{line}")) {
             eprintln!("No pude escribir el registro de acciones: {e}");
+        }
+        // Al empezar un mes se borran los que ya no se guardan.
+        if new_month {
+            let keep = self.config.lock().unwrap().audit_months;
+            audit::prune(&self.dir, keep, chrono::Local::now().date_naive());
         }
     }
 
@@ -1893,27 +1905,124 @@ async fn log_stream(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-async fn audit(State(app): State<Shared>) -> Json<Value> {
+#[derive(Deserialize, Default)]
+struct AuditQuery {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+    #[serde(default)]
+    user: String,
+    #[serde(default)]
+    instance: String,
+    #[serde(default)]
+    result: String,
+    #[serde(default)]
+    q: String,
+    limit: Option<usize>,
+}
+
+impl AuditQuery {
+    fn filter(&self) -> Result<audit::Filter, Fail> {
+        let date = |v: &str| -> Result<Option<chrono::NaiveDate>, Fail> {
+            if v.is_empty() {
+                return Ok(None);
+            }
+            chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").map(Some).map_err(|_| "Fecha no válida: usa AAAA-MM-DD.".to_string().into())
+        };
+        Ok(audit::Filter {
+            from: date(&self.from)?,
+            to: date(&self.to)?,
+            user: self.user.clone(),
+            instance: self.instance.clone(),
+            result: self.result.clone(),
+            text: self.q.trim().to_string(),
+        })
+    }
+}
+
+/// Qué eventos puede ver quien pregunta: con instancias limitadas, los de esas instancias
+/// y los propios.
+fn audit_visibility(app: &App) -> impl Fn(&Value) -> bool {
     let me = current_user();
-    // Con instancias limitadas: solo los eventos de esas instancias y los propios.
     let allowed: Option<Vec<String>> = app.account(&me).filter(|a| a.restricted()).map(|a| {
         let config = app.config.lock().unwrap();
         config.instances.iter().filter(|i| a.sees(&i.id)).map(|i| i.name.clone()).collect()
     });
-    let text = fs::read_to_string(app.dir.join("audit.log")).unwrap_or_default();
-    let rows: Vec<Value> = text
-        .lines()
-        .rev()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|r| {
-            allowed.as_ref().is_none_or(|names| {
-                let inst = r["instance"].as_str().unwrap_or("");
-                r["user"] == me.as_str() || (!inst.is_empty() && names.iter().any(|n| n == inst))
-            })
+    move |r: &Value| {
+        allowed.as_ref().is_none_or(|names| {
+            let inst = r["instance"].as_str().unwrap_or("");
+            r["user"] == me.as_str() || (!inst.is_empty() && names.iter().any(|n| n == inst))
         })
-        .take(200)
-        .collect();
-    Json(json!(rows))
+    }
+}
+
+const AUDIT_PAGE: usize = 500;
+
+async fn audit_list(State(app): State<Shared>, Query(q): Query<AuditQuery>) -> Res<Json<Value>> {
+    let filter = q.filter()?;
+    let visible = audit_visibility(&app);
+    let limit = q.limit.unwrap_or(AUDIT_PAGE).min(AUDIT_PAGE);
+    let dir = app.dir.clone();
+    let found = tokio::task::spawn_blocking(move || audit::search(&dir, &filter, visible, Some(limit)))
+        .await
+        .map_err(|_| "Error interno del panel.".to_string())?;
+    let months = audit::months(&app.dir);
+    let retention = app.config.lock().unwrap().audit_months;
+    Ok(Json(json!({
+        "rows": found.rows, "total": found.total, "users": found.users, "instances": found.instances,
+        "oldest": months.last(), "retention": retention, "limit": limit,
+    })))
+}
+
+async fn audit_csv(State(app): State<Shared>, Query(q): Query<AuditQuery>) -> Res<Response> {
+    let filter = q.filter()?;
+    let visible = audit_visibility(&app);
+    let dir = app.dir.clone();
+    let found = tokio::task::spawn_blocking(move || audit::search(&dir, &filter, visible, None))
+        .await
+        .map_err(|_| "Error interno del panel.".to_string())?;
+    let range = match (q.from.as_str(), q.to.as_str()) {
+        ("", "") => String::new(),
+        (f, t) => format!(" del {} al {}", if f.is_empty() { "inicio" } else { f }, if t.is_empty() { "hoy" } else { t }),
+    };
+    app.log_action("", "Exportar historial", "ok", &format!("{} eventos{range}", found.total));
+    let name = format!("historial-{}.csv", chrono::Local::now().format("%Y-%m-%d"));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        ],
+        audit::to_csv(&found.rows),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct Retention {
+    months: u32,
+}
+
+async fn set_audit_retention(State(app): State<Shared>, Json(b): Json<Retention>) -> Res<Json<Value>> {
+    if ![0, 3, 6, 12, 24, 36].contains(&b.months) {
+        return Err("Elige 3, 6, 12, 24 o 36 meses, o guardarlo siempre.".to_string().into());
+    }
+    {
+        let mut config = app.config.lock().unwrap();
+        config.audit_months = b.months;
+        app.save(&config)?;
+    }
+    let removed = {
+        let _guard = app.audit.lock().unwrap();
+        audit::prune(&app.dir, b.months, chrono::Local::now().date_naive())
+    };
+    let detail = match (b.months, removed.len()) {
+        (0, _) => "Se guarda siempre".to_string(),
+        (m, 0) => format!("{m} meses"),
+        (m, _) => format!("{m} meses. Borrados: {}", removed.join(", ")),
+    };
+    app.log_action("", "Cambiar la retención del historial", "ok", &detail);
+    Ok(Json(json!({ "ok": true, "removed": removed })))
 }
 
 // ---------- Arranque ----------
@@ -2030,6 +2139,10 @@ async fn main() {
     let (changed, shown) = prepare_accounts(&mut config, reset).unwrap_or_else(|e| die(&e));
     let dir = fs::canonicalize(&dir).unwrap_or(dir);
     versions::clean_partial(&dir);
+    if let Err(e) = audit::migrate(&dir) {
+        eprintln!("No pude separar el historial por mes: {e}");
+    }
+    audit::prune(&dir, config.audit_months, chrono::Local::now().date_naive());
     let app = Arc::new(App {
         dir,
         port: bind.port(),
@@ -2066,7 +2179,9 @@ async fn main() {
         .route("/panel-users/{name}/reset", post(reset_account))
         .route("/panel-users/{name}/instances", put(set_account_instances))
         .route("/panel-users/{name}/active", put(set_account_active))
-        .route("/audit", get(audit))
+        .route("/audit", get(audit_list))
+        .route("/audit.csv", get(audit_csv))
+        .route("/audit/retention", put(set_audit_retention))
         .route("/instances", get(list_instances).post(add_instance))
         .route("/instances/{id}", put(edit_instance).delete(remove_instance))
         .route("/instances/{id}/action/{what}", post(action))

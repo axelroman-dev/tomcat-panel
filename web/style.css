@@ -356,3 +356,15 @@ td.num button.link { padding-left: 0; padding-right: 0; }
 .danger-card.wide-card > :not(.buttons) { grid-column: 1; }
 .danger-card.wide-card > .buttons { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
 @media (max-width: 640px) { .danger-card.wide-card { grid-template-columns: 1fr; } .danger-card.wide-card > .buttons { grid-column: 1; grid-row: auto; } }
+
+/* Historial: filtros con etiqueta arriba, en una fila que se acomoda. */
+.audit-filters { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-end; }
+.audit-filters label { font-size: 13px; color: var(--muted); gap: 2px; }
+.audit-filters label.grow { flex: 1 1 220px; max-width: 420px; }
+.audit-filters input, .audit-filters select { color: var(--text); font-size: 15px; }
+.audit-filters select { min-width: 130px; }
+.audit-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.audit-bar .retention { display: flex; align-items: center; gap: 8px; font-weight: 400; font-size: 13px; color: var(--muted); }
+.audit-bar .retention select { min-height: 30px; padding: 2px 8px; font-size: 13px; color: var(--text); }
+a.button { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); text-decoration: none; white-space: nowrap; }
+a.button:hover { border-color: var(--accent); }

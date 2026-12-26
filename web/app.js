@@ -664,7 +664,7 @@ function homeCard(i) {
 }
 
 const loadHomeActivity = attempt(async () => {
-  const rows = (await api('/audit')).slice(0, 8);
+  const rows = (await api('/audit?limit=8')).rows;
   const names = { ok: 'Correcto', warn: 'Con aviso', error: 'Error' };
   $('#home-activity').replaceChildren(...(rows.length ? rows.map((r) => el('tr', {},
     el('td', { textContent: r.time }), el('td', { textContent: r.user ?? '' }), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
@@ -2203,30 +2203,58 @@ $('#remove').onclick = attempt(async () => {
   else if (i.owned) toast('Su carpeta sigue guardada: puedes volver a agregarla desde Agregar instancia → Recuperar.');
 });
 
-let auditRows = [];
-function renderAudit() {
+// El historial se filtra en el servidor: así se busca en todos los meses, no solo en lo último.
+const AUDIT_FIELDS = { from: '#audit-from', to: '#audit-to', user: '#audit-user', instance: '#audit-instance', result: '#audit-result', q: '#audit-filter' };
+function auditQuery() {
+  const q = new URLSearchParams();
+  for (const [k, sel] of Object.entries(AUDIT_FIELDS)) { const v = $(sel).value.trim(); if (v) q.set(k, v); }
+  return q;
+}
+function fillSelect(sel, all, values) {
+  const keep = $(sel).value;
+  $(sel).replaceChildren(el('option', { value: '', textContent: all }), ...values.map((v) => el('option', { value: v, textContent: v })));
+  // Lo elegido se conserva aunque en estas fechas no aparezca.
+  if (keep && !values.includes(keep)) $(sel).append(el('option', { value: keep, textContent: keep }));
+  $(sel).value = keep;
+}
+let auditSeq = 0;
+const loadAudit = attempt(async () => {
+  const q = auditQuery(), seq = ++auditSeq;
+  $('#audit-export').href = `/api/audit.csv${q.size ? `?${q}` : ''}`;
+  const d = await api(`/audit${q.size ? `?${q}` : ''}`);
+  if (seq !== auditSeq) return; // llegó una respuesta más nueva
+  fillSelect('#audit-user', 'Todos', d.users);
+  fillSelect('#audit-instance', 'Todas', d.instances);
+  $('#audit-retention').value = String(d.retention);
+  if (d.oldest) $('#audit-from').min = $('#audit-to').min = `${d.oldest}-01`;
   const names = { ok: 'Correcto', warn: 'Con aviso', error: 'Error' };
-  const inst = $('#audit-instance').value, result = $('#audit-result').value, q = $('#audit-filter').value.toLowerCase();
-  const shown = auditRows.filter((r) => (!inst || r.instance === inst) && (!result || r.result === result)
-    && (!q || `${r.time} ${r.user ?? ''} ${r.ip ?? ''} ${r.instance} ${r.action} ${r.detail}`.toLowerCase().includes(q)));
-  $('#audit-count').textContent = shown.length === auditRows.length ? `${auditRows.length} ${auditRows.length === 1 ? 'evento' : 'eventos'}.` : `${shown.length} de ${auditRows.length} eventos.`;
-  $('#audit-rows').replaceChildren(...(shown.length ? shown.map((r) => el('tr', {},
+  const filtered = q.size > 0;
+  $('#audit-count').textContent = d.total === 0 ? (filtered ? 'Ningún evento coincide.' : 'Todavía no hay eventos.')
+    : d.total > d.rows.length ? `${d.total} eventos${filtered ? ' coinciden' : ''}. Se muestran los ${d.rows.length} más recientes; el CSV los trae todos.`
+    : `${d.total} ${d.total === 1 ? 'evento' : 'eventos'}${filtered ? (d.total === 1 ? ' coincide' : ' coinciden') : ''}.`;
+  $('#audit-rows').replaceChildren(...(d.rows.length ? d.rows.map((r) => el('tr', {},
     el('td', { textContent: r.time }), el('td', {}, r.user ?? '', r.ip ? el('small', { textContent: r.ip }) : null), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
     el('td', { className: r.result }, names[r.result] ?? r.result, r.detail ? el('small', { textContent: r.detail }) : null)))
-    : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Ningún evento coincide.' }))]));
-}
-const loadAudit = attempt(async () => {
-  auditRows = await api('/audit');
-  const names = [...new Set(auditRows.map((r) => r.instance).filter(Boolean))].sort();
-  const keep = $('#audit-instance').value;
-  $('#audit-instance').replaceChildren(el('option', { value: '', textContent: 'Todas las instancias' }),
-    ...names.map((n) => el('option', { value: n, textContent: n })));
-  $('#audit-instance').value = names.includes(keep) ? keep : '';
-  renderAudit();
+    : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: filtered ? 'Ningún evento coincide con los filtros.' : 'Todavía no hay eventos.' }))]));
 });
 $('#audit-reload').onclick = loadAudit;
-for (const id of ['#audit-instance', '#audit-result']) $(id).onchange = renderAudit;
-$('#audit-filter').oninput = renderAudit;
+for (const k of ['from', 'to', 'user', 'instance', 'result']) $(AUDIT_FIELDS[k]).onchange = loadAudit;
+let auditTyping = null;
+$('#audit-filter').oninput = () => { clearTimeout(auditTyping); auditTyping = setTimeout(loadAudit, 300); };
+$('#audit-clear').onclick = () => { for (const sel of Object.values(AUDIT_FIELDS)) $(sel).value = ''; loadAudit(); };
+$('#audit-retention').onchange = attempt(async (e) => {
+  const sel = e.target, months = Number(sel.value);
+  const oldest = new Date(); oldest.setMonth(oldest.getMonth() - months + 1);
+  const from = `${oldest.getFullYear()}-${String(oldest.getMonth() + 1).padStart(2, '0')}`;
+  if (months && !(await ask(`¿Guardar solo ${months} meses de historial?`, [
+    `Se borran ahora los meses anteriores a ${from}, y cada mes nuevo borra el más viejo.`,
+    'Si necesitas conservarlos, exporta antes el CSV.',
+  ], 'Guardar', 'warning solid'))) { loadAudit(); return; }
+  try {
+    const r = await api('/audit/retention', 'PUT', { months });
+    toast(r.removed.length ? `Retención guardada. Se borraron: ${r.removed.join(', ')}.` : 'Retención guardada.');
+  } finally { loadAudit(); }
+});
 
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
 

@@ -49,11 +49,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 30 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia y las acciones delicadas.
+Hay 32 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas y el historial por mes con su CSV.
 
 ## Pendiente
 
-Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. También se pueden desactivar cuentas, las acciones delicadas piden otra vez la contraseña y las destructivas piden escribir el nombre. Falta exportar el historial y HTTPS integrado. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. También se pueden desactivar cuentas, las acciones delicadas piden otra vez la contraseña y las destructivas piden escribir el nombre. El historial se filtra en el servidor, se exporta a CSV y se guarda por mes con retención configurable. Falta HTTPS integrado. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -127,8 +127,9 @@ Después del MVP:
 - [x] Escribir el nombre para confirmar al quitar una instancia, borrar una app para siempre o borrar un usuario del panel
 - [x] Auditoría: registrar el usuario en cada acción, incluidos los inicios de sesión fallidos, y en el historial de despliegues
 - [x] Auditoría: registrar también la IP (con `--trust-proxy`, la de `X-Forwarded-For`)
-- [ ] Auditoría: filtrar por fecha, usuario, instancia y acción, y exportar a CSV
-- [ ] Auditoría: un archivo por mes con retención configurable; el operador ve solo su actividad
+- [x] Auditoría: filtrar por fecha, usuario, instancia, resultado y texto (en el servidor, en todos los meses), y exportar a CSV
+- [x] Auditoría: un archivo por mes con retención configurable (siempre, o de 3 a 36 meses)
+- [ ] Auditoría: decidir si el operador ve solo su actividad (hoy ve todo, salvo que esté limitado a ciertas instancias)
 - [ ] HTTPS integrado con un certificado propio, sin depender de un túnel SSH o un proxy
 
 ### Fase 5: apps sin reiniciar Tomcat

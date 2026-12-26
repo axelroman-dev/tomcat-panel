@@ -163,6 +163,16 @@ Cada persona entra con su usuario. Hay tres roles:
 
 Al actualizar desde una versión sin usuarios, la contraseña de siempre pasa al usuario `admin`.
 
+## Historial del panel
+
+*Configuración → Historial* muestra cada acción: fecha, usuario, IP, instancia, resultado y detalle.
+
+- Se filtra por fechas, usuario, instancia, resultado y texto. El filtro corre en el servidor y busca en todos los meses guardados. La tabla muestra hasta 500 eventos, los más recientes.
+- *Exportar CSV* descarga lo que coincide con los filtros, sin límite. El archivo va en UTF-8 con BOM para que Excel lea bien las tildes. Un valor que empieza con `=`, `+`, `-` o `@` se guarda con un apóstrofo delante, para que la hoja de cálculo no lo ejecute como fórmula. Cada exportación queda en el historial.
+- Se guarda un archivo por mes en `panel-data/audit/AAAA-MM.log`. Al actualizar desde una versión anterior, el `audit.log` único se reparte por mes al arrancar.
+- Un admin elige cuánto se guarda: siempre (por defecto) o 3, 6, 12, 24 o 36 meses. Acortarlo borra al momento los meses anteriores y pide la contraseña. Después, cada mes nuevo borra el más viejo.
+- Un usuario limitado a ciertas instancias solo ve, y solo exporta, los eventos de esas instancias y los suyos.
+
 ## Consola
 
 La pestaña *Consola* muestra los logs de la instancia en vivo. Primero se elige el tipo de log: la consola de Tomcat, `catalina`, los errores de las apps (`localhost`), los accesos, el Manager… Si ese tipo rota por día, aparece una segunda lista con las fechas, con la más reciente primero. El filtro deja ver solo las líneas que contienen un texto, y los errores y avisos se marcan en color.
