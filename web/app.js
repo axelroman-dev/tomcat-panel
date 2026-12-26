@@ -211,13 +211,14 @@ function renderDetail(i) {
   // Con Tomcat detenido no se despliega: el panel no podría comprobar que la app responda.
   const locked = busy || uploading || !i.running;
   const why = !i.running ? 'Inicia Tomcat para desplegar o restaurar.' : '';
-  $('#edit').disabled = busy || uploading;
   $('#new-war').disabled = locked;
   $('#new-war').title = why;
   $('#apps-hint').textContent = why || sessionsHint;
   document.querySelectorAll('#apps button, #apps select').forEach((b) => { b.disabled = locked; b.title = why; });
 
   if (!uploading) renderOp(i);
+  if (tabNow() === 'settings' && settingsData && settingsData.running !== i.running && !busy
+      && !$('#settings-panel').contains(document.activeElement)) loadSettings();
   const key = [i.id, busy, i.op?.kind, i.op?.outcome, i.op?.message].join('|');
   if (key !== appsKey && !busy) {
     appsKey = key;
@@ -306,7 +307,7 @@ const loadApps = attempt(async (id) => {
   const i = selected();
   const counts = i.running ? await api(`/instances/${id}/sessions`).catch(() => null) : null;
   if (id !== current) return;
-  sessionsHint = i.running && counts && !counts.configured ? 'Para ver las sesiones, configura el usuario del Manager en Editar.'
+  sessionsHint = i.running && counts && !counts.configured ? 'Para ver las sesiones, configura el acceso al Manager en Ajustes.'
     : counts?.error ? `Sesiones: ${counts.error}` : '';
   if (i.running) $('#apps-hint').textContent = sessionsHint;
   const http = i.server?.connectors.find((c) => c.kind === 'http');
@@ -766,7 +767,9 @@ const loadSettings = attempt(async () => {
   }));
   portsForm.querySelector('.primary').disabled = !d.writable;
 
+  fillGeneral();
   const m = d.memory;
+  memoryForm.elements.other.value = m.other ?? '';
   memoryForm.elements.xms.value = m.xms ?? '';
   memoryForm.elements.xmx.value = m.xmx ?? '';
   memoryForm.elements.xmx.max = memoryForm.elements.xms.max = m.total_mb || '';
@@ -789,7 +792,7 @@ function human(mb) { return mb >= 1024 ? `${+(mb / 1024).toFixed(1)} GB` : `${mb
 function settingsSaved(r, what) {
   const note = $('#settings-note');
   note.className = `notice ${r.warnings?.length ? 'warn' : 'ok'}`;
-  note.replaceChildren(el('span', { textContent: [`${what} guardados.`, ...(r.warnings ?? []), r.running ? 'Reinicia Tomcat para aplicarlos.' : 'Se aplicarán cuando inicies Tomcat.'].join(' ') }));
+  note.replaceChildren(el('span', { textContent: [what, ...(r.warnings ?? []), r.running ? 'Reinicia Tomcat para aplicarlos.' : 'Se aplicarán cuando inicies Tomcat.'].join(' ') }));
   if (r.running) note.append(el('button', { className: 'warning', textContent: 'Reiniciar ahora', onclick: () => act('restart') }));
   note.hidden = false;
 }
@@ -810,7 +813,7 @@ portsForm.addEventListener('submit', async (e) => {
     await loadSettings();
     await refresh();
     if (conf?.file.path === 'conf/server.xml' && !dirty()) openConf(conf.file.path, false);
-    settingsSaved(r, 'Puertos');
+    settingsSaved(r, 'Puertos guardados.');
   } catch (err) {
     error.textContent = err.message;
   }
@@ -822,20 +825,78 @@ memoryForm.addEventListener('submit', async (e) => {
   error.textContent = '';
   const num = (v) => (v === '' ? null : +v);
   try {
-    const r = await api(`/instances/${current}/settings/memory`, 'PUT', { xms: num(memoryForm.elements.xms.value), xmx: num(memoryForm.elements.xmx.value) });
+    const r = await api(`/instances/${current}/settings/memory`, 'PUT', { xms: num(memoryForm.elements.xms.value), xmx: num(memoryForm.elements.xmx.value), other: memoryForm.elements.other.value });
     await loadSettings();
     await refresh();
-    settingsSaved(r, 'Valores de memoria');
+    settingsSaved(r, 'Opciones de Java guardadas.');
   } catch (err) {
     error.textContent = err.message;
   }
 });
+
+const generalForm = $('#general-form'), managerForm = $('#manager-form');
+
+// Rellena General, Acceso al Manager y Quitar con los datos de la instancia abierta.
+function fillGeneral() {
+  const i = selected();
+  if (!i) return;
+  const c = i.config;
+  for (const f of ['name', 'home', 'base', 'java_home', 'service']) generalForm.elements[f].value = c[f] ?? '';
+  // Las carpetas de una instancia creada por el panel no se cambian a mano.
+  $('#general-folders').hidden = i.owned;
+  $('#general-facts').textContent = [
+    i.version && `Tomcat ${i.version}`,
+    i.owned ? `creada por el panel en ${c.base}` : null,
+  ].filter(Boolean).join(', ');
+  const lock = i.running;
+  for (const f of ['home', 'base', 'service']) generalForm.elements[f].disabled = lock;
+  $('#general-lock').hidden = !lock;
+  generalForm.querySelector('.form-error').textContent = '';
+
+  managerForm.elements.manager_user.value = c.manager_user ?? '';
+  managerForm.elements.manager_password.value = '';
+  managerForm.elements.manager_password.placeholder = i.manager_password_set ? 'Sin cambios' : '';
+  $('#manager-state').textContent = c.manager_user ? `El panel entra como ${c.manager_user}.` : 'El panel no tiene acceso: no se ven las sesiones.';
+  managerForm.querySelector('.form-error').textContent = '';
+
+  $('#remove').disabled = i.running;
+  $('#remove-info').textContent = i.running ? 'Detén Tomcat antes de quitarla: si no, seguiría encendido sin que el panel lo vea.'
+    : i.owned ? 'La quita del panel. Podrás borrar también su carpeta, o recuperarla después.'
+    : 'La quita del panel. Tomcat y sus archivos no se tocan: podrás registrarlo otra vez.';
+}
+
+// Guarda la instancia con los campos cambiados; lo demás queda como está.
+async function saveInstance(form, fields) {
+  const i = selected(), error = form.querySelector('.form-error');
+  error.textContent = '';
+  const body = { ...i.config, manager_password: '' };
+  for (const f of fields) if (!form.elements[f].disabled) body[f] = form.elements[f].value;
+  try {
+    await api(`/instances/${i.id}`, 'PUT', body);
+    await refresh();
+    fillGeneral();
+    toast('Guardado.');
+  } catch (err) {
+    error.textContent = err.message;
+  }
+}
+generalForm.addEventListener('submit', (e) => { e.preventDefault(); saveInstance(generalForm, ['name', 'home', 'base', 'java_home', 'service']); });
+managerForm.addEventListener('submit', (e) => { e.preventDefault(); saveInstance(managerForm, ['manager_user', 'manager_password']); });
 
 // ---------- Archivos de configuración ----------
 
 const text = $('#conf-text'), gutter = $('#conf-lines');
 let confFor = null;    // instancia cuya lista de archivos se muestra
 let conf = null;       // archivo abierto: { file, backups, effect, original }
+let confEditing = false; // el visor pasa a editor solo con el botón Editar
+
+// Lo común tiene su formulario: se indica al abrir el archivo.
+const FORM_FOR = {
+  'conf/tomcat-users.xml': ['Para agregar o cambiar usuarios usa la pestaña Usuarios.', 'users', 'Ir a Usuarios'],
+  'conf/server.xml': ['Para cambiar puertos usa la pestaña Ajustes.', 'settings', 'Ir a Ajustes'],
+  'bin/setenv.sh': ['Para la memoria y las opciones de Java usa la pestaña Ajustes.', 'settings', 'Ir a Ajustes'],
+  'bin/setenv.bat': ['Para la memoria y las opciones de Java usa la pestaña Ajustes.', 'settings', 'Ir a Ajustes'],
+};
 
 const dirty = () => !!conf && text.value !== conf.original;
 
@@ -893,11 +954,15 @@ function markFile() {
 }
 
 function showFile(data) {
+  if (data?.file.path !== conf?.file.path) confEditing = false;
   conf = data;
   const f = data?.file;
   text.value = f?.text ?? '';
   text.disabled = !f;
-  text.readOnly = !!f && !f.writable;
+  text.readOnly = !confEditing || (!!f && !f.writable);
+  const hint = $('#conf-hint'), form = f && FORM_FOR[f.path];
+  hint.hidden = !form;
+  if (form) hint.replaceChildren(el('span', { textContent: form[0] }), el('button', { className: 'link', textContent: form[2], onclick: () => showTab(form[1]) }));
   text.scrollTop = 0;
   $('#conf-name').textContent = f?.path ?? 'Elige un archivo';
   $('#conf-meta').textContent = !f ? '' : [
@@ -923,6 +988,9 @@ function updateConf() {
   const changed = dirty();
   $('#conf-save').disabled = !changed || !conf?.file.writable;
   $('#conf-discard').disabled = !changed;
+  $('#conf-edit').hidden = confEditing;
+  $('#conf-edit').disabled = !conf || !conf.file.writable;
+  $('#conf-save').hidden = $('#conf-discard').hidden = !confEditing;
   markFile();
 }
 text.addEventListener('input', () => {
@@ -950,6 +1018,23 @@ const openConf = attempt(async (path, guard = true) => {
   if (id !== current) return;
   data.original = data.file.text;
   showFile(data);
+});
+
+$('#conf-edit').onclick = attempt(async () => {
+  let ok = false;
+  try { ok = localStorage.getItem('tp-edit-ok') === '1'; } catch {}
+  if (!ok) {
+    const yes = await ask('Edición avanzada', [
+      'Lo común es más seguro desde los formularios: usuarios en la pestaña Usuarios, y puertos, memoria y opciones de Java en Ajustes.',
+      'Aquí puedes cambiar cualquier cosa. El panel revisa el XML y guarda la versión anterior en el historial, pero un valor incorrecto puede impedir que Tomcat arranque.',
+    ], 'Entendido, editar', 'warning solid');
+    if (!yes) return;
+    try { localStorage.setItem('tp-edit-ok', '1'); } catch {}
+  }
+  confEditing = true;
+  text.readOnly = false;
+  updateConf();
+  text.focus();
 });
 
 $('#conf-discard').onclick = attempt(async () => {
@@ -1064,6 +1149,8 @@ const loadBackup = attempt(async (stamp) => {
   const { text: old } = await api(`/instances/${current}/conf/backup?path=${encodeURIComponent(conf.file.path)}&backup=${encodeURIComponent(stamp)}`);
   if (dirty() && !(await leaveConf())) return;
   $('#conf-history-dialog').close();
+  confEditing = true;
+  text.readOnly = !conf.file.writable;
   text.value = old;
   updateConf();
   toast(`Cargada la versión del ${stampDate(stamp)}. Revísala y guárdala para volver a ella.`);
@@ -1083,10 +1170,6 @@ function openForm(i) {
   for (const f of FIELDS) form.elements[f].value = i?.config[f] ?? '';
   form.elements.manager_password.placeholder = i?.manager_password_set ? 'Sin cambios' : '';
   form.querySelector('details').open = FIELDS.slice(2).some((f) => i?.config[f]);
-  $('#remove').hidden = !i;
-  $('#remove').disabled = !!i?.running;
-  $('#remove').title = i?.running ? 'Detén Tomcat antes de quitar la instancia.' : '';
-  $('#manager-auto').hidden = !i;
   dialog.showModal();
 }
 let lost = [];
@@ -1137,7 +1220,6 @@ const openRecover = attempt(async () => {
 });
 $('#choose-register').onclick = () => { $('#add-dialog').close(); openForm(null); };
 $('#choose-create').onclick = () => { $('#add-dialog').close(); openCreate(); };
-$('#edit').onclick = () => openForm(selected());
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1161,8 +1243,8 @@ $('#manager-auto').onclick = attempt(async () => {
   ], 'Configurar');
   if (!yes) return;
   const r = await api(`/instances/${i.id}/manager-user`, 'POST');
-  dialog.close();
   await refresh();
+  loadSettings();
   const notes = [];
   if (!r.manager_installed) notes.push('Esta instancia no tiene la app manager: instálala para ver las sesiones.');
   notes.push(r.running ? 'Reinicia Tomcat para que lo tome.' : 'Se aplicará cuando inicies Tomcat.');
@@ -1171,7 +1253,6 @@ $('#manager-auto').onclick = attempt(async () => {
 
 $('#remove').onclick = attempt(async () => {
   const i = selected();
-  dialog.close();
   if (i.running) throw new Error('Detén Tomcat antes de quitar la instancia: si no, seguiría encendido sin que el panel lo vea.');
   const lines = [];
   let files = null;

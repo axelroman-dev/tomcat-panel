@@ -156,6 +156,11 @@ pub fn with_heap(opts: &str, xms: Option<u64>, xmx: Option<u64>, total_mb: u64) 
     Ok(out.join(" "))
 }
 
+/// Las opciones de Java sin -Xms ni -Xmx.
+pub fn other_opts(opts: &str) -> String {
+    opts.split_whitespace().filter(|t| !t.starts_with("-Xms") && !t.starts_with("-Xmx")).collect::<Vec<_>>().join(" ")
+}
+
 pub fn human(mb: u64) -> String {
     if mb >= 1024 { format!("{:.1} GB", mb as f64 / 1024.0).replace(".0 GB", " GB") } else { format!("{mb} MB") }
 }

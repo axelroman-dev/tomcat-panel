@@ -49,7 +49,7 @@ El panel no deja reemplazar ni restaurar `manager` ni `host-manager`.
 
 ## Acceso al Manager en una instancia existente
 
-En *Editar → Opciones avanzadas → Acceso al Manager* hay dos opciones:
+En *Ajustes → Acceso al Manager* hay dos opciones:
 
 - **Configurar automáticamente:** el panel agrega su usuario `tomcat-panel` a `conf/tomcat-users.xml`, junto con los roles que falten. Antes guarda una copia como `tomcat-users.xml.panel-FECHA.bak`. Si el usuario ya existía, solo cambia su clave. Hay que reiniciar Tomcat para que lo tome, y el usuario del panel necesita permiso para escribir ese archivo.
 - **Escribir un usuario propio** que ya tenga el rol `manager-jmx`.
@@ -67,18 +67,21 @@ En la pestaña *Usuarios* están los usuarios de `conf/tomcat-users.xml` y sus r
 - Si un usuario tiene `manager-gui` junto con `manager-script` o `manager-jmx`, el panel avisa: Tomcat recomienda separarlos.
 - Si el `Realm` de `server.xml` guarda las claves con hash (`CredentialHandler`), por ahora solo se pueden cambiar los roles. Las claves se cambian en la pestaña *Archivos*.
 
-## Puertos y memoria
+## Ajustes de una instancia
 
-En la pestaña *Ajustes* de cada instancia:
+Todo lo configurable de una instancia está en su pestaña *Ajustes*:
 
+- **General:** el nombre, las carpetas de Tomcat (`CATALINA_HOME` y `CATALINA_BASE`), el `JAVA_HOME` y el servicio del sistema. Las carpetas y el servicio solo se cambian con Tomcat detenido: si no, el panel dejaría de verlo y no podría detenerlo. Las carpetas de una instancia creada por el panel no se muestran, porque no se cambian a mano.
 - **Puertos:** el de apagado y el de cada conector (HTTP, HTTPS, AJP). Se cambian en `conf/server.xml` tocando solo el número, con el mismo respaldo e historial que el editor. Si un conector HTTP redirige al puerto HTTPS que cambia, su `redirectPort` también se actualiza. El panel no deja repetir un puerto dentro de la instancia, ni usar el del panel o el de otra instancia, y avisa si el puerto nuevo ya lo ocupa otro programa. El puerto de apagado solo se puede cambiar con Tomcat detenido: encendido escucha en el anterior y ya no se podría detener.
-- **Memoria de Java:** memoria inicial (`-Xms`) y máxima (`-Xmx`) en MB, con accesos rápidos y la memoria total del servidor. Se guarda en las opciones de Java de la instancia (las mismas de *Editar*), que el panel pasa como `CATALINA_OPTS` al iniciar. Con Tomcat encendido muestra el `-Xmx` con el que corre. Si `bin/setenv` también define la memoria, lo avisa. En los Tomcat que corren como servicio se configura en el servicio.
+- **Memoria de Java:** memoria inicial (`-Xms`) y máxima (`-Xmx`) en MB, con accesos rápidos y la memoria total del servidor, y las demás opciones de Java (por ejemplo `-Dfile.encoding=UTF-8`). El panel las pasa como `CATALINA_OPTS` al iniciar. Con Tomcat encendido muestra el `-Xmx` con el que corre. Si `bin/setenv` también define la memoria, lo avisa. En los Tomcat que corren como servicio se configura en el servicio.
+- **Acceso al Manager:** el usuario con el que el panel lee las sesiones (ver abajo).
+- **Quitar la instancia** del panel.
 
-Los dos cambios se aplican al reiniciar, y el panel ofrece hacerlo.
+Los puertos y las opciones de Java se aplican al reiniciar, y el panel ofrece hacerlo.
 
-## Editar archivos de configuración
+## Archivos de configuración
 
-En la pestaña *Archivos* de cada instancia se pueden editar:
+La pestaña *Archivos* de cada instancia abre los archivos en solo lectura. Al abrir `tomcat-users.xml`, `server.xml` o `setenv`, indica qué pestaña cubre lo común: *Usuarios* o *Ajustes*. Para lo que los formularios no cubren (HTTPS, recursos de base de datos, valves, logging) está el botón *Editar*. La primera vez avisa que es edición avanzada. Se pueden editar:
 
 - los archivos de `conf/` (`server.xml`, `tomcat-users.xml`, `context.xml`, `web.xml`, `logging.properties`, entre otros);
 - el contexto de cada app (`conf/Catalina/localhost/*.xml`);
@@ -87,7 +90,7 @@ En la pestaña *Archivos* de cada instancia se pueden editar:
 Al guardar, el panel:
 
 1. Muestra las diferencias con la versión guardada.
-2. Revisa que el XML sea válido. Si hay un error, lleva el cursor a esa línea. En `server.xml` revisa además que tenga `Service`, `Engine`, `Host` y conectores, sin puertos repetidos.
+2. Revisa que el XML sea válido. Si hay un error, lleva el cursor a esa línea. En `server.xml` revisa además que tenga `Service`, `Engine`, `Host` y conectores, sin puertos repetidos. Aplica las mismas reglas que los formularios: con Tomcat encendido no deja cambiar el puerto de apagado, y no deja quitar el usuario con el que el panel entra al Manager.
 3. No guarda si alguien cambió el archivo en disco desde que lo abriste.
 4. Guarda la versión anterior en `CATALINA_BASE/panel-backups/.conf/` con permiso 600. Conserva las últimas 30 de cada archivo, que se pueden recuperar desde *Historial*.
 5. Escribe sobre el mismo archivo, de modo que no cambian su dueño ni sus permisos. También respeta la codificación (UTF-8 o ISO-8859-1) y los fines de línea (LF o CRLF).
@@ -133,7 +136,7 @@ El panel puede mostrar cuántas sesiones tiene cada app y, de cada una, el usuar
     <role rolename="manager-jmx"/>
     <user username="panel" password="UNA-CLAVE-LARGA" roles="manager-jmx"/>
     ```
-3. Ese usuario y su clave en *Editar → Opciones avanzadas → Sesiones de las apps*.
+3. Ese usuario y su clave en *Ajustes → Acceso al Manager*.
 
 El usuario de cada sesión se busca en los atributos `usuario`, `Login`, `User`, `userName`, `UserName`, `Utilisateur` y `SPRING_SECURITY_LAST_USERNAME`, como hace el Manager. Si la app lo guarda con otro nombre, la sesión aparece como *Sin identificar*. Se detallan como máximo 100 sesiones por app, y cada consulta queda en el historial.
 

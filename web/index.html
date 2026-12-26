@@ -50,7 +50,6 @@
         <button data-do="start" class="success">Iniciar</button>
         <button data-do="restart" class="warning">Reiniciar</button>
         <button data-do="stop" class="danger">Detener</button>
-        <button id="edit" class="link">Editar</button>
       </div>
     </header>
 
@@ -105,6 +104,21 @@
     <section id="settings-panel" class="settings-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
       <p id="settings-note" class="notice" hidden></p>
       <div class="cards">
+        <form id="general-form" class="card">
+          <h3>General</h3>
+          <label>Nombre <input name="name" required></label>
+          <p id="general-facts" class="hint"></p>
+          <div id="general-folders" class="fields">
+            <label>Carpeta de Tomcat (CATALINA_HOME) <input name="home" required spellcheck="false"></label>
+            <label>Carpeta de la instancia (CATALINA_BASE) <input name="base" placeholder="Igual que la carpeta de Tomcat" spellcheck="false"></label>
+          </div>
+          <label>JAVA_HOME <input name="java_home" placeholder="El del sistema" spellcheck="false"></label>
+          <label>Servicio del sistema <input name="service" placeholder="Ninguno: el panel usa los scripts" spellcheck="false">
+            <small>Si Tomcat corre como servicio, su nombre (por ejemplo tomcat10). En Linux, una unidad de usuario de systemd se escribe user:nombre.</small></label>
+          <p id="general-lock" class="hint" hidden>Detén Tomcat para cambiar las carpetas o el servicio: si no, el panel dejaría de verlo.</p>
+          <p class="form-error" role="alert"></p>
+          <div class="buttons"><button class="primary">Guardar</button></div>
+        </form>
         <form id="ports-form" class="card">
           <h3>Puertos</h3>
           <p class="hint">Se cambian en conf/server.xml. Solo cambia el número: el resto del archivo queda igual.</p>
@@ -122,10 +136,27 @@
               <small>-Xmx. Vacío usa el valor de Java: un cuarto de la memoria del servidor.</small></label>
           </div>
           <div class="presets" id="memory-presets"></div>
+          <label>Otras opciones de Java <input name="other" placeholder="-Dfile.encoding=UTF-8" spellcheck="false">
+            <small>Se agregan a CATALINA_OPTS al iniciar desde el panel.</small></label>
           <p id="memory-warn" class="notice warn" hidden></p>
           <p class="form-error" role="alert"></p>
-          <div class="buttons"><button class="primary">Guardar memoria</button></div>
+          <div class="buttons"><button class="primary">Guardar</button></div>
         </form>
+        <form id="manager-form" class="card">
+          <h3>Acceso al Manager</h3>
+          <p class="hint">Sirve para ver las sesiones de las apps. El panel puede crear su propio usuario en conf/tomcat-users.xml, o puedes escribir uno que ya tenga el rol manager-jmx.</p>
+          <p id="manager-state" class="hint"></p>
+          <button type="button" id="manager-auto" class="left-link link">Configurar automáticamente</button>
+          <label>Usuario <input name="manager_user" autocomplete="off" spellcheck="false" placeholder="Sin acceso"></label>
+          <label>Clave <input name="manager_password" type="password" autocomplete="new-password"></label>
+          <p class="form-error" role="alert"></p>
+          <div class="buttons"><button class="primary">Guardar</button></div>
+        </form>
+        <div class="card danger-card">
+          <h3>Quitar la instancia</h3>
+          <p id="remove-info" class="hint"></p>
+          <div class="buttons"><button type="button" id="remove" class="danger">Quitar del panel</button></div>
+        </div>
       </div>
     </section>
 
@@ -137,10 +168,12 @@
             <strong id="conf-name"></strong>
             <small id="conf-meta"></small>
           </div>
+          <button id="conf-edit" disabled>Editar</button>
           <button id="conf-history" disabled>Historial</button>
           <button id="conf-discard" disabled>Descartar cambios</button>
           <button id="conf-save" class="primary" disabled>Revisar y guardar</button>
         </div>
+        <p id="conf-hint" class="notice info" hidden></p>
         <p id="conf-note" class="notice warn" hidden></p>
         <div class="editor">
           <pre id="conf-lines" class="gutter" aria-hidden="true"></pre>
@@ -171,14 +204,12 @@
       <fieldset class="group">
         <legend>Acceso al Manager</legend>
         <small>Sirve para ver las sesiones de las apps. El panel puede crear su propio usuario en conf/tomcat-users.xml, o puedes escribir uno que ya tenga el rol manager-jmx.</small>
-        <button type="button" id="manager-auto">Configurar automáticamente</button>
         <label>Usuario del Manager <input name="manager_user" autocomplete="off" placeholder="panel"></label>
         <label>Clave del Manager <input name="manager_password" type="password" autocomplete="new-password"></label>
       </fieldset>
     </details>
     <p class="form-error" role="alert"></p>
     <div class="buttons">
-      <button type="button" id="remove" class="danger left">Quitar del panel</button>
       <button type="button" data-close>Cancelar</button>
       <button class="primary">Guardar</button>
     </div>

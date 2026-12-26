@@ -101,7 +101,7 @@ async fn jmx(inst: &Instance, params: &[(&str, &str)]) -> Result<String, String>
     match status {
         200 if body.starts_with("OK") => Ok(body.to_string()),
         200 => Err(format!("El Manager respondió: {}", body.lines().next().unwrap_or("").trim())),
-        401 => Err("Usuario o clave del Manager incorrectos. Revisa conf/tomcat-users.xml y la instancia en Editar.".into()),
+        401 => Err("Usuario o clave del Manager incorrectos. Revísalos en Ajustes → Acceso al Manager.".into()),
         403 => Err("Al usuario del Manager le falta el rol manager-jmx, o el RemoteAddrValve de la app manager no deja entrar al panel.".into()),
         404 => Err("Este Tomcat no tiene instalada la app manager.".into()),
         s => Err(format!("El Manager respondió HTTP {s}.")),

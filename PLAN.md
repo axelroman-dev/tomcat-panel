@@ -33,7 +33,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, crea instancias con puertos libres y configura el usuario del panel en `tomcat-users.xml` |
 | Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio |
 | Usuarios de Tomcat | Agrega, edita y quita usuarios de `tomcat-users.xml` con casillas para los roles, sin reiniciar y sin tocar el resto del archivo |
-| Puertos y memoria | Cambia los puertos de `server.xml` sin repetirlos con otras instancias, y la memoria de Java (`-Xms`, `-Xmx`) con la memoria del servidor a la vista |
+| Ajustes de la instancia | Una pestaña con nombre, carpetas, servicio, puertos de `server.xml` sin repetirlos con otras instancias, memoria y opciones de Java, y acceso al Manager. *Archivos* abre en solo lectura y la edición avanzada sigue las mismas reglas |
 
 ## Pruebas
 
@@ -101,6 +101,7 @@ Después del MVP:
 - [x] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
 - [ ] Guardar las claves de Tomcat con hash (`CredentialHandler`) y poder cambiarlas también en ese caso
 - [x] Editar puertos y memoria de una instancia con un formulario
+- [x] Juntar en *Ajustes* todo lo configurable de una instancia (general, puertos, opciones de Java, acceso al Manager, quitar) y dejar *Archivos* como visor, con edición avanzada a propósito y las mismas reglas que los formularios
 - [ ] Variables de entorno y secretos por instancia o app, sin editar archivos a mano
 - [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
 - [ ] Resaltado de sintaxis y búsqueda en el editor

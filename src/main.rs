@@ -371,10 +371,15 @@ async fn save_instance(app: Shared, id: Option<String>, body: Instance) -> Res<J
         let old = app.instance(id)?;
         // La interfaz nunca recibe la clave: vacía significa "sin cambios" si el usuario es el mismo.
         if inst.manager_password.is_empty() && inst.manager_user == old.manager_user {
-            inst.manager_password = old.manager_password;
+            inst.manager_password = old.manager_password.clone();
         }
         if app.ops.lock().unwrap().get(id).is_some_and(|o| o.running) {
             return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
+        }
+        // Encendido, cambiar las carpetas o el servicio dejaría al panel sin ver ni poder detener ese Tomcat.
+        let moved = inst.home != old.home || inst.base != old.base || inst.service != old.service;
+        if moved && tomcat::is_running(&old).await {
+            return Err(Fail(StatusCode::CONFLICT, "Detén Tomcat para cambiar sus carpetas o su servicio: si no, el panel dejaría de verlo.".into()));
         }
     }
     inst.id = id.clone().unwrap_or_else(|| random(10));
@@ -877,7 +882,7 @@ async fn session_counts(State(app): State<Shared>, Path(id): Path<String>) -> Re
 async fn session_detail(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<Upload>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
     if !sessions::configured(&inst) {
-        return Err("Configura el usuario del Manager en Editar para ver las sesiones.".to_string().into());
+        return Err("Configura el acceso al Manager en Ajustes para ver las sesiones.".to_string().into());
     }
     if !deploy::valid_app(&q.app) {
         return Err("Nombre de app no válido.".to_string().into());
@@ -933,6 +938,14 @@ struct ConfSave {
 async fn conf_save(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<ConfSave>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
     let action = format!("Editar {}", b.path);
+    // La misma regla que en Ajustes: encendido, Tomcat escucha en el puerto de apagado anterior.
+    if b.path == "conf/server.xml" && tomcat::is_running(&inst).await {
+        let old = confedit::open(&inst, &b.path)?.text;
+        let shutdown = |t: &str| settings::ports(t).ok().and_then(|r| r.into_iter().find(|r| r.key == "shutdown")).map(|r| r.port);
+        if shutdown(&old).is_some() && shutdown(&old) != shutdown(&b.text) {
+            return Err("Detén Tomcat para cambiar el puerto de apagado: encendido escucha en el anterior, y el panel ya no podría detenerlo.".to_string().into());
+        }
+    }
     match confedit::save(&inst, &b.path, &b.text, &b.version) {
         Ok(saved) => {
             let changed = saved.backup.is_some() || b.version.is_empty();
@@ -1035,6 +1048,7 @@ async fn get_settings(State(app): State<Shared>, Path(id): Path<String>) -> Res<
         "writable": server.writable,
         "memory": {
             "xms": xms, "xmx": xmx, "total_mb": total_memory_mb(),
+            "other": settings::other_opts(&inst.java_opts),
             "running_xmx": proc.as_ref().and_then(|p| p.heap.clone()),
             "setenv": setenv_heap,
             "service": !inst.service.is_empty(),
@@ -1104,14 +1118,17 @@ async fn save_ports(State(app): State<Shared>, Path(id): Path<String>, Json(b): 
 struct MemoryBody {
     xms: Option<u64>,
     xmx: Option<u64>,
+    /// Las demás opciones de Java. Sin este campo se conservan las que había.
+    other: Option<String>,
 }
 
 async fn save_memory(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<MemoryBody>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
     if !inst.service.is_empty() {
-        return Err("Este Tomcat corre como servicio: su memoria se configura en el servicio, no en el panel.".to_string().into());
+        return Err("Este Tomcat corre como servicio: sus opciones de Java se configuran en el servicio, no en el panel.".to_string().into());
     }
-    let opts = settings::with_heap(&inst.java_opts, b.xms, b.xmx, total_memory_mb())?;
+    let base_opts = b.other.as_deref().map(str::trim).unwrap_or(&inst.java_opts);
+    let opts = settings::with_heap(base_opts, b.xms, b.xmx, total_memory_mb())?;
     let updated = {
         let mut config = app.config.lock().unwrap();
         let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or("Esa instancia ya no está registrada.".to_string())?;

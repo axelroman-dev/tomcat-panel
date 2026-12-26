@@ -210,8 +210,8 @@ pub fn check(inst: &Instance, path: &str, text: &str) -> Result<Vec<String>, Str
                     && n.attribute("username").or(n.attribute("name")) == Some(inst.manager_user.as_str())
             });
             if !still {
-                warnings.push(format!(
-                    "Quitaste el usuario {}, que el panel usa para leer las sesiones. Dejarán de verse.",
+                return Err(format!(
+                    "No quites el usuario {}: el panel lo usa para leer las sesiones. Si ya no quieres que el panel entre al Manager, borra su usuario en Ajustes → Acceso al Manager.",
                     inst.manager_user
                 ));
             }
@@ -463,8 +463,9 @@ mod tests {
         let err = save(&inst, &o.path, "<tomcat-users>\n<user a=1/>\n</tomcat-users>", &o.version).unwrap_err();
         assert!(err.contains("línea 2"), "{err}");
 
-        let s = save(&inst, &o.path, "<tomcat-users/>\n", &o.version).unwrap();
-        assert_eq!(s.warnings.len(), 1);
+        assert!(save(&inst, &o.path, "<tomcat-users/>\n", &o.version).unwrap_err().contains("tomcat-panel"));
+        let s = save(&inst, &o.path, "<tomcat-users>\n  <user username=\"tomcat-panel\" password=\"y\" roles=\"manager-jmx\"/>\n</tomcat-users>\n", &o.version).unwrap();
+        assert!(s.warnings.is_empty());
         assert_eq!(read_backup(&inst, &o.path, s.backup.as_deref().unwrap()).unwrap(), users);
         // Con la versión vieja ya no se puede guardar encima.
         assert_eq!(save(&inst, &o.path, users, &o.version).unwrap_err(), "CONFLICT");

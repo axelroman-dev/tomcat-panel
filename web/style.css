@@ -93,6 +93,9 @@ nav { display: grid; gap: 2px; align-content: start; overflow-y: auto; }
 .notice { padding: 10px 14px; border-radius: 6px; margin-bottom: 6px; }
 .notice.warn { background: var(--warn-bg); color: var(--warn); }
 .notice.ok { background: var(--ok-bg); color: var(--ok); }
+.notice.info { background: var(--bg); border: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; margin: 0 0 8px; }
+.danger-card { border-color: color-mix(in srgb, var(--error) 40%, var(--line)); }
+.card > .buttons { margin-top: 0; }
 #conf-note { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; margin: 0 0 8px; }
 .op { padding: 12px 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); display: grid; gap: 6px; justify-items: start; }
 .op.ok { background: var(--ok-bg); }
@@ -124,11 +127,12 @@ td.error { color: var(--error); } td.warn { color: var(--warn); } td.ok { color:
 .log .muted { color: var(--log-muted); }
 .log-bottom { position: absolute; right: 24px; bottom: 14px; }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
-.card { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 18px; display: grid; gap: 12px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr)); gap: 16px; align-items: start; }
+.card { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 18px; display: grid; gap: 12px; min-width: 0; }
+.card .hint, .card small { overflow-wrap: anywhere; }
 .fields { display: grid; gap: 12px; }
 .fields label small { font-weight: 400; }
-.port-row { display: grid; grid-template-columns: 90px 140px 1fr; gap: 10px; align-items: center; }
+.port-row { display: grid; grid-template-columns: 80px 110px 1fr; gap: 10px; align-items: center; }
 .port-row span { font-weight: 600; }
 .port-row input { width: 100%; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; }
