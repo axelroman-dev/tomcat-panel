@@ -3,6 +3,8 @@ name = "tomcat-panel"
 version = "0.1.0"
 edition = "2021"
 description = "Panel web para administrar instancias locales de Apache Tomcat"
+authors = ["axelroman-dev"]
+repository = "https://github.com/axelroman-dev/tomcat-panel"
 
 [dependencies]
 argon2 = { version = "0.5", features = ["std"] }

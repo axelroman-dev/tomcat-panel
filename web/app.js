@@ -200,6 +200,7 @@ async function loadMe() {
   $('#me-name').textContent = me.username;
   $('#me-avatar').textContent = me.username.slice(0, 1).toUpperCase();
   $('#me-detail').textContent = `Rol ${me.role_name}`;
+  $('#about-version').textContent = `Versión ${me.version}`;
   // Si la sección abierta de Configuración ya no está permitida, vuelve a General.
   if (view === 'config' && !sectionAllowed(section)) showSection('general');
   // Si la pestaña abierta ya no está permitida, vuelve a Aplicaciones.

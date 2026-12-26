@@ -643,7 +643,9 @@ async fn me(State(app): State<Shared>) -> Res<Json<Value>> {
     let user = current_user();
     let config = app.config.lock().unwrap();
     let account = config.users.iter().find(|a| a.username == user).ok_or(Fail(StatusCode::UNAUTHORIZED, "Inicia sesión.".into()))?;
-    Ok(Json(account_json(account)))
+    let mut v = account_json(account);
+    v["version"] = json!(env!("CARGO_PKG_VERSION"));
+    Ok(Json(v))
 }
 
 /// El tour de bienvenida terminó o se saltó: no se vuelve a abrir solo.
