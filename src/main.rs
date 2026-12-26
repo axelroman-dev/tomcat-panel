@@ -112,6 +112,9 @@ struct Op {
     message: String,
     /// App y respaldo a los que se puede volver
     rollback: Option<(String, String)>,
+    /// Errores de configuración que detuvieron un reinicio antes de apagar Tomcat
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    config_errors: Vec<String>,
 }
 
 struct Staged {
@@ -247,6 +250,9 @@ impl Reporter {
     }
     pub fn step(&self, text: &str) {
         self.edit(|op| op.steps.push(text.into()));
+    }
+    pub fn config_errors(&self, lines: Vec<String>) {
+        self.edit(|op| op.config_errors = lines);
     }
     pub fn rollback(&self, app: &str, stamp: &str) {
         self.edit(|op| op.rollback = Some((app.into(), stamp.into())));
@@ -887,7 +893,31 @@ async fn remove_instance(State(app): State<Shared>, Path(id): Path<String>, Quer
     Ok(Json(json!({ "ok": true, "detail": detail })))
 }
 
-async fn action(State(app): State<Shared>, Path((id, what)): Path<(String, String)>) -> Res<Json<Value>> {
+#[derive(Deserialize, Default)]
+struct ActionQuery {
+    /// Reiniciar aunque la comprobación de la configuración haya fallado.
+    #[serde(default)]
+    unchecked: bool,
+}
+
+/// Antes de apagar Tomcat para reiniciarlo: si no arrancaría, mejor que siga encendido.
+pub async fn check_before_restart(inst: &Instance, rep: &Reporter) -> Result<(), String> {
+    rep.step("Comprobando la configuración");
+    match tomcat::configtest(inst).await {
+        tomcat::Check::Ok => Ok(()),
+        tomcat::Check::Skipped(why) => {
+            rep.step(&format!("No se pudo comprobar la configuración: {why}"));
+            Ok(())
+        }
+        tomcat::Check::Failed(lines) => {
+            let first = lines.first().cloned().unwrap_or_default();
+            rep.config_errors(lines);
+            Err(format!("La configuración tiene errores y Tomcat no arrancaría, así que no se detuvo: sigue como estaba. {first}"))
+        }
+    }
+}
+
+async fn action(State(app): State<Shared>, Path((id, what)): Path<(String, String)>, Query(q): Query<ActionQuery>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
     let kind = match what.as_str() {
         "start" => "Iniciar",
@@ -896,7 +926,11 @@ async fn action(State(app): State<Shared>, Path((id, what)): Path<(String, Strin
         "kill" => "Forzar cierre",
         _ => return Err(Fail(StatusCode::NOT_FOUND, "Acción desconocida.".into())),
     };
+    let kind = if what == "restart" && q.unchecked { "Reiniciar sin comprobar" } else { kind };
     run_op(&app, inst, kind.into(), move |inst, rep| async move {
+        if what == "restart" && !q.unchecked && tomcat::is_running(&inst).await {
+            check_before_restart(&inst, &rep).await?;
+        }
         if what == "kill" {
             rep.step("Cerrando el proceso");
             tomcat::kill(&inst).await?;
@@ -913,6 +947,18 @@ async fn action(State(app): State<Shared>, Path((id, what)): Path<(String, Strin
         let started = tomcat::start(&inst).await?;
         tomcat::wait_ready(&inst, &started, None).await
     })
+}
+
+/// Comprobar la configuración a pedido, por ejemplo después de editar server.xml.
+async fn configtest(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let (result, lines, note) = match tomcat::configtest(&inst).await {
+        tomcat::Check::Ok => ("ok", vec![], String::new()),
+        tomcat::Check::Failed(lines) => ("error", lines, String::new()),
+        tomcat::Check::Skipped(why) => ("skipped", vec![], why),
+    };
+    app.log_action(&inst.name, "Comprobar configuración", if result == "skipped" { "warn" } else { result }, lines.first().unwrap_or(&note));
+    Ok(Json(json!({ "result": result, "lines": lines, "note": note })))
 }
 
 // ---------- Aplicaciones ----------
@@ -2214,6 +2260,7 @@ async fn main() {
         .route("/instances/{id}/action/{what}", post(action))
         .route("/instances/{id}/apps", get(apps).delete(remove_app))
         .route("/instances/{id}/apps/reload", post(reload_app))
+        .route("/instances/{id}/configtest", post(configtest))
         .route("/instances/{id}/apps/power/{command}", post(app_power))
         .route("/instances/{id}/apps/history", get(app_history))
         .route("/instances/{id}/sessions/expire", post(expire_sessions))

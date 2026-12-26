@@ -182,7 +182,7 @@ pub fn required(method: &Method, path: &str, query: &str) -> Role {
         return if rest.first() == Some(&"conf") { Role::Operator } else { Role::Viewer };
     }
     let operator = match rest {
-        ["action", _] | ["apps", "reload"] | ["apps", "power", _] | ["sessions", "expire"] => true,
+        ["action", _] | ["apps", "reload"] | ["apps", "power", _] | ["sessions", "expire"] | ["configtest"] => true,
         ["upload"] | ["upload", _] | ["restore"] => true,
         // Quitar una app guarda un respaldo; borrarla para siempre es de admin.
         ["apps"] if *method == Method::DELETE => !query.split('&').any(|p| p == "forever=true" || p == "forever"),
@@ -206,6 +206,7 @@ mod tests {
         assert_eq!(required(&post, "/me/password", ""), Role::Viewer);
         assert_eq!(required(&post, "/logout", ""), Role::Viewer);
         assert_eq!(required(&post, "/instances/a/action/restart", ""), Role::Operator);
+        assert_eq!(required(&post, "/instances/a/configtest", ""), Role::Operator);
         assert_eq!(required(&Method::PUT, "/instances/a/upload", "app=x"), Role::Operator);
         assert_eq!(required(&post, "/instances/a/upload/tok", ""), Role::Operator);
         assert_eq!(required(&Method::DELETE, "/instances/a/apps", "app=x"), Role::Operator);

@@ -559,8 +559,17 @@ function renderOp(i) {
   } else {
     delete opStart[i.id];
     parts.push(el('strong', { textContent: op.kind }));
-    parts.push(el('p', { textContent: op.message }));
+    const errs = op.config_errors ?? [];
+    if (errs.length) {
+      parts.push(el('p', { textContent: 'La configuración tiene errores y Tomcat no arrancaría, así que no se detuvo: sigue como estaba. Esto dijo Tomcat:' }));
+      parts.push(configLines(errs));
+    } else parts.push(el('p', { textContent: op.message }));
     const row = el('div', { className: 'op-buttons' });
+    if (errs.length) {
+      const spot = errorSpot(errs);
+      row.append(need('operator', el('button', { textContent: `Ver ${spotName(spot)}`, onclick: () => openConfFile(spot.path, spot.line) })));
+      row.append(need('operator', el('button', { className: 'warning', textContent: 'Reiniciar sin comprobar', onclick: () => act('restart-unchecked') })));
+    }
     if (op.rollback && op.outcome !== 'ok') {
       const [app, stamp] = op.rollback;
       row.append(need('operator', el('button', { textContent: 'Volver a la versión anterior', onclick: () => restore(app, stamp) })));
@@ -604,11 +613,63 @@ const act = attempt(async (what) => {
   const texts = {
     stop: [`¿Detener ${name}?`, ['Todas sus aplicaciones dejarán de responder hasta que lo inicies otra vez.'], 'Detener', 'danger solid'],
     restart: [`¿Reiniciar ${name}?`, ['Sus aplicaciones no responderán mientras reinicia, y las sesiones abiertas pueden perderse.'], 'Reiniciar', 'warning solid'],
+    'restart-unchecked': [`¿Reiniciar ${name} sin comprobar?`, [
+      'Tomcat dijo que su configuración tiene errores. Si los tiene de verdad, se detendrá y no volverá a arrancar hasta que los corrijas.',
+      'Hazlo solo si sabes que el aviso no aplica.'], 'Reiniciar de todos modos', 'danger solid'],
     kill: [`¿Forzar el cierre de ${name}?`, ['El proceso se corta de inmediato. Lo que las aplicaciones estén guardando en este momento puede quedar a medias.'], 'Forzar cierre', 'danger solid'],
   };
   if (texts[what] && !(await ask(...texts[what]))) return;
-  await api(`/instances/${i.id}/action/${what}`, 'POST');
+  const path = what === 'restart-unchecked' ? 'restart?unchecked=true' : what;
+  await api(`/instances/${i.id}/action/${path}`, 'POST');
   await refresh();
+});
+
+// Lo que respondió catalina configtest, una línea por error.
+const configLines = (lines) => el('pre', { className: 'config-lines', textContent: lines.join('\n') });
+
+// El archivo y la línea del error: setenv ("bin/setenv.sh: line 2") o server.xml ("lineNumber: 124").
+function errorSpot(lines) {
+  for (const l of lines) {
+    const m = l.match(/(bin[\\/]setenv\.(?:sh|bat))(?::? line (\d+))?/);
+    if (m) return { path: m[1].replace('\\', '/'), line: Number(m[2] ?? 0) };
+  }
+  for (const l of lines) { const m = l.match(/lineNumber: (\d+)|line \[(\d+)\]/); if (m) return { path: 'conf/server.xml', line: Number(m[1] ?? m[2]) }; }
+  return { path: 'conf/server.xml', line: 0 };
+}
+const spotName = (spot) => spot.path.split('/').pop();
+
+// Abre un archivo en la pestaña Archivos y, si se indica, lleva el cursor a esa línea.
+async function openConfFile(path, line = 0) {
+  showTab('conf');
+  if (conf?.file.path !== path) await openConf(path);
+  if (conf?.file.path !== path || !line) return;
+  const lines = text.value.split('\n');
+  const n = Math.min(line, lines.length);
+  const start = lines.slice(0, n - 1).reduce((sum, l) => sum + l.length + 1, 0);
+  text.focus();
+  text.setSelectionRange(start, start + lines[n - 1].length);
+  const height = parseFloat(getComputedStyle(text).lineHeight) || 20;
+  text.scrollTop = Math.max(0, (n - 1) * height - text.clientHeight / 3);
+}
+
+$('#conf-check').onclick = attempt(async () => {
+  const b = $('#conf-check'), id = current, label = b.textContent;
+  b.disabled = true;
+  b.textContent = 'Comprobando…';
+  try {
+    const r = await api(`/instances/${id}/configtest`, 'POST');
+    if (id !== current) return;
+    if (r.result === 'ok') toast('La configuración está bien: Tomcat la puede leer.');
+    else if (r.result === 'skipped') toast(`No se pudo comprobar: ${r.note}.`);
+    else {
+      const spot = errorSpot(r.lines);
+      if (await ask('La configuración tiene errores', ['Tomcat no arrancaría así. Esto dijo:', configLines(r.lines)], `Ver ${spotName(spot)}`))
+        openConfFile(spot.path, spot.line);
+    }
+  } finally {
+    b.disabled = false;
+    b.textContent = label;
+  }
 });
 document.querySelectorAll('[data-do]').forEach((b) => (b.onclick = () => act(b.dataset.do)));
 

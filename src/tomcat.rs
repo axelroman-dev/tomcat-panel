@@ -321,6 +321,99 @@ async fn service_do(action: &str, name: &str) -> Result<(), String> {
     Err(format!("El servicio {name} rechazó la orden: {text}"))
 }
 
+// ---------- Comprobar la configuración ----------
+
+pub enum Check {
+    Ok,
+    /// La configuración tiene errores: Tomcat no arrancaría. Trae las líneas que lo explican.
+    Failed(Vec<String>),
+    /// No se pudo comprobar (por ejemplo, falta Java para el servicio). Se sigue sin comprobar.
+    Skipped(String),
+}
+
+const CHECK_WAIT: Duration = Duration::from_secs(90);
+
+/// `catalina configtest`: Tomcat lee server.xml y setenv sin arrancar, en una JVM aparte.
+/// Con Tomcat encendido los puertos ya están ocupados; eso lo anota en el log pero no cuenta
+/// como error, así que se puede comprobar antes de detenerlo.
+pub async fn configtest(inst: &Instance) -> Check {
+    let mut cmd = inst.command("configtest");
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let out = match timeout(CHECK_WAIT, cmd.output()).await {
+        Err(_) => return Check::Skipped("la comprobación tardó más de 90 segundos".into()),
+        Ok(Err(e)) => return Check::Skipped(format!("no pude ejecutar {}: {e}", inst.script().display())),
+        Ok(Ok(o)) => o,
+    };
+    if out.status.success() {
+        return Check::Ok;
+    }
+    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let no_java = ["JAVA_HOME nor the JRE_HOME", "JAVA_HOME environment variable is not defined correctly", "JRE_HOME environment variable is not defined correctly"];
+    // Un servicio arranca con su propio entorno: que aquí falte Java no dice nada de su configuración.
+    if !inst.service.is_empty() && no_java.iter().any(|m| text.contains(m)) {
+        return Check::Skipped("el panel no encuentra Java con el que comprobarla; configura JAVA_HOME en Ajustes".into());
+    }
+    Check::Failed(check_lines(&text))
+}
+
+/// Las líneas que explican el error, sin la hora ni el hilo que Tomcat pone delante.
+pub fn check_lines(text: &str) -> Vec<String> {
+    let important = |l: &str| {
+        ["SEVERE", "GRAVE", "Exception", "Caused by", "Error", "error", "Invalid", "Unrecognized", "JAVA_HOME", "JRE_HOME", "lineNumber", "line "]
+            .iter()
+            .any(|k| l.contains(k))
+    };
+    let noise = |l: &str| l.trim_start().starts_with("at ") || l.contains("Configuration error detected!") || l.contains("Address already in use")
+        || l.contains("bind") || l.contains("Failed to initialize connector") || l.contains("Protocol handler initialization failed")
+        || l.contains("Fallo al iniciar el conector");
+    let clean = |l: &str| {
+        // "26-Dec-2026 15:22:54.123 GRAVE [main] org.apache...Catalina.parseServerXml Mensaje" -> "GRAVE ... Mensaje"
+        let l = l.trim();
+        let l = match l.find(" [main] ") {
+            Some(i) => {
+                let level = l[..i].rsplit(' ').next().unwrap_or("");
+                let rest = &l[i + 8..];
+                let rest = rest.split_once(' ').map_or(rest, |(_, m)| m);
+                format!("{level} {rest}")
+            }
+            None => l.to_string(),
+        };
+        l.chars().take(400).collect::<String>()
+    };
+    let mut lines: Vec<String> = text.lines().filter(|l| !l.trim().is_empty() && important(l) && !noise(l)).map(clean).collect();
+    if lines.is_empty() {
+        lines = text.lines().filter(|l| !l.trim().is_empty() && !noise(l)).map(clean).collect();
+        let skip = lines.len().saturating_sub(8);
+        lines.drain(..skip);
+    }
+    // Sin la ruta completa del archivo, que ya se sabe cuál es.
+    for l in lines.iter_mut() {
+        if let (Some(a), Some(b)) = (l.find("systemId: "), l.find("; lineNumber")) {
+            if a < b {
+                l.replace_range(a..b + 2, "");
+            }
+        }
+    }
+    // .../bin/setenv.sh: line 2 -> bin/setenv.sh: line 2
+    for l in lines.iter_mut() {
+        if let Some(i) = l.find("/bin/setenv.").or_else(|| l.find("\\bin\\setenv.")) {
+            let start = l[..i].rfind(' ').map_or(0, |s| s + 1);
+            l.replace_range(start..i + 1, "");
+        }
+    }
+    lines.dedup();
+    // Primero la que dice en qué línea está el error.
+    if let Some(i) = lines.iter().position(|l| l.contains("lineNumber") || l.contains("line [")) {
+        let found = lines.remove(i);
+        lines.insert(0, found);
+    }
+    lines.truncate(10);
+    if lines.is_empty() {
+        lines.push("Tomcat terminó con error y no explicó por qué.".into());
+    }
+    lines
+}
+
 // ---------- Iniciar ----------
 
 pub struct Started {
@@ -554,6 +647,21 @@ pub async fn kill(inst: &Instance) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lineas_del_configtest() {
+        let out = "Using CATALINA_BASE:   /opt/t\n26-Dec-2026 15:22:54.123 GRAVE [main] org.apache.tomcat.util.digester.Digester.fatalError Parse fatal error at line [12] column [5]\n\torg.xml.sax.SAXParseException; lineNumber: 12; columnNumber: 5; El tipo de elemento \"Host\" debe terminar\n\t\tat java.base/Foo.bar(Foo.java:1)\n26-Dec-2026 15:22:54.200 GRAVE [main] org.apache.catalina.core.StandardService.initInternal Failed to initialize connector [Connector[HTTP/1.1-8080]]\njava.net.BindException: Address already in use\nConfiguration error detected!\n";
+        let lines = check_lines(out);
+        assert_eq!(lines[0], "GRAVE Parse fatal error at line [12] column [5]");
+        assert!(lines[1].contains("lineNumber: 12"));
+        let class = "SEVERE: Begin event threw exception\njava.lang.ClassNotFoundException: org.x.No\norg.xml.sax.SAXParseException; systemId: file:/opt/t/conf/server.xml; lineNumber: 124; columnNumber: 48; Error at line [124]\n";
+        assert_eq!(check_lines(class)[0], "org.xml.sax.SAXParseException; lineNumber: 124; columnNumber: 48; Error at line [124]");
+        assert!(lines.iter().all(|l| !l.contains("Address already in use") && !l.contains("at java.base")));
+        assert_eq!(check_lines("algo raro\n"), vec!["algo raro".to_string()]);
+        let jvm = "Invalid maximum heap size: -Xmx512q\nError: Could not create the Java Virtual Machine.\n";
+        assert_eq!(check_lines(jvm)[0], "Invalid maximum heap size: -Xmx512q");
+        assert_eq!(check_lines("/opt/t/bin/setenv.sh: line 2: syntax error\n")[0], "bin/setenv.sh: line 2: syntax error");
+    }
 
     #[test]
     fn lee_puertos_y_app_base() {

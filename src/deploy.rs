@@ -614,6 +614,10 @@ async fn install_inner(inst: &Instance, rep: &Reporter, app: &str, source: Sourc
         if matches!(source, Source::Backup(_)) {
             let _ = fs::remove_file(&temp);
         }
+        if let Err(e) = crate::check_before_restart(inst, rep).await {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("{e} La app no se cambió."));
+        }
         rep.step("Deteniendo Tomcat");
         if let Err(e) = tomcat::stop(inst).await {
             let _ = fs::remove_file(&temp);

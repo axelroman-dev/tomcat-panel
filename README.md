@@ -122,6 +122,18 @@ El editor colorea cada archivo según su tipo: XML, `.properties`, `setenv.sh` y
 
 **Buscar** (o Ctrl+F con la pestaña Archivos abierta) marca todas las coincidencias en el archivo y muestra cuántas hay. Enter, F3 o las flechas pasan a la siguiente; Mayús+Enter vuelve a la anterior. Se puede distinguir mayúsculas. En modo edición aparece también **Reemplazar**, de una en una o todas a la vez, y Ctrl+Z lo deshace. Lo reemplazado pasa por la misma revisión antes de guardar.
 
+### Comprobar la configuración
+
+Antes de cada reinicio, el panel ejecuta `catalina configtest`: Tomcat lee `server.xml` y `setenv` en un proceso aparte, sin arrancar, y dice si podría iniciar. Si la configuración tiene errores, el reinicio se cancela antes de detener Tomcat, que sigue funcionando como estaba, y el aviso muestra lo que dijo Tomcat. Lo mismo pasa al desplegar un WAR que necesita reiniciar.
+
+Detecta, por ejemplo, una etiqueta mal escrita o una clase que no existe en `server.xml`, un error de sintaxis en `setenv.sh` o una opción de Java no válida, como `-Xmx512q`. No revisa las apps ni las opciones de Java de la pestaña Ajustes (`CATALINA_OPTS`), porque Tomcat no las usa en esta comprobación.
+
+- **Ver server.xml** (o **Ver setenv.sh**) abre el archivo en la línea del error, cuando Tomcat la dice.
+- **Reiniciar sin comprobar** reinicia de todos modos, por si el aviso no aplica. Si el error es real, Tomcat se detiene y no vuelve a arrancar hasta que lo corrijas.
+- **Comprobar configuración**, en la pestaña Archivos, hace la misma prueba a pedido, por ejemplo después de editar `server.xml`. La pueden usar operadores y administradores.
+
+Si Tomcat corre como servicio y el panel no encuentra Java para la comprobación, el reinicio sigue sin comprobar y lo anota en los pasos.
+
 ### Archivos de tus apps en conf/
 
 Muchas apps leen su configuración de un archivo en `conf/` de Tomcat, por ejemplo `conf/miapp.properties`. En *Archivos* están *Nuevo archivo* y *Subir archivo*:

@@ -49,7 +49,7 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 33 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV y el certificado de HTTPS.
+Hay 34 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS y el resumen del configtest.
 
 ## Pendiente
 
@@ -110,7 +110,7 @@ Después del MVP:
 - [ ] Cifrar los secretos guardados con una clave aparte del archivo de configuración
 - [ ] Usar las variables dentro de `context.xml` (`${DB_CLAVE}` en un `Resource`), con `EnvironmentPropertySource`
 - [x] Crear, subir y borrar archivos propios en `conf/` (la configuración que leen las apps, como un `.properties`), sin cambiar su codificación
-- [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
+- [x] Probar la configuración con `catalina configtest` antes de cada reinicio y a pedido, con los errores resumidos y la línea donde están
 - [x] Colores en el editor para XML, `.properties`, `setenv`, `.policy`, JSON, YAML e `.ini`, sin bibliotecas externas
 - [x] Búsqueda en el editor, con reemplazo en modo edición
 
