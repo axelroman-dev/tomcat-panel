@@ -143,6 +143,18 @@
           <p class="form-error" role="alert"></p>
           <div class="buttons"><button class="primary">Guardar</button></div>
         </form>
+        <form id="env-form" class="card wide-card">
+          <h3>Variables de entorno</h3>
+          <p class="hint">El panel se las pasa a Tomcat al iniciarlo, y tus apps las leen con <code>System.getenv("NOMBRE")</code>. Sirven para la configuración que cambia entre servidores, como la dirección y la clave de la base de datos, sin escribirla en los archivos. Los valores secretos no se vuelven a mostrar: se guardan en el servidor del panel, legibles solo por su usuario.</p>
+          <div id="env-rows" class="env-rows"></div>
+          <p id="env-warn" class="notice warn" hidden></p>
+          <p class="form-error" role="alert"></p>
+          <div class="buttons">
+            <button type="button" id="env-add" class="left">Agregar variable</button>
+            <button type="button" id="env-import">Pegar varias</button>
+            <button class="primary">Guardar</button>
+          </div>
+        </form>
         <form id="manager-form" class="card">
           <h3>Acceso al Manager</h3>
           <p class="hint">Sirve para ver las sesiones de las apps. El panel puede crear su propio usuario en conf/tomcat-users.xml, o puedes escribir uno que ya tenga el rol manager-jmx.</p>

@@ -1,5 +1,6 @@
 mod confedit;
 mod deploy;
+mod envvars;
 mod provision;
 mod sessions;
 mod settings;
@@ -329,6 +330,8 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
                 let mut shown = i.clone();
                 let has_password = !shown.manager_password.is_empty();
                 shown.manager_password.clear();
+                // Las variables tienen su propia pantalla, y los secretos no salen del servidor.
+                shown.env.clear();
                 let row = json!({
                     "id": i.id, "config": shown, "manager_password_set": has_password, "version": i.version(),
                     "server": xmls[n].as_ref().ok(), "warnings": warnings,
@@ -373,6 +376,8 @@ async fn save_instance(app: Shared, id: Option<String>, body: Instance) -> Res<J
         if inst.manager_password.is_empty() && inst.manager_user == old.manager_user {
             inst.manager_password = old.manager_password.clone();
         }
+        // Las variables solo se cambian desde su pantalla: el navegador nunca las tiene completas.
+        inst.env = old.env.clone();
         if app.ops.lock().unwrap().get(id).is_some_and(|o| o.running) {
             return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
         }
@@ -797,6 +802,7 @@ async fn create_instance(State(app): State<Shared>, Json(body): Json<NewInstance
         service: String::new(),
         manager_user: provision::PANEL_USER.into(),
         manager_password: created.password,
+        env: Vec::new(),
     };
     if let Err(e) = inst.validate() {
         let _ = fs::remove_dir_all(&base);
@@ -905,6 +911,7 @@ async fn recover_instance(State(app): State<Shared>, Json(b): Json<Recover>) -> 
         service: String::new(),
         manager_user: if password.is_some() { provision::PANEL_USER.into() } else { String::new() },
         manager_password: password.unwrap_or_default(),
+        env: Vec::new(),
     };
     inst.validate()?;
     {
@@ -1130,6 +1137,48 @@ async fn get_settings(State(app): State<Shared>, Path(id): Path<String>) -> Res<
         },
         "running": proc.is_some() || tomcat::is_running(&inst).await,
     })))
+}
+
+// ---------- Variables de entorno ----------
+
+async fn get_env(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let setenv = confedit::list(&inst).into_iter().find(|f| f.path.starts_with("bin/setenv")).filter(|f| f.exists);
+    let overridden = setenv
+        .and_then(|f| confedit::open(&inst, &f.path).ok())
+        .map(|o| envvars::overridden_by_setenv(&o.text, &inst.env))
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "vars": envvars::shown(&inst.env),
+        "overridden": overridden,
+        "service": !inst.service.is_empty(),
+        "running": tomcat::is_running(&inst).await,
+    })))
+}
+
+#[derive(Deserialize)]
+struct EnvBody {
+    vars: Vec<envvars::Row>,
+}
+
+async fn save_env(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<EnvBody>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !inst.service.is_empty() {
+        return Err("Este Tomcat corre como servicio: sus variables de entorno se configuran en el servicio, no en el panel.".to_string().into());
+    }
+    let (vars, summary) = envvars::merge(&inst.env, b.vars)?;
+    let changed = vars != inst.env;
+    {
+        let mut config = app.config.lock().unwrap();
+        let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or_else(|| "La instancia ya no existe.".to_string())?;
+        slot.env = vars;
+        app.save(&config)?;
+    }
+    if changed {
+        // Solo los nombres: los valores no quedan en el historial.
+        app.log_action(&inst.name, "Cambiar variables de entorno", "ok", &summary);
+    }
+    Ok(Json(json!({ "changed": changed, "running": tomcat::is_running(&inst).await })))
 }
 
 #[derive(Deserialize)]
@@ -1426,6 +1475,7 @@ async fn main() {
         .route("/instances/{id}/apps", get(apps).delete(remove_app))
         .route("/instances/{id}/apps/reload", post(reload_app))
         .route("/instances/{id}/apps/backups", delete(purge_app))
+        .route("/instances/{id}/env", get(get_env).put(save_env))
         .route("/instances/{id}/upload", put(upload))
         .route("/instances/{id}/upload/{token}", post(confirm).delete(discard))
         .route("/instances/{id}/restore", post(restore))

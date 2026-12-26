@@ -840,6 +840,7 @@ const loadSettings = attempt(async () => {
   portsForm.querySelector('.primary').disabled = !d.writable;
 
   fillGeneral();
+  loadEnv(id);
   const m = d.memory;
   memoryForm.elements.other.value = m.other ?? '';
   memoryForm.elements.xms.value = m.xms ?? '';
@@ -901,6 +902,95 @@ memoryForm.addEventListener('submit', async (e) => {
     await loadSettings();
     await refresh();
     settingsSaved(r, 'Opciones de Java guardadas.');
+  } catch (err) {
+    error.textContent = err.message;
+  }
+});
+
+// ---------- Variables de entorno ----------
+
+const envForm = $('#env-form');
+let envData = null;
+
+const loadEnv = attempt(async (id) => {
+  const d = await api(`/instances/${id}/env`);
+  if (id !== current) return;
+  envData = d;
+  envForm.querySelector('.form-error').textContent = '';
+  $('#env-rows').replaceChildren();
+  d.vars.forEach(addEnvRow);
+  if (!d.vars.length) addEnvRow();
+  envForm.querySelectorAll('input, button').forEach((b) => { b.disabled = d.service; });
+  const warn = [];
+  if (d.service) warn.push('Este Tomcat corre como servicio: sus variables de entorno se configuran en el servicio, no en el panel.');
+  if (d.overridden.length) warn.push(`bin/setenv también define ${d.overridden.join(', ')}: al iniciar, gana el valor de setenv.`);
+  $('#env-warn').hidden = !warn.length;
+  $('#env-warn').textContent = warn.join(' ');
+});
+
+function addEnvRow(v = {}) {
+  const saved = v.secret && v.name;  // un secreto guardado: su valor no está en el navegador
+  const name = el('input', { type: 'text', value: v.name ?? '', placeholder: 'NOMBRE', spellcheck: false, ariaLabel: 'Nombre', autocomplete: 'off' });
+  const value = el('input', { type: v.secret ? 'password' : 'text', value: v.value ?? '', spellcheck: false, ariaLabel: 'Valor', autocomplete: 'new-password',
+    placeholder: saved ? 'Guardado: escribe para cambiarlo' : 'valor' });
+  const secret = el('input', { type: 'checkbox', checked: !!v.secret });
+  secret.onchange = () => {
+    value.type = secret.checked ? 'password' : 'text';
+    // Para dejar de ser secreto hay que escribir el valor: si no, se revelaría.
+    value.placeholder = saved && !secret.checked ? 'Escribe el valor otra vez' : saved ? 'Guardado: escribe para cambiarlo' : 'valor';
+  };
+  const remove = el('button', { type: 'button', className: 'link', textContent: 'Quitar', ariaLabel: `Quitar ${v.name ?? 'variable'}` });
+  const row = el('div', { className: 'env-row' }, name, value, el('label', { className: 'check' }, secret, ' Secreta'), remove);
+  row.original = v.name ?? null;
+  row.saved = !!saved;
+  remove.onclick = () => { row.remove(); if (!$('#env-rows').children.length) addEnvRow(); };
+  $('#env-rows').append(row);
+  return row;
+}
+
+$('#env-add').onclick = () => addEnvRow().querySelector('input').focus();
+
+// Pegar un bloque NOMBRE=valor, como un archivo .env.
+$('#env-import').onclick = attempt(async () => {
+  const area = el('textarea', { rows: 8, spellcheck: false, placeholder: 'DB_URL=jdbc:postgresql://localhost/tienda\nDB_USER=tienda', className: 'mono' });
+  const asSecret = el('input', { type: 'checkbox' });
+  if (!(await ask('Pegar variables', [
+    'Una por línea, como NOMBRE=valor. Las líneas vacías y las que empiezan con # se ignoran. Si una ya existe, se reemplaza su valor.',
+    area, el('label', { className: 'check' }, asSecret, ' Marcarlas como secretas'),
+  ], 'Agregar'))) return;
+  const rows = [...$('#env-rows').children];
+  let added = 0;
+  for (const line of area.value.split(/\r?\n/)) {
+    const t = line.trim().replace(/^export\s+/, '');
+    if (!t || t.startsWith('#') || !t.includes('=')) continue;
+    const k = t.slice(0, t.indexOf('=')).trim();
+    let v = t.slice(t.indexOf('=') + 1).trim();
+    if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
+    let row = rows.find((r) => r.querySelector('input').value.trim() === k)
+      ?? rows.find((r) => !r.querySelector('input').value.trim() && !r.saved);
+    if (!row) { row = addEnvRow(); rows.push(row); }
+    const [name, value, secret] = row.querySelectorAll('input');
+    name.value = k; value.value = v;
+    if (asSecret.checked && !secret.checked) { secret.checked = true; secret.onchange(); }
+    added++;
+  }
+  toast(added ? `${added} ${added === 1 ? 'variable agregada' : 'variables agregadas'}. Revisa y guarda.` : 'No encontré líneas NOMBRE=valor.');
+});
+
+envForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = envForm.querySelector('.form-error');
+  error.textContent = '';
+  const vars = [...$('#env-rows').children].map((row) => {
+    const [name, value, secret] = row.querySelectorAll('input');
+    return { name: name.value, original: row.original, value: value.value, secret: secret.checked };
+  });
+  try {
+    const r = await api(`/instances/${current}/env`, 'PUT', { vars });
+    await loadEnv(current);
+    if (!r.changed) { toast('No había cambios.'); return; }
+    settingsSaved(r, 'Variables de entorno guardadas.');
+    toast(r.running ? 'Variables guardadas. Reinicia Tomcat para aplicarlas.' : 'Variables guardadas.');
   } catch (err) {
     error.textContent = err.message;
   }

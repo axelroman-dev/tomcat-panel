@@ -138,6 +138,13 @@ td.error { color: var(--error); } td.warn { color: var(--warn); } td.ok { color:
 .port-row span { font-weight: 600; }
 .port-row input { width: 100%; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.wide-card { grid-column: 1 / -1; }
+.env-rows { display: grid; gap: 8px; }
+.env-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(180px, 2fr) auto auto; gap: 8px; align-items: center; }
+.env-row input[type=text], .env-row input[type=password] { width: 100%; font-family: ui-monospace, monospace; }
+.env-row .check { white-space: nowrap; }
+.env-head { font-size: 13px; color: var(--muted); font-weight: 600; }
+@media (max-width: 640px) { .env-row { grid-template-columns: 1fr 1fr; } }
 .presets button { min-height: 30px; padding: 2px 10px; font-size: 13px; }
 #settings-note { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
 .roles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
@@ -222,3 +229,4 @@ td.num { font-variant-numeric: tabular-nums; }
   .conf-files { max-height: 200px; }
   .editor { min-height: 60vh; }
 }
+.ask-body textarea.mono { width: 100%; font: 13px/1.5 var(--mono); resize: vertical; }

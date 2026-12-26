@@ -48,6 +48,9 @@ pub struct Instance {
     pub manager_user: String,
     #[serde(default)]
     pub manager_password: String,
+    /// Variables de entorno y secretos que el panel pasa a Tomcat al iniciarlo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<crate::envvars::EnvVar>,
 }
 
 #[derive(Clone, Serialize)]
@@ -159,6 +162,9 @@ impl Instance {
         }
         if !self.java_opts.is_empty() {
             cmd.env("CATALINA_OPTS", &self.java_opts);
+        }
+        for v in &self.env {
+            cmd.env(&v.name, &v.value);
         }
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000 | 0x0000_0200); // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP

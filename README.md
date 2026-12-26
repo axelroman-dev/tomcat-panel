@@ -74,10 +74,23 @@ Todo lo configurable de una instancia está en su pestaña *Ajustes*:
 - **General:** el nombre, las carpetas de Tomcat (`CATALINA_HOME` y `CATALINA_BASE`), el `JAVA_HOME` y el servicio del sistema. Las carpetas y el servicio solo se cambian con Tomcat detenido: si no, el panel dejaría de verlo y no podría detenerlo. Las carpetas de una instancia creada por el panel no se muestran, porque no se cambian a mano.
 - **Puertos:** el de apagado y el de cada conector (HTTP, HTTPS, AJP). Se cambian en `conf/server.xml` tocando solo el número, con el mismo respaldo e historial que el editor. Si un conector HTTP redirige al puerto HTTPS que cambia, su `redirectPort` también se actualiza. El panel no deja repetir un puerto dentro de la instancia, ni usar el del panel o el de otra instancia, y avisa si el puerto nuevo ya lo ocupa otro programa. El puerto de apagado solo se puede cambiar con Tomcat detenido: encendido escucha en el anterior y ya no se podría detener.
 - **Memoria de Java:** memoria inicial (`-Xms`) y máxima (`-Xmx`) en MB, con accesos rápidos y la memoria total del servidor, y las demás opciones de Java (por ejemplo `-Dfile.encoding=UTF-8`). El panel las pasa como `CATALINA_OPTS` al iniciar. Con Tomcat encendido muestra el `-Xmx` con el que corre. Si `bin/setenv` también define la memoria, lo avisa. En los Tomcat que corren como servicio se configura en el servicio.
+- **Variables de entorno:** ver la sección siguiente.
 - **Acceso al Manager:** el usuario con el que el panel lee las sesiones (ver abajo).
 - **Quitar la instancia** del panel.
 
 Los puertos y las opciones de Java se aplican al reiniciar, y el panel ofrece hacerlo.
+
+## Variables de entorno y secretos
+
+En *Ajustes → Variables de entorno* se definen variables para cada instancia. El panel se las pasa al proceso de Tomcat al iniciarlo, y las apps las leen con `System.getenv("NOMBRE")`. Sirven para lo que cambia entre servidores, como la dirección y la clave de la base de datos, sin escribirlo en los archivos ni en el WAR.
+
+- Una variable marcada como **secreta** no se vuelve a mostrar: su valor nunca llega al navegador ni al historial, que solo anota qué nombres se agregaron, cambiaron o quitaron. Para cambiarla se escribe el valor nuevo. Para que deje de ser secreta hay que escribirla otra vez.
+- *Pegar varias* acepta un bloque `NOMBRE=valor`, como un archivo `.env`.
+- No se pueden usar los nombres que ya definen el panel o los scripts de Tomcat (`CATALINA_*`, `JAVA_HOME`, `JAVA_OPTS`, `CLASSPATH`, `PATH` y otras).
+- Si `bin/setenv` define la misma variable, gana la de setenv, y el panel lo avisa.
+- Se aplican al iniciar o reiniciar Tomcat desde el panel. En los Tomcat que corren como servicio se configuran en el servicio.
+- Se guardan en `panel-data/config.json`, legible solo por el usuario del panel, sin cifrar. Cualquiera con acceso a ese usuario del sistema, o con permiso para ver el entorno del proceso de Tomcat, puede leerlas.
+- No se guardan en la carpeta de la instancia: si quitas una instancia y la recuperas, hay que volver a escribirlas.
 
 ## Archivos de configuración
 
@@ -216,4 +229,5 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/confedit.rs`: editor de archivos de configuración
 - `src/users.rs`: usuarios y roles de `tomcat-users.xml`
 - `src/settings.rs`: formulario de puertos y memoria
+- `src/envvars.rs`: variables de entorno y secretos
 - `web/`: interfaz

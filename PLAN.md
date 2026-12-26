@@ -4,7 +4,7 @@ Actualizado: 2026-12-26
 
 ## Resumen
 
-La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Ya descarga Tomcat, crea instancias y edita sus archivos de configuración. Ya hay formularios para los usuarios de Tomcat, los puertos y la memoria. Lo siguiente son las variables de entorno y los secretos.
+La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Ya descarga Tomcat, crea instancias y edita sus archivos de configuración. Ya hay formularios para los usuarios de Tomcat, los puertos, la memoria y las variables de entorno con secretos. Lo siguiente es desplegar sin reiniciar Tomcat.
 
 - **Tecnología:** Rust con Axum y Tokio. Se eligió Rust por el bajo uso de memoria.
 - **Entrega:** un solo ejecutable de unos 6 MB que incluye la interfaz web.
@@ -33,6 +33,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, crea instancias con puertos libres y configura el usuario del panel en `tomcat-users.xml` |
 | Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio |
 | Usuarios de Tomcat | Agrega, edita y quita usuarios de `tomcat-users.xml` con casillas para los roles, sin reiniciar y sin tocar el resto del archivo |
+| Variables y secretos | Variables de entorno por instancia que el panel pasa a Tomcat al iniciarlo; los secretos no vuelven al navegador ni quedan en el historial. Se pueden pegar como un `.env` |
 | Reiniciar y quitar apps | Recarga una sola app con el Manager sin reiniciar Tomcat, y quita apps a un respaldo que se puede restaurar desde *Quitadas*, o las borra para siempre. Al registrar un Tomcat, crea el usuario del Manager en el mismo paso |
 | Ajustes de la instancia | Una pestaña con nombre, carpetas, servicio, puertos de `server.xml` sin repetirlos con otras instancias, memoria y opciones de Java, y acceso al Manager. *Archivos* abre en solo lectura y la edición avanzada sigue las mismas reglas |
 
@@ -46,11 +47,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 19 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat y los puertos y la memoria.
+Hay 21 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, y las variables de entorno.
 
 ## Pendiente
 
-Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat y de puertos y memoria. Lo siguiente son las variables de entorno y los secretos. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. Lo siguiente es desplegar sin reiniciar Tomcat (Fase 5). Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -103,7 +104,9 @@ Después del MVP:
 - [ ] Guardar las claves de Tomcat con hash (`CredentialHandler`) y poder cambiarlas también en ese caso
 - [x] Editar puertos y memoria de una instancia con un formulario
 - [x] Juntar en *Ajustes* todo lo configurable de una instancia (general, puertos, opciones de Java, acceso al Manager, quitar) y dejar *Archivos* como visor, con edición avanzada a propósito y las mismas reglas que los formularios
-- [ ] Variables de entorno y secretos por instancia o app, sin editar archivos a mano
+- [x] Variables de entorno y secretos por instancia, sin editar archivos a mano
+- [ ] Cifrar los secretos guardados con una clave aparte del archivo de configuración
+- [ ] Usar las variables dentro de `context.xml` (`${DB_CLAVE}` en un `Resource`), con `EnvironmentPropertySource`
 - [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
 - [ ] Resaltado de sintaxis y búsqueda en el editor
 
