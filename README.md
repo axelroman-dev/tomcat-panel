@@ -112,6 +112,8 @@ Tomcat vuelve a leer solo, en unos segundos, `tomcat-users.xml`, `conf/web.xml` 
 
 Quien edita `server.xml` o `setenv` puede ejecutar cualquier programa en el servidor. Por eso el acceso al panel debe estar limitado a administradores.
 
+El editor colorea cada archivo según su tipo: XML, `.properties`, `setenv.sh` y `setenv.bat`, `.policy`, JSON, YAML e `.ini`. Un archivo de más de 300 KB se muestra sin colores, para que escribir siga siendo fluido.
+
 ### Archivos de tus apps en conf/
 
 Muchas apps leen su configuración de un archivo en `conf/` de Tomcat, por ejemplo `conf/miapp.properties`. En *Archivos* están *Nuevo archivo* y *Subir archivo*:

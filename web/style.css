@@ -192,6 +192,29 @@ td.error { color: var(--error); } td.warn { color: var(--warn); } td.ok { color:
 .gutter { flex: none; min-width: 48px; padding-left: 10px; padding-right: 10px; text-align: right; color: var(--log-muted); border-right: 1px solid var(--line); overflow: hidden; user-select: none; }
 .editor textarea { flex: 1; min-width: 0; resize: none; border: 0; border-radius: 0; background: none; color: var(--log-text); padding-left: 12px; padding-right: 12px; outline: none; tab-size: 4; white-space: pre; }
 .editor textarea:disabled { opacity: 1; }
+/* Colores: el texto se pinta en una capa detrás del área de texto, que queda transparente. */
+.code { flex: 1; min-width: 0; position: relative; display: flex; }
+.editor .code textarea { position: relative; color: transparent; caret-color: var(--log-text); background: none; }
+.editor .code textarea::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); color: transparent; }
+.hl { position: absolute; inset: 0; margin: 0; overflow: hidden; pointer-events: none; font: 13px/1.55 var(--mono); padding: 12px 40px 40px 12px; white-space: pre; tab-size: 4; color: var(--log-text); }
+:root {
+  --t-com: light-dark(#7a7a7a, #8c8c8c);
+  --t-tag: light-dark(#1a66c9, #7fb0ea);
+  --t-attr: light-dark(#a3530a, #e3ad72);
+  --t-str: light-dark(#18803a, #8fd19e);
+  --t-key: light-dark(#007f99, #57b8cb);
+  --t-var: light-dark(#b8208c, #e48fd4);
+  --t-kw: light-dark(#8540d6, #c3a0f2);
+  --t-num: light-dark(#b06200, #e6b450);
+}
+.t-com, .t-meta { color: var(--t-com); }
+.t-tag { color: var(--t-tag); }
+.t-attr { color: var(--t-attr); }
+.t-str { color: var(--t-str); }
+.t-key { color: var(--t-key); }
+.t-var { color: var(--t-var); }
+.t-kw { color: var(--t-kw); }
+.t-num, .t-ent { color: var(--t-num); }
 .diff { max-height: 55vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--log-bg); font: 13px/1.5 var(--mono); margin: 12px 0; padding: 6px 0; }
 .diff div { white-space: pre; padding: 0 12px; min-height: 1.5em; }
 .diff span { display: inline-block; width: 4.5em; color: var(--log-muted); user-select: none; }

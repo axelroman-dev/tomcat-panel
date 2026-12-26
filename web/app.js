@@ -1378,7 +1378,114 @@ function showFile(data) {
   updateConf();
 }
 
+// ---------- Colores del editor ----------
+// Un resaltador pequeño por tipo de archivo, sin bibliotecas: el panel funciona sin internet.
+const escHtml = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+const tok = (cls, s) => (s ? `<span class="t-${cls}">${escHtml(s)}</span>` : '');
+
+// Recorre el texto con una lista de reglas [expresión, clase o función]; lo demás queda sin color.
+function lex(src, rules, flags = 'gm') {
+  const re = new RegExp(rules.map(([r]) => `(${r})`).join('|'), flags);
+  let out = '', last = 0;
+  for (const m of src.matchAll(re)) {
+    if (!m[0]) continue;
+    out += escHtml(src.slice(last, m.index));
+    const kind = rules[m.slice(1).findIndex((g) => g !== undefined)][1];
+    out += typeof kind === 'function' ? kind(m[0]) : tok(kind, m[0]);
+    last = m.index + m[0].length;
+  }
+  return out + escHtml(src.slice(last));
+}
+const END = '(?![\\s\\S])'; // fin del texto, para un comentario sin cerrar mientras se escribe
+const DOLLAR = '\\$\\{[^}\\n]*\\}';
+const strWith = (vars) => (s) => `<span class="t-str">${lex(s, [[vars, 'var']])}</span>`;
+const xmlTag = (t) => lex(t, [['</?[\\w:.-]+', 'tag'], ['[\\w:.-]+(?=\\s*=)', 'attr'], ['"[^"]*"|\'[^\']*\'', strWith(DOLLAR)], ['/?>', 'tag']]);
+
+// .properties e .ini van por líneas: una línea que termina en \ sigue en la siguiente.
+function keyValue(src, ini) {
+  let more = false;
+  const value = (v) => lex(v, [[DOLLAR, 'var']]);
+  const continues = (line) => /(?:^|[^\\])(?:\\\\)*\\$/.test(line);
+  return src.split('\n').map((line) => {
+    if (more) { more = continues(line); return value(line); }
+    if ((ini ? /^\s*[;#]/ : /^\s*[#!]/).test(line)) return tok('com', line);
+    if (ini && /^\s*\[.*\]\s*$/.test(line)) return tok('tag', line);
+    const m = line.match(/^(\s*)((?:\\.|[^\s=:\\])+)(\s*[=:]?\s*)(.*)$/);
+    if (!m) return escHtml(line);
+    more = continues(line);
+    return escHtml(m[1]) + tok('key', m[2]) + escHtml(m[3]) + value(m[4]);
+  }).join('\n');
+}
+
+const SYNTAX = {
+  xml: (s) => lex(s, [
+    [`<!--[\\s\\S]*?(?:-->|${END})`, 'com'],
+    [`<!\\[CDATA\\[[\\s\\S]*?(?:\\]\\]>|${END})`, 'str'],
+    ['<[?!][^>]*>', 'meta'],
+    ['</?[\\w:.-]+(?:[^<>"\']|"[^"]*"|\'[^\']*\')*>', xmlTag],
+    ['&[\\w#]+;', 'ent'],
+  ]),
+  properties: (s) => keyValue(s, false),
+  ini: (s) => keyValue(s, true),
+  sh: (s) => lex(s, [
+    ['(?:^|(?<=\\s))#.*', 'com'],
+    ['"(?:\\\\.|[^"\\\\])*"', strWith(`${DOLLAR}|\\$\\w+`)],
+    ["'[^']*'", 'str'],
+    [`${DOLLAR}|\\$\\w+`, 'var'],
+    ['\\b(?:export|if|then|else|elif|fi|for|do|done|case|esac|in|while|unset|local)\\b', 'kw'],
+    ['\\b[A-Za-z_]\\w*(?==)', 'key'],
+  ]),
+  bat: (s) => lex(s, [
+    ['^\\s*(?:@?rem\\b|::).*', 'com'],
+    ['"[^"\\n]*"', strWith('%[\\w~]+%?|![\\w]+!')],
+    ['%~?[\\w]+%?|![\\w]+!', 'var'],
+    ['\\b(?:set|setlocal|endlocal|if|else|not|exist|defined|goto|call|exit|echo|equ|neq)\\b', 'kw'],
+    ['(?<=\\bset\\s+"?)[\\w.]+(?==)', 'key'],
+  ], 'gmi'),
+  policy: (s) => lex(s, [
+    [`//.*|/\\*[\\s\\S]*?(?:\\*/|${END})`, 'com'],
+    ['"(?:\\\\.|[^"\\\\])*"', strWith(DOLLAR)],
+    ['\\b(?:grant|permission|codeBase|signedBy|principal|keystore)\\b', 'kw'],
+    ['\\b[\\w.]+Permission\\b', 'tag'],
+  ]),
+  json: (s) => lex(s, [
+    ['"(?:\\\\.|[^"\\\\])*"(?=\\s*:)', 'key'],
+    ['"(?:\\\\.|[^"\\\\])*"', 'str'],
+    ['-?\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b', 'num'],
+    ['\\b(?:true|false|null)\\b', 'kw'],
+  ]),
+  yaml: (s) => lex(s, [
+    ['(?:^|(?<=\\s))#.*', 'com'],
+    ['^(?:---|\\.\\.\\.)$', 'meta'],
+    ['^[ \\t]*(?:-[ \\t]+)?[^\\s#:\'"-][^:#\\n]*(?=:(?:\\s|$))', 'key'],
+    ['"(?:\\\\.|[^"\\\\])*"|\'[^\'\\n]*\'', 'str'],
+    [DOLLAR, 'var'],
+    ['\\b(?:true|false|null|yes|no)\\b', 'kw'],
+    ['-?\\b\\d+(?:\\.\\d+)?\\b', 'num'],
+  ]),
+};
+function syntaxOf(path = '') {
+  const ext = path.split('.').pop().toLowerCase();
+  return { xsd: 'xml', yml: 'yaml', conf: 'ini' }[ext] ?? (SYNTAX[ext] ? ext : null);
+}
+
+const hl = $('#conf-hl');
+let paintQueued = false;
+function paintConf() {
+  if (paintQueued) return;
+  paintQueued = true;
+  requestAnimationFrame(() => {
+    paintQueued = false;
+    const src = text.value, kind = syntaxOf(conf?.file.path);
+    // Un archivo muy grande se muestra sin colores, para que escribir siga siendo fluido.
+    hl.innerHTML = (kind && src.length < 300_000 ? SYNTAX[kind](src) : escHtml(src)) + '\n';
+    hl.scrollTop = text.scrollTop;
+    hl.scrollLeft = text.scrollLeft;
+  });
+}
+
 function updateConf() {
+  paintConf();
   const n = text.value.split('\n').length;
   if (gutter.dataset.n != n) {
     gutter.dataset.n = n;
@@ -1398,7 +1505,10 @@ text.addEventListener('input', () => {
   if (conf?.file.writable) $('#conf-note').hidden = true; // el aviso de guardado ya no aplica
   updateConf();
 });
-text.addEventListener('scroll', () => { gutter.scrollTop = text.scrollTop; });
+text.addEventListener('scroll', () => {
+  gutter.scrollTop = hl.scrollTop = text.scrollTop;
+  hl.scrollLeft = text.scrollLeft;
+});
 
 // Tab sangra; Escape seguido de Tab sale del editor con el teclado.
 let escaped = false;

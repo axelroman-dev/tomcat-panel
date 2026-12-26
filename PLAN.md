@@ -111,7 +111,8 @@ Después del MVP:
 - [ ] Usar las variables dentro de `context.xml` (`${DB_CLAVE}` en un `Resource`), con `EnvironmentPropertySource`
 - [x] Crear, subir y borrar archivos propios en `conf/` (la configuración que leen las apps, como un `.properties`), sin cambiar su codificación
 - [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
-- [ ] Resaltado de sintaxis y búsqueda en el editor
+- [x] Colores en el editor para XML, `.properties`, `setenv`, `.policy`, JSON, YAML e `.ini`, sin bibliotecas externas
+- [ ] Búsqueda en el editor
 
 ### Fase 4: varios usuarios y seguridad
 
