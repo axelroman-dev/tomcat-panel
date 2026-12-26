@@ -224,6 +224,42 @@ pub struct Watch {
     pub disks: HashMap<PathBuf, Instant>,
     /// Último aviso de cada clave, para no mandar el mismo muchas veces seguidas.
     pub sent: HashMap<String, Instant>,
+    /// Intentos de reinicio automático de cada instancia caída.
+    pub restarts: HashMap<String, Vec<Instant>>,
+    /// Instancias en las que el reinicio automático ya se rindió, hasta que vuelvan.
+    pub gave_up: HashSet<String>,
+}
+
+/// Reinicio automático: cuántos intentos en cuánto tiempo, y cuánto esperar entre uno y otro.
+pub const RESTART_TRIES: usize = 3;
+pub const RESTART_WINDOW: Duration = Duration::from_secs(15 * 60);
+pub const RESTART_GAP: Duration = Duration::from_secs(60);
+
+/// Qué hacer con una instancia caída que tiene el reinicio automático.
+#[derive(Debug, PartialEq)]
+pub enum Turn {
+    /// Intentarlo ahora (ya quedó anotado).
+    Now,
+    /// Esperar: el intento anterior fue hace poco.
+    Wait,
+    /// Ya se intentó las veces permitidas.
+    GiveUp,
+}
+
+impl Watch {
+    /// Si toca otro intento de reinicio automático ahora.
+    pub fn restart_turn(&mut self, id: &str) -> Turn {
+        let tries = self.restarts.entry(id.to_string()).or_default();
+        tries.retain(|t| t.elapsed() < RESTART_WINDOW);
+        if tries.last().is_some_and(|t| t.elapsed() < RESTART_GAP) {
+            return Turn::Wait;
+        }
+        if tries.len() >= RESTART_TRIES {
+            return Turn::GiveUp;
+        }
+        tries.push(Instant::now());
+        Turn::Now
+    }
 }
 
 /// Cada cuánto se puede repetir el mismo aviso.
@@ -290,6 +326,24 @@ pub fn shown_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reinicio_automatico_con_limite() {
+        let mut w = Watch::default();
+        assert_eq!(w.restart_turn("a"), Turn::Now);
+        assert_eq!(w.restart_turn("a"), Turn::Wait);
+        // Simula intentos viejos: el tercero toca, el cuarto ya no.
+        let past = Instant::now() - RESTART_GAP - Duration::from_secs(1);
+        w.restarts.insert("a".into(), vec![past, past]);
+        assert_eq!(w.restart_turn("a"), Turn::Now);
+        w.restarts.insert("a".into(), vec![past, past, past]);
+        assert_eq!(w.restart_turn("a"), Turn::GiveUp);
+        // Los intentos de hace más de 15 minutos ya no cuentan.
+        let old = Instant::now() - RESTART_WINDOW - Duration::from_secs(1);
+        w.restarts.insert("a".into(), vec![old, old, old]);
+        assert_eq!(w.restart_turn("a"), Turn::Now);
+        assert_eq!(w.restart_turn("b"), Turn::Now);
+    }
 
     #[test]
     fn valida_la_configuracion() {

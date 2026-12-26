@@ -49,7 +49,7 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 38 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas.
+Hay 39 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas y el límite del reinicio automático.
 
 ## Pendiente
 
@@ -166,7 +166,7 @@ Después del MVP:
 - [x] Alertas por correo cuando un Tomcat se cae (y cuando vuelve), no arranca, el disco se llena o un despliegue falla
 - [x] Elegir destinatarios y qué eventos avisan
 - [ ] Alertas por webhook (Slack o Teams), opcional
-- [ ] Reinicio automático opcional si un Tomcat se cae
+- [x] Reinicio automático opcional si un Tomcat se cae, y encender las instancias al iniciar el panel
 - [ ] Gráficas de CPU, memoria y sesiones en el tiempo
 - [ ] Avisar cuando el certificado de un conector HTTPS de Tomcat está por vencer
 

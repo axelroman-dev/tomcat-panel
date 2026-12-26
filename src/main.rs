@@ -303,7 +303,7 @@ where
         if outcome == "error" {
             let event = if kind.starts_with("Desplegar ") || kind.starts_with("Restaurar ") {
                 Some((alerts::Event::Deploy, "falló un despliegue"))
-            } else if kind == "Iniciar" || kind.starts_with("Reiniciar") {
+            } else if matches!(kind.as_str(), "Iniciar" | AUTO_RESTART | START_WITH_PANEL) || kind.starts_with("Reiniciar") {
                 Some((alerts::Event::Start, "Tomcat no arrancó"))
             } else {
                 None
@@ -312,6 +312,13 @@ where
                 let body = format!("{kind} en la instancia {name} terminó con error:\n\n{message}\n\nRevisa la consola de la instancia en el panel.");
                 notify(&rep.app, event, &format!("{}:{kind}", rep.id), &name, &format!("{name}: {what}"), &body);
             }
+        }
+        // Detenerlo a propósito corta los reintentos de una caída anterior.
+        if matches!(kind.as_str(), "Detener" | "Forzar cierre") {
+            let mut watch = rep.app.watch.lock().unwrap();
+            watch.down.remove(&rep.id);
+            watch.restarts.remove(&rep.id);
+            watch.gave_up.remove(&rep.id);
         }
         rep.edit(|op| {
             op.running = false;
@@ -367,14 +374,29 @@ async fn monitor(app: Shared) {
                         continue;
                     }
                     app.watch.lock().unwrap().down.insert(inst.id.clone());
+                    let next = if inst.auto_restart {
+                        format!("El panel la va a volver a iniciar: hasta {} intentos en 15 minutos.", alerts::RESTART_TRIES)
+                    } else {
+                        "El reinicio automático está apagado: iníciala desde el panel.".to_string()
+                    };
                     let body = format!(
-                        "La instancia {} estaba encendida y se detuvo sin que nadie lo pidiera desde el panel.\n\nPuede haberse caído (falta de memoria, un error de Java) o haberse detenido fuera del panel. Revisa la consola de la instancia y catalina.out.",
+                        "La instancia {} estaba encendida y se detuvo sin que nadie lo pidiera desde el panel.\n\nPuede haberse caído (falta de memoria, un error de Java) o haberse detenido fuera del panel. Revisa la consola de la instancia y catalina.out.\n\n{next}",
                         inst.name
                     );
                     notify(&app, alerts::Event::Down, &format!("{}:down", inst.id), &inst.name, &format!("{}: Tomcat se detuvo", inst.name), &body);
                 }
                 (Some(false), true) if app.watch.lock().unwrap().down.remove(&inst.id) => {
-                    let body = format!("La instancia {} volvió a estar encendida.", inst.name);
+                    let tries = {
+                        let mut watch = app.watch.lock().unwrap();
+                        watch.gave_up.remove(&inst.id);
+                        watch.restarts.remove(&inst.id).map_or(0, |t| t.len())
+                    };
+                    let how = match tries {
+                        0 => String::new(),
+                        1 => " El reinicio automático la levantó.".to_string(),
+                        n => format!(" El reinicio automático la levantó al intento {n}."),
+                    };
+                    let body = format!("La instancia {} volvió a estar encendida.{how}", inst.name);
                     notify(&app, alerts::Event::Down, &format!("{}:up", inst.id), &inst.name, &format!("{}: Tomcat volvió", inst.name), &body);
                 }
                 _ => {}
@@ -385,11 +407,90 @@ async fn monitor(app: Shared) {
             let mut watch = app.watch.lock().unwrap();
             watch.running.retain(|id, _| ids.contains(id.as_str()));
             watch.down.retain(|id| ids.contains(id.as_str()));
+            watch.restarts.retain(|id, _| ids.contains(id.as_str()));
+            watch.gave_up.retain(|id| ids.contains(id.as_str()));
         }
+        restart_fallen(&app, &instances);
         // El disco cambia despacio: basta con mirarlo cada 5 minutos.
         if disk_check.elapsed() >= Duration::from_secs(300) {
             disk_check = Instant::now();
             check_disks(&app, &instances);
+        }
+    }
+}
+
+const AUTO_RESTART: &str = "Reinicio automático";
+const START_WITH_PANEL: &str = "Encender al iniciar el panel";
+
+/// Las instancias caídas con reinicio automático: un intento por minuto, hasta 3 en 15 minutos.
+fn restart_fallen(app: &Shared, instances: &[Instance]) {
+    for inst in instances.iter().filter(|i| i.auto_restart) {
+        let busy = app.ops.lock().unwrap().get(&inst.id).is_some_and(|o| o.running);
+        let turn = {
+            let mut watch = app.watch.lock().unwrap();
+            let fallen = watch.down.contains(&inst.id) && watch.running.get(&inst.id) == Some(&false);
+            if !fallen || busy || watch.gave_up.contains(&inst.id) {
+                continue;
+            }
+            let turn = watch.restart_turn(&inst.id);
+            if turn == alerts::Turn::GiveUp {
+                watch.gave_up.insert(inst.id.clone());
+            }
+            turn
+        };
+        match turn {
+            alerts::Turn::Now => {
+                let _ = start_as_system(app, inst.clone(), AUTO_RESTART);
+            }
+            alerts::Turn::Wait => {}
+            alerts::Turn::GiveUp => {
+                let detail = format!("Se intentó {} veces en 15 minutos y no quedó encendida. Ya no lo intenta hasta que alguien la inicie.", alerts::RESTART_TRIES);
+                app.log_as("sistema", &inst.name, AUTO_RESTART, "error", &detail);
+                let body = format!("{}\n\nRevisa la consola de la instancia {} en el panel: puede faltar memoria, haber un puerto ocupado o un error en una app.", detail, inst.name);
+                notify(app, alerts::Event::Down, &format!("{}:giveup", inst.id), &inst.name, &format!("{}: el reinicio automático no la levantó", inst.name), &body);
+            }
+        }
+    }
+}
+
+/// Inicia Tomcat como usuario «sistema», comprobando antes la configuración.
+fn start_as_system(app: &Shared, inst: Instance, kind: &str) -> Res<Json<Value>> {
+    WHO.sync_scope(Who { user: "sistema".into(), ip: String::new() }, || {
+        run_op(app, inst, kind.into(), |inst, rep| async move {
+            rep.step("Comprobando la configuración");
+            match tomcat::configtest(&inst).await {
+                tomcat::Check::Ok => {}
+                tomcat::Check::Skipped(why) => rep.step(&format!("No se pudo comprobar la configuración: {why}")),
+                tomcat::Check::Failed(lines) => {
+                    let first = lines.first().cloned().unwrap_or_default();
+                    rep.config_errors(lines);
+                    return Err(format!("La configuración tiene errores y Tomcat no arrancaría: no se intentó iniciarlo. {first}"));
+                }
+            }
+            rep.step("Iniciando Tomcat");
+            let started = tomcat::start(&inst).await?;
+            tomcat::wait_ready(&inst, &started, None).await
+        })
+    })
+}
+
+/// Al arrancar el panel: enciende, de a una, las instancias marcadas que estén apagadas.
+async fn start_marked(app: Shared) {
+    let marked: Vec<Instance> = app.config.lock().unwrap().instances.iter().filter(|i| i.start_with_panel).cloned().collect();
+    for inst in marked {
+        if tomcat::is_running(&inst).await {
+            continue;
+        }
+        println!("Encendiendo {}…", inst.name);
+        if start_as_system(&app, inst.clone(), START_WITH_PANEL).is_err() {
+            continue;
+        }
+        // Espera a que termine antes de seguir con la otra, para no arrancar todas juntas.
+        for _ in 0..300 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !app.ops.lock().unwrap().get(&inst.id).is_some_and(|o| o.running) {
+                break;
+            }
         }
     }
 }
@@ -1570,6 +1671,7 @@ async fn create_instance(State(app): State<Shared>, Json(body): Json<NewInstance
         manager_user: provision::PANEL_USER.into(),
         manager_password: created.password,
         env: Vec::new(),
+        ..Default::default()
     };
     if let Err(e) = inst.validate() {
         let _ = fs::remove_dir_all(&base);
@@ -1679,6 +1781,7 @@ async fn recover_instance(State(app): State<Shared>, Json(b): Json<Recover>) -> 
         manager_user: if password.is_some() { provision::PANEL_USER.into() } else { String::new() },
         manager_password: password.unwrap_or_default(),
         env: Vec::new(),
+        ..Default::default()
     };
     inst.validate()?;
     let mut inst = inst;
@@ -2018,7 +2121,34 @@ async fn get_settings(State(app): State<Shared>, Path(id): Path<String>) -> Res<
             "service": !inst.service.is_empty(),
         },
         "running": proc.is_some() || tomcat::is_running(&inst).await,
+        "recovery": { "auto_restart": inst.auto_restart, "start_with_panel": inst.start_with_panel },
     })))
+}
+
+#[derive(Deserialize)]
+struct RecoveryBody {
+    auto_restart: bool,
+    start_with_panel: bool,
+}
+
+async fn save_recovery(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<RecoveryBody>) -> Res<Json<Value>> {
+    let name = {
+        let mut config = app.config.lock().unwrap();
+        let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or(Fail(StatusCode::NOT_FOUND, "Esa instancia ya no está registrada.".into()))?;
+        slot.auto_restart = b.auto_restart;
+        slot.start_with_panel = b.start_with_panel;
+        let name = slot.name.clone();
+        app.save(&config)?;
+        name
+    };
+    if !b.auto_restart {
+        let mut watch = app.watch.lock().unwrap();
+        watch.restarts.remove(&id);
+        watch.gave_up.remove(&id);
+    }
+    let yes_no = |v: bool| if v { "sí" } else { "no" };
+    app.log_action(&name, "Cambiar recuperación", "ok", &format!("Reinicio automático: {} · Encender al iniciar el panel: {}", yes_no(b.auto_restart), yes_no(b.start_with_panel)));
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- Variables de entorno ----------
@@ -2530,6 +2660,7 @@ async fn main() {
         return println!("Si el panel está abierto, reinícialo para usarla.");
     }
     tokio::spawn(monitor(app.clone()));
+    tokio::spawn(start_marked(app.clone()));
 
     let api = Router::new()
         .route("/login", post(login))
@@ -2581,6 +2712,7 @@ async fn main() {
         .route("/instances/{id}/settings", get(get_settings))
         .route("/instances/{id}/settings/ports", put(save_ports))
         .route("/instances/{id}/settings/memory", put(save_memory))
+        .route("/instances/{id}/settings/recovery", put(save_recovery))
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()

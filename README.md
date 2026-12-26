@@ -99,6 +99,7 @@ Todo lo configurable de una instancia está en su pestaña *Ajustes*:
 
 - **General:** el nombre, las carpetas de Tomcat (`CATALINA_HOME` y `CATALINA_BASE`), el `JAVA_HOME` y el servicio del sistema. Las carpetas y el servicio solo se cambian con Tomcat detenido: si no, el panel dejaría de verlo y no podría detenerlo. Las carpetas de una instancia creada por el panel no se muestran, porque no se cambian a mano.
 - **Puertos:** el de apagado y el de cada conector (HTTP, HTTPS, AJP). Se cambian en `conf/server.xml` tocando solo el número, con el mismo respaldo e historial que el editor. Si un conector HTTP redirige al puerto HTTPS que cambia, su `redirectPort` también se actualiza. El panel no deja repetir un puerto dentro de la instancia, ni usar el del panel o el de otra instancia, y avisa si el puerto nuevo ya lo ocupa otro programa. El puerto de apagado solo se puede cambiar con Tomcat detenido: encendido escucha en el anterior y ya no se podría detener.
+- **Recuperación:** reiniciar Tomcat si se cae y encenderlo al iniciar el panel. Se explica en [Recuperación automática](#recuperación-automática).
 - **Memoria de Java:** memoria inicial (`-Xms`) y máxima (`-Xmx`) en MB, con accesos rápidos y la memoria total del servidor, y las demás opciones de Java (por ejemplo `-Dfile.encoding=UTF-8`). El panel las pasa como `CATALINA_OPTS` al iniciar. Con Tomcat encendido muestra el `-Xmx` con el que corre. Si `bin/setenv` también define la memoria, lo avisa. En los Tomcat que corren como servicio se configura en el servicio.
 - **Variables de entorno:** ver la sección siguiente.
 - **Acceso al Manager:** el usuario con el que el panel lee las sesiones (ver abajo).
@@ -221,6 +222,17 @@ Al actualizar desde una versión sin usuarios, la contraseña de siempre pasa al
 - Se guarda un archivo por mes en `panel-data/audit/AAAA-MM.log`. Al actualizar desde una versión anterior, el `audit.log` único se reparte por mes al arrancar.
 - Un admin elige cuánto se guarda: siempre (por defecto) o 3, 6, 12, 24 o 36 meses. Acortarlo borra al momento los meses anteriores y pide la contraseña. Después, cada mes nuevo borra el más viejo.
 - Solo un admin ve los movimientos de todos. Un operador o un visor ve, y exporta, solo los suyos; en *Inicio* aparece como *Tu actividad reciente*.
+
+## Recuperación automática
+
+En *Ajustes → Recuperación* de cada instancia (solo admins) hay dos opciones, apagadas por defecto:
+
+- **Reiniciar si se cae:** si Tomcat se detiene sin que nadie lo pida desde el panel, el panel lo vuelve a iniciar. Lo nota en unos 20 segundos y comprueba la configuración antes de iniciarlo. Si no queda encendido, lo intenta otra vez al minuto, hasta 3 veces en 15 minutos. Después se rinde y avisa, hasta que alguien inicie la instancia. Detenerla desde el panel corta los reintentos.
+- **Encender al iniciar el panel:** al arrancar, el panel enciende las instancias marcadas que estén apagadas, de a una.
+
+Cada intento queda en el historial como usuario `sistema`, y las alertas por correo avisan de la caída, de cuando vuelve y de cuando el reinicio se rinde.
+
+Para que un Tomcat vuelva solo después de un reinicio del servidor, el panel tiene que arrancar con el equipo: mira [Dejarlo como servicio](#dejarlo-como-servicio). Un Tomcat que corre como servicio del sistema no lo necesita, porque lo inicia el propio sistema.
 
 ## Alertas por correo
 

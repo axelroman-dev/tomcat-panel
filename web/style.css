@@ -437,3 +437,8 @@ a.button:hover { border-color: var(--accent); }
 .about-list dt { color: var(--muted); }
 .about-list dd { margin: 0; overflow-wrap: anywhere; }
 .about a { color: var(--accent); }
+/* Casillas con explicación debajo. */
+label.check.top { align-items: flex-start; }
+label.check.top input { margin-top: 3px; }
+label.check.top span { display: grid; gap: 2px; }
+label.check.top small { font-weight: 400; color: var(--muted); }

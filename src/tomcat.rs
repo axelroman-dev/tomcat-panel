@@ -51,6 +51,12 @@ pub struct Instance {
     /// Variables de entorno y secretos que el panel pasa a Tomcat al iniciarlo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<crate::envvars::EnvVar>,
+    /// Si se cae sin que nadie lo pida, el panel lo vuelve a iniciar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_restart: bool,
+    /// Al arrancar el panel, lo enciende si está apagado.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_with_panel: bool,
 }
 
 #[derive(Clone, Serialize)]

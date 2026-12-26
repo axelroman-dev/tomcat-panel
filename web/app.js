@@ -1657,6 +1657,20 @@ let settingsFor = null, settingsData = null;
 const portsForm = $('#ports-form'), memoryForm = $('#memory-form');
 const PORT_HELP = { Apagado: 'Solo escucha en este equipo. Sirve para detener Tomcat.', HTTP: 'El que abren los navegadores.', HTTPS: 'Con certificado.', AJP: 'Para un proxy como Apache httpd.' };
 
+const recoveryForm = $('#recovery-form');
+recoveryForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = recoveryForm.querySelector('.form-error');
+  error.textContent = '';
+  try {
+    const f = recoveryForm.elements;
+    await api(`/instances/${current}/settings/recovery`, 'PUT', { auto_restart: f.auto_restart.checked, start_with_panel: f.start_with_panel.checked });
+    toast('Recuperación guardada.');
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
+});
+
 const loadSettings = attempt(async () => {
   const id = current;
   settingsFor = id;
@@ -1677,6 +1691,9 @@ const loadSettings = attempt(async () => {
 
   fillGeneral();
   loadEnv(id);
+  recoveryForm.elements.auto_restart.checked = d.recovery.auto_restart;
+  recoveryForm.elements.start_with_panel.checked = d.recovery.start_with_panel;
+  recoveryForm.querySelector('.form-error').textContent = '';
   const m = d.memory;
   memoryForm.elements.other.value = m.other ?? '';
   memoryForm.elements.xms.value = m.xms ?? '';

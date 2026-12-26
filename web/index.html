@@ -361,6 +361,16 @@
             <p class="form-error" role="alert"></p>
             <div class="buttons"><button class="primary">Guardar</button></div>
           </form>
+            <form id="recovery-form" class="card">
+            <h3>Recuperación</h3>
+            <p class="hint">Qué hace el panel solo, sin que nadie lo pida. Cada intento queda en el historial como usuario «sistema» y, si configuraste las alertas, te avisa por correo.</p>
+            <label class="check top"><input type="checkbox" name="auto_restart">
+              <span>Reiniciar si se cae<small>Si Tomcat se detiene sin que nadie lo pida desde el panel, lo vuelve a iniciar: un intento por minuto, hasta 3 en 15 minutos. Si no queda encendido, deja de intentarlo y avisa.</small></span></label>
+            <label class="check top"><input type="checkbox" name="start_with_panel">
+              <span>Encender al iniciar el panel<small>Después de un reinicio del servidor, por ejemplo. Para eso el panel tiene que arrancar con el equipo: mira «Dejarlo como servicio» en el README.</small></span></label>
+            <p class="form-error" role="alert"></p>
+            <div class="buttons"><button class="primary">Guardar</button></div>
+          </form>
         </div>
         <div class="stack">
             <form id="ports-form" class="card">
