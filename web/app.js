@@ -60,9 +60,11 @@ const date = (secs) => secs == null ? '' :
   new Date(secs * 1000).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
 
 // 20261225-073600-123 -> fecha legible
-function stampDate(s) {
+function stampDate(s, seconds = false) {
   const [, y, mo, d, h, mi, se] = s.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/) || [];
-  return y ? date(new Date(y, mo - 1, d, h, mi, se) / 1000) : s;
+  if (!y) return s;
+  const at = new Date(y, mo - 1, d, h, mi, se);
+  return seconds ? at.toLocaleString('es', { dateStyle: 'medium', timeStyle: 'medium' }) : date(at / 1000);
 }
 
 function uptime(s) {
@@ -174,7 +176,7 @@ function render() {
         el('strong', { textContent: i.config.name }),
         el('small', { textContent: [stateText(i), ports].filter(Boolean).join(' · ') })));
     if (i.id === current) button.setAttribute('aria-current', 'true');
-    button.onclick = () => select(i.id);
+    button.onclick = async () => { if (i.id !== current && await leaveConf()) select(i.id); };
     return button;
   }));
   $('#empty').hidden = instances.length > 0;
@@ -267,7 +269,9 @@ function select(id, draw = true) {
   $('#apps').replaceChildren();
   $('#log-file').replaceChildren();
   $('#log-filter').value = '';
+  resetConf();
   if (draw) render();
+  if (tabNow() === 'conf' && current) loadConfFiles();
 }
 
 const act = attempt(async (what) => {
@@ -546,20 +550,24 @@ createForm.addEventListener('submit', async (e) => {
 
 // ---------- Pestañas ----------
 
+const TABS = ['apps', 'console', 'conf'];
+const tabNow = () => TABS.find((t) => $(`#tab-${t}`).getAttribute('aria-selected') === 'true');
+
 function showTab(name) {
-  for (const [tab, panel] of [['#tab-apps', '#apps-panel'], ['#tab-console', '#console-panel']]) {
-    const on = tab === `#tab-${name}`;
-    $(tab).setAttribute('aria-selected', on);
-    $(tab).tabIndex = on ? 0 : -1;
-    $(panel).hidden = !on;
+  for (const t of TABS) {
+    const on = t === name;
+    $(`#tab-${t}`).setAttribute('aria-selected', on);
+    $(`#tab-${t}`).tabIndex = on ? 0 : -1;
+    $(`#${t}-panel`).hidden = !on;
   }
   if (name === 'console' && follow) log.scrollTop = log.scrollHeight;
+  if (name === 'conf' && confFor !== current) loadConfFiles();
 }
-$('#tab-apps').onclick = () => showTab('apps');
-$('#tab-console').onclick = () => showTab('console');
+for (const t of TABS) $(`#tab-${t}`).onclick = () => showTab(t);
 $('.tabs').addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-  const next = $('#tab-apps').getAttribute('aria-selected') === 'true' ? 'console' : 'apps';
+  const n = TABS.indexOf(tabNow()) + (e.key === 'ArrowRight' ? 1 : -1);
+  const next = TABS[(n + TABS.length) % TABS.length];
   showTab(next);
   $(`#tab-${next}`).focus();
 });
@@ -624,6 +632,244 @@ $('#log-filter').oninput = (e) => {
   for (const line of log.children) line.hidden = !!f && !line.textContent.toLowerCase().includes(f);
   if (follow) log.scrollTop = log.scrollHeight;
 };
+
+// ---------- Archivos de configuración ----------
+
+const text = $('#conf-text'), gutter = $('#conf-lines');
+let confFor = null;    // instancia cuya lista de archivos se muestra
+let conf = null;       // archivo abierto: { file, backups, effect, original }
+
+const dirty = () => !!conf && text.value !== conf.original;
+
+// Pregunta antes de perder cambios sin guardar. Devuelve true si se puede seguir.
+async function leaveConf() {
+  if (!dirty()) return true;
+  return ask(`¿Descartar los cambios en ${conf.file.path}?`, ['Todavía no los guardaste.'], 'Descartar', 'danger solid');
+}
+window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault(); });
+
+function resetConf() {
+  confFor = null;
+  conf = null;
+  $('#conf-files').replaceChildren();
+  showFile(null);
+}
+
+const loadConfFiles = attempt(async () => {
+  const id = current;
+  confFor = id;
+  const { files } = await api(`/instances/${id}/conf`);
+  if (id !== current) return;
+  const groups = [
+    ['Tomcat', files.filter((f) => /^conf\/[^/]+$/.test(f.path))],
+    ['Contextos de apps', files.filter((f) => /^conf\/.+\/.+\/.+$/.test(f.path))],
+    ['Arranque', files.filter((f) => f.path.startsWith('bin/'))],
+  ];
+  const nodes = [];
+  for (const [title, list] of groups) {
+    if (!list.length) continue;
+    nodes.push(el('h4', { textContent: title }));
+    for (const f of list) {
+      const parts = f.path.split('/');
+      const b = el('button', { className: 'item', title: f.path },
+        el('span', { className: 'item-text' },
+          el('span', { textContent: parts.at(-1) }),
+          parts.length > 3 ? el('small', { textContent: parts.slice(1, -1).join('/') })
+            : !f.exists ? el('small', { textContent: 'No existe todavía' }) : null));
+      b.dataset.path = f.path;
+      b.onclick = () => openConf(f.path);
+      nodes.push(b);
+    }
+  }
+  $('#conf-files').replaceChildren(...nodes);
+  const keep = conf && files.some((f) => f.path === conf.file.path) ? conf.file.path : null;
+  if (keep) markFile(); else openConf(files.find((f) => f.path === 'conf/server.xml')?.path ?? files[0]?.path, false);
+});
+
+function markFile() {
+  for (const b of $('#conf-files').querySelectorAll('.item')) {
+    const on = conf?.file.path === b.dataset.path;
+    if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    b.classList.toggle('changed', on && dirty());
+  }
+}
+
+function showFile(data) {
+  conf = data;
+  const f = data?.file;
+  text.value = f?.text ?? '';
+  text.disabled = !f;
+  text.readOnly = !!f && !f.writable;
+  text.scrollTop = 0;
+  $('#conf-name').textContent = f?.path ?? 'Elige un archivo';
+  $('#conf-meta').textContent = !f ? '' : [
+    f.exists ? f.encoding : 'No existe: se creará al guardar',
+    f.exists && (f.crlf ? 'fin de línea CRLF' : 'fin de línea LF'),
+    !f.writable && 'solo lectura',
+  ].filter(Boolean).join(' · ');
+  const note = $('#conf-note');
+  note.hidden = !f || f.writable;
+  note.className = 'notice warn';
+  note.textContent = f && !f.writable ? 'El usuario con el que corre el panel no puede escribir este archivo. Puedes verlo, pero no guardarlo.' : '';
+  $('#conf-history').disabled = !data?.backups.length;
+  updateConf();
+}
+
+function updateConf() {
+  const n = text.value.split('\n').length;
+  if (gutter.dataset.n != n) {
+    gutter.dataset.n = n;
+    gutter.textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n');
+  }
+  gutter.scrollTop = text.scrollTop;
+  const changed = dirty();
+  $('#conf-save').disabled = !changed || !conf?.file.writable;
+  $('#conf-discard').disabled = !changed;
+  markFile();
+}
+text.addEventListener('input', () => {
+  if (conf?.file.writable) $('#conf-note').hidden = true; // el aviso de guardado ya no aplica
+  updateConf();
+});
+text.addEventListener('scroll', () => { gutter.scrollTop = text.scrollTop; });
+
+// Tab sangra; Escape seguido de Tab sale del editor con el teclado.
+let escaped = false;
+text.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { escaped = true; return; }
+  if (e.key === 'Tab' && !escaped && !e.shiftKey && !text.readOnly) {
+    e.preventDefault();
+    document.execCommand('insertText', false, '  ');
+  }
+  escaped = false;
+});
+
+const openConf = attempt(async (path, guard = true) => {
+  if (!path) { showFile(null); return; }
+  if (guard && conf?.file.path !== path && !(await leaveConf())) return;
+  const id = current;
+  const data = await api(`/instances/${id}/conf/file?path=${encodeURIComponent(path)}`);
+  if (id !== current) return;
+  data.original = data.file.text;
+  showFile(data);
+});
+
+$('#conf-discard').onclick = attempt(async () => {
+  if (!(await leaveConf())) return;
+  text.value = conf.original;
+  updateConf();
+});
+
+// Ve a una línea del editor, para señalar dónde está un error.
+function goToLine(n) {
+  const lines = text.value.split('\n');
+  const start = lines.slice(0, n - 1).reduce((sum, l) => sum + l.length + 1, 0);
+  text.focus();
+  text.setSelectionRange(start, start + (lines[n - 1]?.length ?? 0));
+  text.scrollTop = Math.max(0, (n - 5) * parseFloat(getComputedStyle(text).lineHeight));
+}
+
+// Diferencias por líneas: recorta lo igual al principio y al final y compara el resto.
+function diffLines(a, b) {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length, endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  const x = a.slice(start, endA), y = b.slice(start, endB);
+  const mid = [];
+  if (x.length * y.length > 4e6) { // demasiado grande para comparar línea a línea
+    x.forEach((l) => mid.push(['del', l]));
+    y.forEach((l) => mid.push(['add', l]));
+  } else {
+    const w = y.length + 1, lcs = new Uint32Array((x.length + 1) * w);
+    for (let i = x.length - 1; i >= 0; i--)
+      for (let j = y.length - 1; j >= 0; j--)
+        lcs[i * w + j] = x[i] === y[j] ? lcs[(i + 1) * w + j + 1] + 1 : Math.max(lcs[(i + 1) * w + j], lcs[i * w + j + 1]);
+    let i = 0, j = 0;
+    while (i < x.length || j < y.length) {
+      if (i < x.length && j < y.length && x[i] === y[j]) { mid.push(['same', x[i]]); i++; j++; }
+      else if (j < y.length && (i === x.length || lcs[i * w + j + 1] >= lcs[(i + 1) * w + j])) mid.push(['add', y[j++]]);
+      else mid.push(['del', x[i++]]);
+    }
+  }
+  return [...a.slice(0, start).map((l) => ['same', l]), ...mid, ...a.slice(endA).map((l) => ['same', l])];
+}
+
+function renderDiff(ops) {
+  const CONTEXT = 3, out = [];
+  let oldN = 0, newN = 0, skipped = 0;
+  const near = (k) => ops.slice(Math.max(0, k - CONTEXT), k + CONTEXT + 1).some(([t]) => t !== 'same');
+  ops.forEach(([type, line], k) => {
+    if (type !== 'add') oldN++;
+    if (type !== 'del') newN++;
+    if (type === 'same' && !near(k)) { skipped++; return; }
+    if (skipped) { out.push(el('div', { className: 'skip', textContent: `… ${skipped} líneas sin cambios` })); skipped = 0; }
+    const mark = { same: ' ', add: '+', del: '−' }[type];
+    out.push(el('div', { className: type === 'same' ? '' : type },
+      el('span', { textContent: `${type === 'add' ? newN : oldN} ${mark}` }), line));
+  });
+  if (skipped) out.push(el('div', { className: 'skip', textContent: `… ${skipped} líneas sin cambios` }));
+  return out;
+}
+
+$('#conf-save').onclick = () => {
+  const ops = diffLines(conf.original.split('\n'), text.value.split('\n'));
+  const added = ops.filter(([t]) => t === 'add').length, removed = ops.filter(([t]) => t === 'del').length;
+  $('#diff-title').textContent = `¿Guardar ${conf.file.path}?`;
+  $('#diff-summary').textContent = `${added} ${added === 1 ? 'línea agregada' : 'líneas agregadas'}, ${removed} ${removed === 1 ? 'quitada' : 'quitadas'}.` +
+    (conf.file.exists ? ' La versión actual se guarda en el historial.' : '');
+  $('#diff').replaceChildren(...renderDiff(ops));
+  $('#diff-effect').textContent = conf.effect;
+  $('#diff-dialog .form-error').textContent = '';
+  $('#diff-save').disabled = false;
+  $('#diff-dialog').showModal();
+};
+
+$('#diff-save').onclick = async () => {
+  const error = $('#diff-dialog .form-error'), button = $('#diff-save');
+  error.textContent = '';
+  button.disabled = true;
+  const id = current, path = conf.file.path, body = { path, text: text.value, version: conf.file.version };
+  try {
+    const r = await api(`/instances/${id}/conf/file`, 'PUT', body);
+    $('#diff-dialog').close();
+    if (id !== current || conf?.file.path !== path) return;
+    await openConf(path, false); // trae la versión, el historial y si el archivo es nuevo
+    const note = $('#conf-note');
+    note.className = `notice ${r.warnings.length ? 'warn' : 'ok'}`;
+    const restart = r.running && r.effect.startsWith('Reinicia');
+    note.replaceChildren(el('span', { textContent: ['Guardado.', ...r.warnings, r.running ? r.effect : 'Se aplicará cuando inicies Tomcat.'].join(' ') }));
+    if (restart) note.append(el('button', { className: 'warning', textContent: 'Reiniciar ahora', onclick: () => act('restart') }));
+    note.hidden = false;
+  } catch (e) {
+    error.textContent = e.message;
+    button.disabled = false;
+    const line = e.message.match(/línea (\d+)/);
+    if (line) {
+      $('#diff-dialog').close();
+      goToLine(+line[1]);
+      toast(e.message);
+    }
+  }
+};
+
+$('#conf-history').onclick = () => {
+  $('#conf-history-title').textContent = `Historial de ${conf.file.path}`;
+  $('#conf-history-rows').replaceChildren(...conf.backups.map((b) => el('tr', {},
+    el('td', { textContent: stampDate(b.stamp, true) }),
+    el('td', { className: 'num', textContent: size(b.size) }),
+    el('td', { className: 'row-actions' }, el('button', { textContent: 'Cargar en el editor', onclick: () => loadBackup(b.stamp) })))));
+  $('#conf-history-dialog').showModal();
+};
+
+const loadBackup = attempt(async (stamp) => {
+  const { text: old } = await api(`/instances/${current}/conf/backup?path=${encodeURIComponent(conf.file.path)}&backup=${encodeURIComponent(stamp)}`);
+  if (dirty() && !(await leaveConf())) return;
+  $('#conf-history-dialog').close();
+  text.value = old;
+  updateConf();
+  toast(`Cargada la versión del ${stampDate(stamp)}. Revísala y guárdala para volver a ella.`);
+});
 
 // ---------- Registrar y editar ----------
 

@@ -26,7 +26,7 @@ const CONSOLE_MAX: u64 = 20 * 1024 * 1024;
 const STOP_WAIT: Duration = Duration::from_secs(30);
 const START_WAIT: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Instance {
     #[serde(default)]
     pub id: String,

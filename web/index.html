@@ -60,6 +60,7 @@
     <div class="tabs" role="tablist" aria-label="Secciones de la instancia">
       <button role="tab" id="tab-apps" aria-controls="apps-panel" aria-selected="true">Aplicaciones</button>
       <button role="tab" id="tab-console" aria-controls="console-panel" aria-selected="false" tabindex="-1">Consola</button>
+      <button role="tab" id="tab-conf" aria-controls="conf-panel" aria-selected="false" tabindex="-1">Archivos</button>
     </div>
 
     <section id="apps-panel" class="apps" role="tabpanel" aria-labelledby="tab-apps">
@@ -85,6 +86,25 @@
       <button id="log-bottom" class="log-bottom" hidden>Ir a lo más reciente</button>
     </section>
 
+    <section id="conf-panel" class="conf" role="tabpanel" aria-labelledby="tab-conf" hidden>
+      <nav id="conf-files" class="conf-files" aria-label="Archivos de configuración"></nav>
+      <div class="conf-main">
+        <div class="section-head">
+          <div class="grow">
+            <strong id="conf-name"></strong>
+            <small id="conf-meta"></small>
+          </div>
+          <button id="conf-history" disabled>Historial</button>
+          <button id="conf-discard" disabled>Descartar cambios</button>
+          <button id="conf-save" class="primary" disabled>Revisar y guardar</button>
+        </div>
+        <p id="conf-note" class="notice warn" hidden></p>
+        <div class="editor">
+          <pre id="conf-lines" class="gutter" aria-hidden="true"></pre>
+          <textarea id="conf-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-labelledby="conf-name" disabled></textarea>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -167,6 +187,28 @@
   <div class="table-wrap"><table>
     <thead><tr><th>Versión</th><th>Usada por</th><th><span class="sr">Acciones</span></th></tr></thead>
     <tbody id="installed-rows"></tbody>
+  </table></div>
+  <div class="buttons"><button data-close>Cerrar</button></div>
+</dialog>
+
+<dialog id="diff-dialog" class="wide">
+  <h3 id="diff-title"></h3>
+  <p id="diff-summary" class="muted"></p>
+  <div id="diff" class="diff" tabindex="0" aria-label="Diferencias"></div>
+  <p id="diff-effect" class="hint"></p>
+  <p class="form-error" role="alert"></p>
+  <div class="buttons">
+    <button data-close>Seguir editando</button>
+    <button id="diff-save" class="primary">Guardar</button>
+  </div>
+</dialog>
+
+<dialog id="conf-history-dialog">
+  <h3 id="conf-history-title"></h3>
+  <p class="hint">Antes de cada cambio el panel guarda la versión anterior. Al cargar una, la verás en el editor y podrás revisarla antes de guardarla.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Guardada antes del cambio del</th><th>Tamaño</th><th><span class="sr">Acciones</span></th></tr></thead>
+    <tbody id="conf-history-rows"></tbody>
   </table></div>
   <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>

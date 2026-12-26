@@ -1,3 +1,4 @@
+mod confedit;
 mod deploy;
 mod provision;
 mod sessions;
@@ -745,6 +746,71 @@ async fn session_detail(State(app): State<Shared>, Path(id): Path<String>, Query
     }
 }
 
+// ---------- Archivos de configuración ----------
+
+#[derive(Deserialize)]
+struct ConfQuery {
+    path: String,
+    #[serde(default)]
+    backup: String,
+}
+
+async fn conf_files(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    Ok(Json(json!({ "files": confedit::list(&inst), "service": !inst.service.is_empty() })))
+}
+
+async fn conf_open(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<ConfQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let opened = confedit::open(&inst, &q.path)?;
+    let backups: Vec<Value> = confedit::backups(&inst, &q.path)?
+        .into_iter()
+        .map(|(stamp, size)| json!({ "stamp": stamp, "size": size }))
+        .collect();
+    Ok(Json(json!({ "file": opened, "backups": backups, "effect": confedit::effect(&q.path) })))
+}
+
+async fn conf_backup(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<ConfQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    Ok(Json(json!({ "text": confedit::read_backup(&inst, &q.path, &q.backup)? })))
+}
+
+#[derive(Deserialize)]
+struct ConfSave {
+    path: String,
+    text: String,
+    version: String,
+}
+
+async fn conf_save(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<ConfSave>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let action = format!("Editar {}", b.path);
+    match confedit::save(&inst, &b.path, &b.text, &b.version) {
+        Ok(saved) => {
+            let changed = saved.backup.is_some() || b.version.is_empty();
+            if changed {
+                let detail = saved.backup.as_ref().map_or("Archivo nuevo".into(), |s| format!("Respaldo {s}"));
+                app.log_action(&inst.name, &action, "ok", &detail);
+            }
+            Ok(Json(json!({
+                "version": saved.version,
+                "changed": changed,
+                "warnings": saved.warnings,
+                "effect": confedit::effect(&b.path),
+                "running": tomcat::is_running(&inst).await,
+            })))
+        }
+        Err(e) if e == "CONFLICT" => Err(Fail(
+            StatusCode::CONFLICT,
+            "El archivo cambió en disco desde que lo abriste. Vuelve a abrirlo para ver la versión actual.".into(),
+        )),
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
 // ---------- Logs ----------
 
 fn log_files(inst: &Instance) -> Vec<String> {
@@ -960,6 +1026,9 @@ async fn main() {
         .route("/instances/{id}/sessions", get(session_counts))
         .route("/instances/{id}/sessions/detail", get(session_detail))
         .route("/instances/{id}/logs", get(logs))
+        .route("/instances/{id}/conf", get(conf_files))
+        .route("/instances/{id}/conf/file", get(conf_open).put(conf_save))
+        .route("/instances/{id}/conf/backup", get(conf_backup))
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()

@@ -52,6 +52,26 @@ En *Editar → Opciones avanzadas → Acceso al Manager* hay dos opciones:
 - **Configurar automáticamente:** el panel agrega su usuario `tomcat-panel` a `conf/tomcat-users.xml`, junto con los roles que falten. Antes guarda una copia como `tomcat-users.xml.panel-FECHA.bak`. Si el usuario ya existía, solo cambia su clave. Hay que reiniciar Tomcat para que lo tome, y el usuario del panel necesita permiso para escribir ese archivo.
 - **Escribir un usuario propio** que ya tenga el rol `manager-jmx`.
 
+## Editar archivos de configuración
+
+En la pestaña *Archivos* de cada instancia se pueden editar:
+
+- los archivos de `conf/` (`server.xml`, `tomcat-users.xml`, `context.xml`, `web.xml`, `logging.properties`, entre otros);
+- el contexto de cada app (`conf/Catalina/localhost/*.xml`);
+- `bin/setenv.sh`, o `bin/setenv.bat` en Windows, que se crea si no existe.
+
+Al guardar, el panel:
+
+1. Muestra las diferencias con la versión guardada.
+2. Revisa que el XML sea válido. Si hay un error, lleva el cursor a esa línea. En `server.xml` revisa además que tenga `Service`, `Engine`, `Host` y conectores, sin puertos repetidos.
+3. No guarda si alguien cambió el archivo en disco desde que lo abriste.
+4. Guarda la versión anterior en `CATALINA_BASE/panel-backups/.conf/` con permiso 600. Conserva las últimas 30 de cada archivo, que se pueden recuperar desde *Historial*.
+5. Escribe sobre el mismo archivo, de modo que no cambian su dueño ni sus permisos. También respeta la codificación (UTF-8 o ISO-8859-1) y los fines de línea (LF o CRLF).
+
+Tomcat vuelve a leer solo, en unos segundos, `tomcat-users.xml`, `conf/web.xml` y los contextos de las apps. Si cambias `conf/web.xml`, recarga todas las apps. Para el resto de los archivos hay que reiniciar, y el panel lo avisa.
+
+Quien edita `server.xml` o `setenv` puede ejecutar cualquier programa en el servidor. Por eso el acceso al panel debe estar limitado a administradores.
+
 ## Varias instancias
 
 - **Cada una con su Tomcat completo:** registra la carpeta de cada una.
@@ -158,4 +178,5 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/versions.rs`: descargar e instalar versiones de Tomcat
 - `src/provision.rs`: crear instancias y el usuario del panel en `tomcat-users.xml`
 - `src/sessions.rs`: leer sesiones con el proxy JMX del Manager
+- `src/confedit.rs`: editor de archivos de configuración
 - `web/`: interfaz

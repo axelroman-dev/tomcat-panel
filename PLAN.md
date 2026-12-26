@@ -1,10 +1,10 @@
 # Plan de Tomcat Panel
 
-Actualizado: 2026-12-25
+Actualizado: 2026-12-26
 
 ## Resumen
 
-La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Lo siguiente es descargar Tomcat y crear instancias desde el panel.
+La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Ya descarga Tomcat, crea instancias y edita sus archivos de configuración. Lo siguiente son formularios para lo más común, empezando por los usuarios de Tomcat.
 
 - **Tecnología:** Rust con Axum y Tokio. Se eligió Rust por el bajo uso de memoria.
 - **Entrega:** un solo ejecutable de unos 6 MB que incluye la interfaz web.
@@ -30,6 +30,8 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Interfaz             | Funciona en escritorio y móvil, con tema claro y oscuro                                                                                                 |
 | Documentación        | README con uso, varias instancias, túnel SSH y servicio de `systemd`                                                                                    |
 | Sesiones | Cuenta las sesiones activas de cada app y muestra el usuario, el inicio y la última actividad de cada una, con el Manager de Tomcat (rol manager-jmx) |
+| Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, crea instancias con puertos libres y configura el usuario del panel en `tomcat-users.xml` |
+| Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio |
 
 ## Pruebas
 
@@ -41,11 +43,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 5 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas y deshacer movimientos de archivos.
+Hay 14 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias y el editor de configuración.
 
 ## Pendiente
 
-Lo siguiente es el MVP de la Fase 2: descargar Tomcat, crear instancias y que el panel configure solo su acceso al Manager. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Los MVP de las fases 2 y 3 están hechos. Lo siguiente es la pantalla de usuarios y roles de Tomcat, sobre el editor. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -78,7 +80,29 @@ Después del MVP:
 - [ ] Descargar versiones de Java (por ejemplo Temurin) para no depender de la del servidor
 - [ ] Plantillas de instancia con memoria, puertos y Java predefinidos
 
-### Fase 3: varios usuarios y seguridad
+### Fase 3: configuración, variables y secretos
+
+Primero un editor de archivos, que sirve para todo; después formularios para lo más común. Los formularios cambian solo la parte que tocan, así que se puede pasar del uno al otro sin perder nada.
+
+MVP:
+
+- [x] Editar los archivos de `conf/`, los contextos de cada app (`conf/Catalina/localhost`) y `setenv.sh` o `setenv.bat` desde el panel
+- [x] Validar el XML antes de guardar y señalar la línea con el error; en `server.xml`, comprobar además que tenga `Service`, `Engine`, `Host` y conectores sin puertos repetidos
+- [x] Respaldar el archivo antes de cada cambio, mostrar las diferencias y permitir volver atrás
+- [x] Avisar qué pasa al guardar: reiniciar Tomcat, o que Tomcat lo vuelve a leer solo (`tomcat-users.xml`, `web.xml` y contextos)
+- [x] No guardar si el archivo cambió en disco desde que se abrió
+- [x] Conservar dueño, permisos, codificación (UTF-8 o ISO-8859-1) y fines de línea (LF o CRLF)
+- [x] Guardar los respaldos de configuración con permiso 600, porque suelen tener claves
+
+Después del MVP:
+
+- [ ] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
+- [ ] Editar puertos y memoria de una instancia con un formulario
+- [ ] Variables de entorno y secretos por instancia o app, sin editar archivos a mano
+- [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
+- [ ] Resaltado de sintaxis y búsqueda en el editor
+
+### Fase 4: varios usuarios y seguridad
 
 - [ ] Usuarios con roles: administrador (todo), operador (iniciar, detener y desplegar) y solo lectura (estado y logs)
 - [ ] Permisos por instancia, para limitar a un usuario a ciertas instancias
@@ -93,27 +117,13 @@ Después del MVP:
 - [ ] Auditoría: un archivo por mes con retención configurable; el operador ve solo su actividad
 - [ ] HTTPS integrado con un certificado propio, sin depender de un túnel SSH o un proxy
 
-### Fase 4: apps sin reiniciar Tomcat
+### Fase 5: apps sin reiniciar Tomcat
 
 - [ ] Detener, iniciar o recargar una sola app con el Manager de Tomcat
 - [ ] Desplegar sin detener Tomcat, para no cortar las otras apps
 - [ ] Historial de despliegues por app: quién, qué versión y cuándo, con volver atrás
 - [ ] Apps protegidas: que `/manager`, `/host-manager` y las rutas configuradas no se puedan reemplazar ni detener
 - [ ] Cerrar sesiones de una app desde la ventana de sesiones
-
-### Fase 5: configuración, variables y secretos
-
-- [ ] Editar `tomcat-users.xml`, `server.xml`, `context.xml` y `setenv.sh` o `setenv.bat` desde el panel
-- [ ] Validar el XML antes de guardar
-- [ ] Respaldar el archivo antes de cada cambio, mostrar las diferencias y permitir volver atrás
-- [ ] Avisar que hay que reiniciar Tomcat para aplicar el cambio
-- [ ] No guardar si el archivo cambió en disco desde que se abrió
-- [ ] Conservar dueño, permisos, codificación (UTF-8 o ISO-8859-1) y fines de línea (LF o CRLF)
-- [ ] Guardar los respaldos de configuración con permiso 600, porque suelen tener claves
-- [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
-- [ ] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
-- [ ] Editar puertos y memoria de una instancia con un formulario
-- [ ] Variables de entorno y secretos por instancia o app, sin editar archivos a mano
 
 ### Fase 6: respaldos y restauración
 
