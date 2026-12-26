@@ -719,7 +719,7 @@ const loadApps = attempt(async (id) => {
     }
     
     const sessionsCell = el('td', { className: 'num' });
-    if (n > 0) sessionsCell.append(el('button', { className: 'link', textContent: `${n} ${n === 1 ? 'sesión' : 'sesiones'}`, onclick: () => openSessions(a.name) }));
+    if (n > 0) sessionsCell.append(el('button', { className: 'link', textContent: String(n), title: `Ver ${n === 1 ? 'la sesión' : `las ${n} sesiones`}`, onclick: () => openSessions(a.name) }));
     else sessionsCell.textContent = n === 0 ? '0' : '—';
     return el('tr', {}, nameCell, sessionsCell, el('td', { textContent: size(a.size) }),
       el('td', { textContent: date(a.modified) }), actions);
@@ -884,18 +884,36 @@ const openSessions = attempt(async (app) => {
   $('#sessions-rows').replaceChildren();
   if (!$('#sessions-dialog').open) $('#sessions-dialog').showModal();
   const ms = (t) => (t ? date(Math.floor(t / 1000)) : '');
+  // Como el Manager: horas:minutos:segundos.
+  const hms = (msec) => {
+    if (msec == null || Number.isNaN(msec)) return '—';
+    const t = Math.max(0, Math.round(msec / 1000));
+    return [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60].map((n) => String(n).padStart(2, '0')).join(':');
+  };
   try {
     const d = await api(`/instances/${current}/sessions/detail?app=${encodeURIComponent(app)}`);
-    $('#sessions-note').textContent = d.total > d.sessions.length
+    const note = [d.total > d.sessions.length
       ? `${d.total} sesiones activas. Se muestran las ${d.sessions.length} con actividad más reciente de las primeras ${d.limit}.`
-      : `${d.total} ${d.total === 1 ? 'sesión activa' : 'sesiones activas'}.`;
-    $('#sessions-rows').replaceChildren(...d.sessions.map((s) => el('tr', {},
-      el('td', {}, s.user ? el('span', { textContent: s.user }) : el('span', { className: 'muted', textContent: 'Sin identificar' }),
-        s.source ? el('small', { textContent: `atributo ${s.source}` }) : null),
-      el('td', { textContent: ms(s.created) }),
-      el('td', { textContent: ms(s.last) }),
-      el('td', {}, el('code', { textContent: `${s.id}…` })),
-      el('td', { className: 'row-actions' }, need('operator', el('button', { className: 'link', textContent: 'Cerrar sesión', onclick: () => expireSessions(s) }))))));
+      : `${d.total} ${d.total === 1 ? 'sesión activa' : 'sesiones activas'}.`];
+    if (d.timeout != null) note.push(`La app cierra una sesión tras ${d.timeout} min sin uso; el TTL se calcula con ese tiempo.`);
+    note.push('Del id solo se muestra el comienzo: completo serviría para entrar como ese usuario.');
+    $('#sessions-note').textContent = note.join(' ');
+    const guess = (v) => (v ? el('span', { textContent: v }) : el('span', { className: 'muted', textContent: '—' }));
+    $('#sessions-rows').replaceChildren(...d.sessions.map((s) => {
+      const inactive = s.last ? d.now - s.last : null;
+      const ttl = d.timeout != null && inactive != null ? d.timeout * 60000 - inactive : null;
+      return el('tr', {},
+        el('td', {}, el('code', { textContent: `${s.id}…` })),
+        el('td', { textContent: d.kind ?? '—', className: d.kind ? '' : 'muted' }),
+        el('td', {}, guess(s.locale)),
+        el('td', {}, guess(s.user), s.source ? el('small', { textContent: `atributo ${s.source}` }) : null),
+        el('td', { className: 'num', textContent: ms(s.created) }),
+        el('td', { className: 'num', textContent: ms(s.last) }),
+        el('td', { className: 'num', textContent: s.created && s.last ? hms(s.last - s.created) : '—' }),
+        el('td', { className: 'num', textContent: hms(inactive) }),
+        el('td', { className: 'num', textContent: hms(ttl) }),
+        el('td', { className: 'row-actions' }, need('operator', el('button', { className: 'link', textContent: 'Cerrar', title: 'Cerrar esta sesión', onclick: () => expireSessions(s) }))));
+    }));
     $('#sessions-expire-all').disabled = !d.total;
   } catch (e) {
     $('#sessions-note').textContent = e.message;

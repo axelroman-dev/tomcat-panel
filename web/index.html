@@ -532,14 +532,14 @@
   </form>
 </dialog>
 
-<dialog id="sessions-dialog" class="wide">
+<dialog id="sessions-dialog" class="wide xwide">
   <div class="section-head">
     <h3 id="sessions-title"></h3>
     <button id="sessions-reload">Actualizar</button>
   </div>
   <p id="sessions-note" class="muted"></p>
   <div class="table-wrap"><table>
-    <thead><tr><th>Usuario</th><th>Inicio</th><th>Última actividad</th><th>Sesión</th><th></th></tr></thead>
+    <thead><tr><th>Id de sesión</th><th>Tipo</th><th>Idioma</th><th>Usuario</th><th>Creación</th><th>Último acceso</th><th>Tiempo usado</th><th>Tiempo inactivo</th><th title="Tiempo que le queda antes de que Tomcat la cierre por inactividad">TTL</th><th><span class="sr">Acciones</span></th></tr></thead>
     <tbody id="sessions-rows"></tbody>
   </table></div>
   <div class="buttons">

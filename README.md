@@ -151,7 +151,7 @@ Cada persona entra con su usuario. Hay tres roles:
 - Cada uno cambia su contraseña en *Configuración → General → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
 - Siempre queda al menos un admin activo, y nadie puede borrarse ni desactivarse a sí mismo.
 - Una cuenta se puede **desactivar** sin borrarla, desde *Acciones*. No puede entrar y se cierran sus sesiones, pero conserva su rol y sus instancias hasta que se active otra vez. El aviso de cuenta desactivada solo aparece al escribir la contraseña correcta, así no delata qué cuentas existen. `--reset-password` activa de nuevo la cuenta que restablece.
-- Las acciones delicadas piden **otra vez la contraseña**, aunque la sesión esté abierta: quitar una instancia, borrar una app para siempre, borrar un archivo de configuración, cambiar variables de entorno y cualquier cambio en los usuarios del panel. Después no se vuelve a pedir durante 5 minutos. Los fallos cuentan para el mismo bloqueo que el inicio de sesión.
+- Las acciones delicadas piden **otra vez la contraseña**, aunque la sesión esté abierta: detener, reiniciar o forzar el cierre de Tomcat, quitar una instancia, borrar una app para siempre, borrar un archivo de configuración, cambiar variables de entorno y cualquier cambio en los usuarios del panel. Después no se vuelve a pedir durante 5 minutos. Los fallos cuentan para el mismo bloqueo que el inicio de sesión.
 - Para quitar una instancia, borrar una app para siempre o borrar un usuario del panel hay que **escribir su nombre**.
 - Un operador o un usuario de solo lectura se puede limitar a ciertas instancias, desde la columna *Instancias*. No ve las demás, el servidor le niega el acceso a ellas y en el historial solo ve los eventos de sus instancias y los suyos.
 - La sesión se cierra tras 30 minutos sin actividad. Las consultas automáticas de la interfaz no cuentan: solo cuentan los clics, las teclas y las acciones.
@@ -223,7 +223,7 @@ Sin servicio, el panel detiene Tomcat con `catalina stop`, que usa el puerto de 
 
 ## Sesiones de las apps
 
-El panel puede mostrar cuántas sesiones tiene cada app y, de cada una, el usuario, cuándo empezó y su última actividad. Las lee con el Manager de Tomcat, así que necesita:
+El panel puede mostrar cuántas sesiones tiene cada app y, al hacer clic en el número, las mismas columnas que el Manager: id, tipo, idioma, usuario, creación, último acceso, tiempo usado, tiempo inactivo y TTL. Las lee con el Manager de Tomcat, así que necesita:
 
 1. La app `manager` instalada en ese Tomcat. El instalador de Windows permite omitirla.
 2. Un usuario con el rol `manager-jmx` en `conf/tomcat-users.xml`, y reiniciar Tomcat:
@@ -233,7 +233,11 @@ El panel puede mostrar cuántas sesiones tiene cada app y, de cada una, el usuar
     ```
 3. Ese usuario y su clave en *Ajustes → Acceso al Manager*.
 
-El usuario de cada sesión se busca en los atributos `usuario`, `Login`, `User`, `userName`, `UserName`, `Utilisateur` y `SPRING_SECURITY_LAST_USERNAME`, como hace el Manager. Si la app lo guarda con otro nombre, la sesión aparece como *Sin identificar*. Se detallan como máximo 100 sesiones por app, y cada consulta queda en el historial.
+El usuario de cada sesión se busca en los atributos `usuario`, `Login`, `User`, `userName`, `UserName`, `Utilisateur` y `SPRING_SECURITY_LAST_USERNAME`, como hace el Manager. El idioma se busca en los atributos de Struts, Spring, JSTL y `Locale`, también como el Manager. Si la app los guarda con otro nombre, aparece un guion.
+
+- El TTL se calcula con el `session-timeout` de la app. Si la app cambia ese tiempo en una sesión concreta, el TTL real de esa sesión es otro.
+- El tipo es *Primaria* con el Manager normal de Tomcat. En un clúster JMX no dice si una sesión es copia de otro nodo, y aparece un guion.
+- Del id solo se muestran los primeros 8 caracteres: con el id completo cualquiera podría entrar como ese usuario. Se detallan como máximo 100 sesiones por app, y cada consulta queda en el historial.
 
 Desde la ventana de sesiones se puede cerrar una sesión o todas las de la app: esos usuarios tendrán que volver a entrar. Usa el mismo usuario del Manager (rol `manager-jmx`).
 

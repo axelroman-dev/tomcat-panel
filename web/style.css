@@ -224,6 +224,7 @@ td.error { color: var(--error); } td.warn { color: var(--warn); } td.ok { color:
 
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); width: min(520px, calc(100vw - 32px)); padding: 22px; }
 dialog.wide { width: min(860px, calc(100vw - 32px)); }
+dialog.xwide { width: min(1280px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgb(0 0 0 / 0.6); }
 dialog form, .ask-body, details[open] { display: grid; gap: 14px; }
 dialog summary { cursor: pointer; color: var(--accent); }
@@ -348,3 +349,4 @@ label.typed code { font-weight: 600; padding: 1px 6px; border-radius: 4px; backg
 tr.off td:not(:last-child) { color: var(--muted); }
 #account-rows td { white-space: normal; }
 #account-rows td:first-child { font-weight: 600; overflow-wrap: anywhere; }
+td.num button.link { padding-left: 0; padding-right: 0; }

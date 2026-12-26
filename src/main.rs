@@ -1464,7 +1464,7 @@ async fn session_detail(State(app): State<Shared>, Path(id): Path<String>, Query
     match sessions::detail(&inst, &q.app).await {
         Ok(d) => {
             app.log_action(&inst.name, &format!("Ver sesiones de {}", q.app), "ok", &format!("{} sesiones", d.total));
-            Ok(Json(json!({ "total": d.total, "sessions": d.sessions, "limit": sessions::MAX_DETAIL })))
+            Ok(Json(json!({ "total": d.total, "sessions": d.sessions, "limit": sessions::MAX_DETAIL, "now": d.now, "timeout": d.timeout, "kind": d.kind })))
         }
         Err(e) => {
             app.log_action(&inst.name, &format!("Ver sesiones de {}", q.app), "error", &e);

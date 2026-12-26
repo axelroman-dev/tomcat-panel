@@ -158,6 +158,8 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
         ["instances", _, "apps"] if *method == Method::DELETE => query.split('&').any(|p| p == "forever=true" || p == "forever"),
         ["instances", _, "conf", "file"] if *method == Method::DELETE => true,
         ["instances", _, "env"] => true,
+        // Detener o reiniciar Tomcat deja sin servicio a todas sus apps.
+        ["instances", _, "action", "stop" | "restart" | "kill"] => true,
         _ => false,
     }
 }
@@ -226,7 +228,10 @@ mod tests {
         assert!(sensitive(&Method::POST, "/panel-users", ""));
         assert!(sensitive(&Method::PUT, "/panel-users/ana/active", ""));
         assert!(!sensitive(&Method::GET, "/panel-users", ""));
-        assert!(!sensitive(&Method::POST, "/instances/a/action/stop", ""));
+        assert!(sensitive(&Method::POST, "/instances/a/action/stop", ""));
+        assert!(sensitive(&Method::POST, "/instances/a/action/restart", ""));
+        assert!(sensitive(&Method::POST, "/instances/a/action/kill", ""));
+        assert!(!sensitive(&Method::POST, "/instances/a/action/start", ""));
         assert!(!sensitive(&Method::PUT, "/instances/a/conf/file", ""));
     }
 

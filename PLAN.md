@@ -49,7 +49,7 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 29 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia y las acciones delicadas.
+Hay 30 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia y las acciones delicadas.
 
 ## Pendiente
 
@@ -123,7 +123,7 @@ Después del MVP:
 - [x] Convertir la contraseña actual en el primer usuario administrador
 - [x] Bloqueo temporal tras varios inicios de sesión fallidos: 5 por usuario e IP, o 20 por IP, bloquean 15 minutos
 - [x] Cerrar la sesión tras 30 minutos sin actividad (las consultas automáticas no cuentan)
-- [x] Pedir otra vez la contraseña antes de acciones delicadas: quitar una instancia, borrar una app para siempre, borrar archivos de conf, cambiar variables y tocar usuarios del panel. Vale 5 minutos
+- [x] Pedir otra vez la contraseña antes de acciones delicadas: detener o reiniciar Tomcat, quitar una instancia, borrar una app para siempre, borrar archivos de conf, cambiar variables y tocar usuarios del panel. Vale 5 minutos
 - [x] Escribir el nombre para confirmar al quitar una instancia, borrar una app para siempre o borrar un usuario del panel
 - [x] Auditoría: registrar el usuario en cada acción, incluidos los inicios de sesión fallidos, y en el historial de despliegues
 - [x] Auditoría: registrar también la IP (con `--trust-proxy`, la de `X-Forwarded-For`)

@@ -19,6 +19,17 @@ const USER_KEYS: &[&str] = &[
     "login", "user", "username", "LOGIN", "USER", "USERNAME",
 ];
 
+/// Atributos donde las apps guardan el idioma: los mismos que revisa el Manager.
+const LOCALE_KEYS: &[&str] = &[
+    "org.apache.struts.action.LOCALE",
+    "org.springframework.web.servlet.i18n.SessionLocaleResolver.LOCALE",
+    "javax.servlet.jsp.jstl.fmt.locale.session",
+    "jakarta.servlet.jsp.jstl.fmt.locale.session",
+    "Locale",
+    "java.util.Locale",
+    "locale",
+];
+
 #[derive(Serialize)]
 pub struct Session {
     /// Solo el comienzo del id: el id completo permitiría robar la sesión.
@@ -28,12 +39,19 @@ pub struct Session {
     pub source: Option<String>,
     pub created: Option<u64>,
     pub last: Option<u64>,
+    pub locale: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct Detail {
     pub total: usize,
     pub sessions: Vec<Session>,
+    /// Hora del servidor (ms), para calcular el tiempo inactivo y lo que le queda.
+    pub now: u64,
+    /// Minutos sin uso tras los que Tomcat cierra la sesión (session-timeout de la app).
+    pub timeout: Option<u64>,
+    /// "Primaria" con un Manager normal; en un clúster no se puede saber por JMX.
+    pub kind: Option<&'static str>,
 }
 
 pub fn configured(inst: &Instance) -> bool {
@@ -232,6 +250,8 @@ pub async fn detail(inst: &Instance, app: &str) -> Result<Detail, String> {
     let ids_body = jmx(inst, &[("invoke", &name), ("op", "listSessionIds")]).await?;
     let ids: Vec<String> = returned(&ids_body).unwrap_or_default().split_whitespace().map(String::from).collect();
     let total = ids.len();
+    let kind = manager_kind(&bean, &name);
+    let timeout = session_timeout(inst, &name, &ctx).await;
 
     let one = |id: String| {
         let name = name.clone();
@@ -250,7 +270,14 @@ pub async fn detail(inst: &Instance, app: &str) -> Result<Detail, String> {
                 }
             }
             let (user, source) = found.map_or((None, None), |(u, k)| (Some(u), Some(k)));
-            Session { id: id.chars().take(8).collect(), user, source, created, last }
+            let mut locale = None;
+            for key in LOCALE_KEYS {
+                if let Some(v) = op("getSessionAttribute", format!("{id},{key}")).await {
+                    locale = Some(v);
+                    break;
+                }
+            }
+            Session { id: id.chars().take(8).collect(), user, source, created, last, locale }
         }
     };
     let mut sessions = Vec::new();
@@ -258,7 +285,25 @@ pub async fn detail(inst: &Instance, app: &str) -> Result<Detail, String> {
         sessions.extend(futures_util::future::join_all(chunk.iter().cloned().map(one)).await);
     }
     sessions.sort_by(|a, b| b.last.cmp(&a.last));
-    Ok(Detail { total, sessions })
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    Ok(Detail { total, sessions, now, timeout, kind })
+}
+
+/// Con StandardManager o PersistentManager todas las sesiones son primarias, como dice el
+/// Manager. Los de clúster guardan copias de otros nodos, y JMX no dice cuál es cuál.
+fn manager_kind(bean: &str, name: &str) -> Option<&'static str> {
+    let block = bean.split("Name: ").find(|b| b.starts_with(name))?;
+    let model = block.lines().find_map(|l| l.strip_prefix("modelerType: "))?.trim();
+    matches!(model.rsplit('.').next(), Some("StandardManager" | "PersistentManager")).then_some("Primaria")
+}
+
+/// El session-timeout de la app, en minutos, leído de su contexto.
+async fn session_timeout(inst: &Instance, manager_name: &str, ctx: &str) -> Option<u64> {
+    // Catalina:type=Manager,host=localhost,context=/demo -> Catalina:j2eeType=WebModule,name=//localhost/demo,*
+    let (domain, rest) = manager_name.split_once(':')?;
+    let host = rest.split(',').find_map(|p| p.strip_prefix("host="))?;
+    let body = jmx(inst, &[("qry", &format!("{domain}:j2eeType=WebModule,name=//{host}{},*", if ctx == "/" { "" } else { ctx }))]).await.ok()?;
+    body.lines().find_map(|l| l.strip_prefix("sessionTimeout: ")).and_then(|v| v.trim().parse().ok())
 }
 
 #[cfg(test)]
@@ -299,5 +344,12 @@ mod tests {
         assert_eq!(returned("OK - Operation getSessionAttribute without return value\n"), None);
         assert_eq!(context_of("ROOT"), "/");
         assert_eq!(context_of("api#v1"), "/api/v1");
+    }
+
+    #[test]
+    fn tipo_de_manager() {
+        let bean = "OK - Number of results: 2\n\nName: Catalina:type=Manager,host=localhost,context=/demo\nmodelerType: org.apache.catalina.session.StandardManager\nactiveSessions: 4\n\nName: Catalina:type=Manager,host=localhost,context=/c\nmodelerType: org.apache.catalina.ha.session.DeltaManager\n";
+        assert_eq!(manager_kind(bean, "Catalina:type=Manager,host=localhost,context=/demo"), Some("Primaria"));
+        assert_eq!(manager_kind(bean, "Catalina:type=Manager,host=localhost,context=/c"), None);
     }
 }
