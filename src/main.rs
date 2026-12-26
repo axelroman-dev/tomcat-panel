@@ -638,8 +638,19 @@ async fn security_headers(req: Request, next: Next) -> Response {
     res
 }
 
-fn asset(mime: &'static str, text: &'static str) -> axum::routing::MethodRouter<Shared> {
-    get(move || async move { ([(header::CONTENT_TYPE, mime)], text) })
+/// En release la interfaz va dentro del ejecutable. En debug (`cargo run`) se lee de `web/`
+/// en cada petición, para ver los cambios con solo recargar el navegador.
+fn asset(mime: &'static str, file: &'static str, text: &'static str) -> axum::routing::MethodRouter<Shared> {
+    get(move || async move {
+        #[cfg(debug_assertions)]
+        let text = {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web").join(file);
+            tokio::fs::read_to_string(path).await.unwrap_or_else(|_| text.to_string())
+        };
+        #[cfg(not(debug_assertions))]
+        let _ = file;
+        ([(header::CONTENT_TYPE, mime)], text)
+    })
 }
 
 fn new_password(config: &mut Config) -> String {
@@ -728,10 +739,10 @@ async fn main() {
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()
-        .route("/", asset("text/html; charset=utf-8", include_str!("../web/index.html")))
-        .route("/app.js", asset("text/javascript; charset=utf-8", include_str!("../web/app.js")))
-        .route("/theme.js", asset("text/javascript; charset=utf-8", include_str!("../web/theme.js")))
-        .route("/style.css", asset("text/css; charset=utf-8", include_str!("../web/style.css")))
+        .route("/", asset("text/html; charset=utf-8", "index.html", include_str!("../web/index.html")))
+        .route("/app.js", asset("text/javascript; charset=utf-8", "app.js", include_str!("../web/app.js")))
+        .route("/theme.js", asset("text/javascript; charset=utf-8", "theme.js", include_str!("../web/theme.js")))
+        .route("/style.css", asset("text/css; charset=utf-8", "style.css", include_str!("../web/style.css")))
         .nest("/api", api)
         .layer(middleware::from_fn(security_headers))
         .with_state(app);
