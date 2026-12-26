@@ -71,7 +71,7 @@ nav { display: grid; gap: 2px; align-content: start; overflow-y: auto; }
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted); }
 .dot.on { background: var(--ok); border-color: var(--ok); }
 .dot.busy { background: var(--warn); border-color: var(--warn); }
-.aside-foot { margin-top: auto; display: flex; justify-content: space-between; }
+.aside-foot { margin-top: auto; display: grid; gap: 8px; }
 
 .empty { display: grid; gap: 14px; place-content: center; justify-items: start; padding: 24px; max-width: 560px; }
 .detail { display: flex; flex-direction: column; gap: 18px; padding: 24px 28px; min-height: 0; overflow-y: auto; }
@@ -289,7 +289,7 @@ fieldset.card { margin: 0; }
 .available th { background: var(--bg); }
 .filters input[type=search] { flex: 1 1 220px; max-width: 360px; }
 .filters .hint { margin-left: auto; }
-.aside-foot #settings[aria-current] { background: var(--bg); border-color: var(--line); color: var(--text); font-weight: 600; }
+.aside-foot #settings[aria-current] { background: var(--bg); border-color: var(--accent); color: var(--accent); }
 .panel > main { min-width: 0; }
 
 /* Inicio: una tarjeta por instancia y la actividad reciente. */
@@ -334,9 +334,7 @@ fieldset.card { margin: 0; }
 .conf-add { display: grid; gap: 6px; }
 /* Roles: se ocultan los botones que el rol no puede usar (el servidor lo revisa igual). */
 body[data-role="viewer"] [data-need], body[data-role="operator"] [data-need="admin"] { display: none !important; }
-.me { margin: auto 0 10px; padding: 0 12px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .me + .aside-foot { margin-top: 0; }
-.me strong { color: var(--text); font-weight: 600; }
 .roles { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 4px 0 14px; font-size: 14px; }
 .roles dt { font-weight: 600; }
 .roles dd { margin: 0; color: var(--muted); }
@@ -409,3 +407,22 @@ a.button:hover { border-color: var(--accent); }
 @media (max-width: 560px) { .fields.two { grid-template-columns: 1fr; } }
 #alerts-form .stack { display: grid; gap: 16px; align-content: start; min-width: 0; }
 #alerts-form textarea { padding: 8px 12px; font: 13px/1.5 var(--mono); }
+
+/* Íconos de línea: toman el color del texto. */
+.icon { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.home-link .icon { color: var(--muted); }
+.home-link[aria-current] .icon, .home-link:hover .icon { color: var(--accent); }
+/* Configuración y Salir: botones de verdad, con borde y fondo. */
+.foot-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; background: var(--bg); border-color: var(--line); font-weight: 600; }
+.foot-btn .icon { width: 16px; height: 16px; color: var(--muted); }
+.foot-btn:hover:not(:disabled) .icon { color: var(--accent); }
+#logout:hover:not(:disabled) { border-color: var(--error); color: var(--error); }
+#logout:hover:not(:disabled) .icon { color: var(--error); }
+/* División entre Inicio y la lista de instancias. */
+.aside-label { margin: 0 -12px -6px; padding: 14px 22px 0; border-top: 1px solid var(--line); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+/* Sesión actual: inicial, usuario y rol, separado de la lista por una línea. */
+.me { margin: auto -12px 0; padding: 14px 22px 2px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; min-width: 0; }
+.me .avatar { width: 34px; height: 34px; font-size: 15px; }
+.me-text { display: grid; min-width: 0; line-height: 1.3; }
+.me-text strong { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me-text small { font-size: 12px; color: var(--muted); }

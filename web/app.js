@@ -177,7 +177,7 @@ $('#logout').onclick = attempt(async () => {
   const busy = instances.some((i) => i.op && i.op.running);
   const lines = ['Tendrás que escribir la contraseña para volver a entrar. Los Tomcat siguen encendidos.'];
   if (busy) lines.push('Hay una operación en curso. Seguirá en el servidor aunque salgas.');
-  if (!(await ask('¿Salir del panel?', lines, 'Salir'))) return;
+  if (!(await ask('¿Salir del panel?', lines, 'Salir', 'danger solid'))) return;
   await api('/logout', 'POST');
   showLogin();
 });
@@ -193,7 +193,10 @@ const need = (role, node) => { node.dataset.need = role; return node; };
 async function loadMe() {
   me = await api('/me');
   document.body.dataset.role = me.role;
-  $('#me').replaceChildren(el('strong', { textContent: me.username }), ` · ${me.role_name}`);
+  $('#me').replaceChildren(
+    el('span', { className: 'avatar', ariaHidden: 'true', textContent: me.username.slice(0, 1).toUpperCase() }),
+    el('span', { className: 'me-text' }, el('strong', { textContent: me.username }), el('small', { textContent: me.role_name })),
+  );
   $('#me-name').textContent = me.username;
   $('#me-avatar').textContent = me.username.slice(0, 1).toUpperCase();
   $('#me-detail').textContent = `Rol ${me.role_name}`;
