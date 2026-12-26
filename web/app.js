@@ -418,6 +418,132 @@ const restore = attempt(async (app, stamp) => {
   await refresh();
 });
 
+// ---------- Versiones de Tomcat ----------
+
+let versionsTimer = null;
+let available = null; // última versión de cada rama, pedida a Apache una vez por apertura
+
+function mb(n) { return `${(n / 1048576).toFixed(1)} MB`; }
+
+const renderVersions = attempt(async () => {
+  clearTimeout(versionsTimer);
+  const { installed, downloads } = await api('/versions');
+  const have = new Set(installed.map((v) => v.version));
+  const states = { preparando: 'Preparando', descargando: 'Descargando', verificando: 'Verificando SHA-512', descomprimiendo: 'Descomprimiendo' };
+
+  $('#installed-rows').replaceChildren(...(installed.length ? installed.map((v) => el('tr', {},
+    el('td', { textContent: `Tomcat ${v.version}` }),
+    el('td', { textContent: v.used_by.length ? v.used_by.join(', ') : 'Ninguna instancia', className: v.used_by.length ? '' : 'muted' }),
+    el('td', { className: 'row-actions' }, el('button', {
+      className: 'danger', textContent: 'Borrar', disabled: v.used_by.length > 0,
+      title: v.used_by.length ? 'Quita primero las instancias que la usan.' : '',
+      onclick: () => removeVersion(v.version),
+    }))))
+    : [el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'Todavía no hay versiones descargadas.' }))]));
+
+  if (available) {
+    $('#available-rows').replaceChildren(...available.map((v) => {
+      const d = downloads[v.version];
+      const cell = el('td', { className: 'row-actions' });
+      if (have.has(v.version)) cell.append(el('span', { className: 'muted', textContent: 'Descargada' }));
+      else if (d && d.state !== 'error') {
+        cell.append(el('span', { textContent: states[d.state] ?? d.state }));
+        if (d.state === 'descargando') cell.append(d.total
+          ? el('progress', { max: d.total, value: d.done, title: `${mb(d.done)} de ${mb(d.total)}` })
+          : el('span', { className: 'muted', textContent: mb(d.done) }));
+      } else {
+        if (d?.error) cell.append(el('span', { className: 'form-error', textContent: d.error }));
+        cell.append(el('button', { className: 'primary', textContent: d?.error ? 'Reintentar' : 'Descargar', onclick: () => downloadVersion(v.version) }));
+      }
+      return el('tr', {}, el('td', { textContent: `Tomcat ${v.version}` }), el('td', { textContent: `Java ${v.java}` }), cell);
+    }));
+  }
+  const busy = Object.values(downloads).some((d) => d.state !== 'error');
+  if (busy && $('#versions-dialog').open) versionsTimer = setTimeout(renderVersions, 1000);
+  if (!busy && $('#create-dialog').open) fillCreateVersions(installed);
+});
+
+async function openVersions() {
+  $('#versions-dialog').showModal();
+  available = null;
+  $('#available-rows').replaceChildren(el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'Consultando Apache…' })));
+  renderVersions();
+  try {
+    available = await api('/versions/available');
+  } catch (e) {
+    $('#available-rows').replaceChildren(el('tr', {}, el('td', { colSpan: 3, className: 'form-error', textContent: e.message })));
+    return;
+  }
+  renderVersions();
+}
+$('#open-versions').onclick = () => { $('#settings-dialog').close(); openVersions(); };
+$('#versions-dialog').addEventListener('close', () => {
+  clearTimeout(versionsTimer);
+  if ($('#create-dialog').open) api('/versions').then((d) => fillCreateVersions(d.installed)).catch(() => {});
+});
+
+const downloadVersion = attempt(async (v) => {
+  await api(`/versions/${v}`, 'POST');
+  renderVersions();
+});
+
+const removeVersion = attempt(async (v) => {
+  if (!(await ask(`¿Borrar Tomcat ${v}?`, ['Se borran sus archivos de la carpeta del panel. Puedes volver a descargarla.'], 'Borrar', 'danger solid'))) return;
+  await api(`/versions/${v}`, 'DELETE');
+  renderVersions();
+});
+
+// ---------- Crear instancia ----------
+
+const createForm = $('#create-form');
+
+function fillCreateVersions(installed) {
+  const pick = createForm.elements.version, before = pick.value;
+  pick.replaceChildren(...installed.map((v) => el('option', { value: v.version, textContent: `Tomcat ${v.version}` })));
+  if (installed.some((v) => v.version === before)) pick.value = before;
+  $('#create-none').hidden = installed.length > 0;
+  pick.disabled = installed.length === 0;
+  createForm.querySelector('.primary').disabled = installed.length === 0;
+  const v = installed.find((x) => x.version === pick.value);
+  $('#create-java').textContent = v ? `Necesita Java ${v.java} o superior.` : '';
+  createForm.dataset.java = JSON.stringify(Object.fromEntries(installed.map((x) => [x.version, x.java])));
+}
+createForm.elements.version.onchange = () => {
+  const java = JSON.parse(createForm.dataset.java || '{}')[createForm.elements.version.value];
+  $('#create-java').textContent = java ? `Necesita Java ${java} o superior.` : '';
+};
+
+const openCreate = attempt(async () => {
+  createForm.reset();
+  createForm.querySelector('.form-error').textContent = '';
+  const { installed } = await api('/versions');
+  fillCreateVersions(installed);
+  $('#create-dialog').showModal();
+});
+$('#create-versions').onclick = () => openVersions();
+
+createForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const button = createForm.querySelector('.primary');
+  const error = createForm.querySelector('.form-error');
+  error.textContent = '';
+  button.disabled = true;
+  button.textContent = 'Creando…';
+  try {
+    const body = { name: createForm.elements.name.value, version: createForm.elements.version.value, java_home: createForm.elements.java_home.value };
+    const { id, port } = await api('/instances/create', 'POST', body);
+    $('#create-dialog').close();
+    current = null;
+    await refresh();
+    select(id);
+    toast(`Instancia creada en el puerto ${port}. Ya puedes iniciarla.`);
+  } catch (err) {
+    error.textContent = err.message;
+  }
+  button.disabled = false;
+  button.textContent = 'Crear';
+});
+
 // ---------- Pestañas ----------
 
 function showTab(name) {
@@ -514,9 +640,12 @@ function openForm(i) {
   form.elements.manager_password.placeholder = i?.manager_password_set ? 'Sin cambios' : '';
   form.querySelector('details').open = FIELDS.slice(2).some((f) => i?.config[f]);
   $('#remove').hidden = !i;
+  $('#manager-auto').hidden = !i;
   dialog.showModal();
 }
-$('#add').onclick = $('#add-first').onclick = () => openForm(null);
+$('#add').onclick = $('#add-first').onclick = () => $('#add-dialog').showModal();
+$('#choose-register').onclick = () => { $('#add-dialog').close(); openForm(null); };
+$('#choose-create').onclick = () => { $('#add-dialog').close(); openCreate(); };
 $('#edit').onclick = () => openForm(selected());
 
 form.addEventListener('submit', async (e) => {
@@ -531,6 +660,22 @@ form.addEventListener('submit', async (e) => {
   } catch (err) {
     form.querySelector('.form-error').textContent = err.message;
   }
+});
+
+$('#manager-auto').onclick = attempt(async () => {
+  const i = selected();
+  const yes = await ask(`¿Configurar el acceso al Manager de ${i.config.name}?`, [
+    'El panel agrega su usuario tomcat-panel, con una clave aleatoria, en conf/tomcat-users.xml. Antes guarda una copia del archivo.',
+    'Si ya lo había creado antes, solo le cambia la clave.',
+  ], 'Configurar');
+  if (!yes) return;
+  const r = await api(`/instances/${i.id}/manager-user`, 'POST');
+  dialog.close();
+  await refresh();
+  const notes = [];
+  if (!r.manager_installed) notes.push('Esta instancia no tiene la app manager: instálala para ver las sesiones.');
+  notes.push(r.running ? 'Reinicia Tomcat para que lo tome.' : 'Se aplicará cuando inicies Tomcat.');
+  toast(`Usuario del Manager configurado. ${notes.join(' ')}`);
 });
 
 $('#remove').onclick = attempt(async () => {

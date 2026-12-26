@@ -1,6 +1,8 @@
 mod deploy;
+mod provision;
 mod sessions;
 mod tomcat;
+mod versions;
 
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
@@ -70,6 +72,8 @@ struct Staged {
 
 struct App {
     dir: PathBuf,
+    /// Puerto del propio panel, para no dárselo a una instancia nueva.
+    port: u16,
     config: Mutex<Config>,
     sessions: Mutex<HashMap<String, Instant>>,
     ops: Mutex<HashMap<String, Op>>,
@@ -560,6 +564,154 @@ async fn restore(State(app): State<Shared>, Path(id): Path<String>, Json(b): Jso
     })
 }
 
+// ---------- Versiones de Tomcat ----------
+
+fn users_of(app: &App, home: &std::path::Path) -> Vec<String> {
+    let real = |p: &std::path::Path| fs::canonicalize(p).unwrap_or(p.to_path_buf());
+    let home = real(home);
+    app.config.lock().unwrap().instances.iter().filter(|i| real(std::path::Path::new(&i.home)) == home).map(|i| i.name.clone()).collect()
+}
+
+async fn list_versions(State(app): State<Shared>) -> Json<Value> {
+    let installed: Vec<Value> = versions::installed(&app.dir)
+        .into_iter()
+        .map(|v| {
+            let used = users_of(&app, std::path::Path::new(&v.path));
+            json!({ "version": v.version, "java": versions::java_needed(&v.version), "used_by": used })
+        })
+        .collect();
+    Json(json!({ "installed": installed, "downloads": versions::downloads() }))
+}
+
+async fn available_versions() -> Res<Json<Value>> {
+    let list = versions::latest().await?;
+    Ok(Json(json!(list.into_iter().map(|(v, java)| json!({ "version": v, "java": java })).collect::<Vec<_>>())))
+}
+
+async fn download_version(State(app): State<Shared>, Path(version): Path<String>) -> Res<Json<Value>> {
+    if !versions::valid(&version) || versions::java_needed(&version).is_none() {
+        return Err("Esa versión no se ofrece.".to_string().into());
+    }
+    if versions::downloads().get(&version).is_some_and(|d| d.state != "error") {
+        return Err(Fail(StatusCode::CONFLICT, "Esa versión ya se está descargando.".into()));
+    }
+    if versions::installed(&app.dir).iter().any(|i| i.version == version) {
+        return Err(Fail(StatusCode::CONFLICT, "Esa versión ya está instalada.".into()));
+    }
+    app.log_action("", &format!("Descargar Tomcat {version}"), "ok", "");
+    versions::mark_started(&version);
+    tokio::spawn(versions::install(app.dir.clone(), version));
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn remove_version(State(app): State<Shared>, Path(version): Path<String>) -> Res<Json<Value>> {
+    if !versions::valid(&version) {
+        return Err("Versión no válida.".to_string().into());
+    }
+    let used = users_of(&app, &versions::root(&app.dir).join(&version));
+    if !used.is_empty() {
+        return Err(Fail(StatusCode::CONFLICT, format!("La usan estas instancias: {}. Quítalas primero.", used.join(", "))));
+    }
+    versions::remove(&app.dir, &version)?;
+    app.log_action("", &format!("Borrar Tomcat {version}"), "ok", "");
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct NewInstance {
+    name: String,
+    version: String,
+    #[serde(default)]
+    java_home: String,
+}
+
+/// Crea una instancia completa desde una versión descargada, con puertos libres y acceso al Manager.
+async fn create_instance(State(app): State<Shared>, Json(body): Json<NewInstance>) -> Res<Json<Value>> {
+    let name = body.name.trim().to_string();
+    let java_home = body.java_home.trim().to_string();
+    if name.is_empty() {
+        return Err("Escribe un nombre para la instancia.".to_string().into());
+    }
+    if !versions::valid(&body.version) {
+        return Err("Elige una versión instalada.".to_string().into());
+    }
+    let home = versions::root(&app.dir).join(&body.version);
+    if !home.join("lib").join("catalina.jar").is_file() {
+        return Err("Esa versión no está instalada.".to_string().into());
+    }
+    if !java_home.is_empty() && !std::path::Path::new(&java_home).join("bin").is_dir() {
+        return Err("JAVA_HOME no contiene una carpeta bin.".to_string().into());
+    }
+    let needed = versions::java_needed(&body.version).unwrap_or(8);
+    match provision::java_major(&java_home).await {
+        None => return Err(format!("No encontré Java{}. Instálala o indica su JAVA_HOME.", if java_home.is_empty() { " en el PATH" } else { " en ese JAVA_HOME" }).into()),
+        Some(found) if found < needed => {
+            return Err(format!("Tomcat {} necesita Java {needed} o superior, y la Java encontrada es la {found}. Indica otro JAVA_HOME.", body.version).into())
+        }
+        Some(_) => {}
+    }
+    let mut taken: std::collections::HashSet<u16> = [app.port].into();
+    for i in app.config.lock().unwrap().instances.iter() {
+        if let Ok(x) = i.server_xml() {
+            taken.extend(x.connectors.iter().map(|c| c.port).chain(x.shutdown));
+        }
+    }
+    let id = random(10);
+    let base = app.dir.join("instances").join(&id);
+    let created = provision::create_base(&home, &base, &taken).await?;
+    let inst = Instance {
+        id: id.clone(),
+        name: name.clone(),
+        home: home.to_string_lossy().into_owned(),
+        base: created.base.to_string_lossy().into_owned(),
+        java_home,
+        java_opts: String::new(),
+        service: String::new(),
+        manager_user: provision::PANEL_USER.into(),
+        manager_password: created.password,
+    };
+    if let Err(e) = inst.validate() {
+        let _ = fs::remove_dir_all(&base);
+        return Err(e.into());
+    }
+    {
+        let mut config = app.config.lock().unwrap();
+        config.instances.push(inst);
+        if let Err(e) = app.save(&config) {
+            config.instances.retain(|i| i.id != id);
+            drop(config);
+            let _ = fs::remove_dir_all(&base);
+            return Err(e.into());
+        }
+    }
+    app.log_action(&name, "Crear instancia", "ok", &format!("Tomcat {}, puerto {}", body.version, created.http));
+    Ok(Json(json!({ "id": id, "port": created.http })))
+}
+
+/// Agrega el usuario del panel al tomcat-users.xml de una instancia existente.
+async fn setup_manager_user(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let (password, backup) = match provision::add_panel_user(&inst) {
+        Ok(v) => v,
+        Err(e) => {
+            app.log_action(&inst.name, "Configurar usuario del Manager", "error", &e);
+            return Err(e.into());
+        }
+    };
+    {
+        let mut config = app.config.lock().unwrap();
+        if let Some(slot) = config.instances.iter_mut().find(|i| i.id == id) {
+            slot.manager_user = provision::PANEL_USER.into();
+            slot.manager_password = password;
+        }
+        app.save(&config)?;
+    }
+    let manager = inst.server_xml().map(|x| x.app_base.join("manager").is_dir()).unwrap_or(false);
+    let detail = format!("Respaldo en {}", backup.display());
+    app.log_action(&inst.name, "Configurar usuario del Manager", "ok", &detail);
+    Ok(Json(json!({ "backup": backup, "manager_installed": manager, "running": tomcat::is_running(&inst).await })))
+}
+
 // ---------- Sesiones ----------
 
 async fn session_counts(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
@@ -766,8 +918,11 @@ async fn main() {
         Err(e) => die(&format!("No pude leer {}: {e}", file.display())),
     };
     let password = (reset || config.password_hash.is_empty()).then(|| new_password(&mut config));
+    let dir = fs::canonicalize(&dir).unwrap_or(dir);
+    versions::clean_partial(&dir);
     let app = Arc::new(App {
         dir,
+        port: bind.port(),
         config: Mutex::new(config),
         sessions: Default::default(),
         ops: Default::default(),
@@ -797,6 +952,11 @@ async fn main() {
         .route("/instances/{id}/upload", put(upload))
         .route("/instances/{id}/upload/{token}", post(confirm).delete(discard))
         .route("/instances/{id}/restore", post(restore))
+        .route("/versions", get(list_versions))
+        .route("/versions/available", get(available_versions))
+        .route("/versions/{version}", post(download_version).delete(remove_version))
+        .route("/instances/create", post(create_instance))
+        .route("/instances/{id}/manager-user", post(setup_manager_user))
         .route("/instances/{id}/sessions", get(session_counts))
         .route("/instances/{id}/sessions/detail", get(session_detail))
         .route("/instances/{id}/logs", get(logs))

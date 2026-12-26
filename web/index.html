@@ -35,8 +35,8 @@
   </aside>
 
   <main id="empty" class="empty" hidden>
-    <h2>Registra tu primer Tomcat</h2>
-    <p>Indica la carpeta donde está instalado. El panel detecta su versión, sus puertos y si ya está encendido.</p>
+    <h2>Agrega tu primer Tomcat</h2>
+    <p>Crea uno nuevo desde una versión que el panel descarga de Apache, o registra uno que ya tengas instalado.</p>
     <button id="add-first" class="primary">Agregar instancia</button>
   </main>
 
@@ -84,6 +84,7 @@
       <div id="log" class="log" tabindex="0" aria-label="Salida del log"></div>
       <button id="log-bottom" class="log-bottom" hidden>Ir a lo más reciente</button>
     </section>
+
   </main>
 </div>
 
@@ -105,8 +106,9 @@
       <label>Servicio del sistema <input name="service" placeholder="tomcat10">
         <small>Si Tomcat ya corre como servicio, escribe su nombre y el panel lo usará en vez de los scripts. En Linux, para una unidad de usuario de systemd, usa user:nombre.</small></label>
       <fieldset class="group">
-        <legend>Sesiones de las apps</legend>
-        <small>Para ver quién está conectado a cada app. Crea en conf/tomcat-users.xml un usuario con el rol manager-jmx y reinicia Tomcat.</small>
+        <legend>Acceso al Manager</legend>
+        <small>Sirve para ver las sesiones de las apps. El panel puede crear su propio usuario en conf/tomcat-users.xml, o puedes escribir uno que ya tenga el rol manager-jmx.</small>
+        <button type="button" id="manager-auto">Configurar automáticamente</button>
         <label>Usuario del Manager <input name="manager_user" autocomplete="off" placeholder="panel"></label>
         <label>Clave del Manager <input name="manager_password" type="password" autocomplete="new-password"></label>
       </fieldset>
@@ -118,6 +120,55 @@
       <button class="primary">Guardar</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="add-dialog">
+  <h3>Agregar instancia</h3>
+  <div class="choices">
+    <button id="choose-create" class="choice">
+      <strong>Crear una nueva</strong>
+      <small>Desde una versión de Tomcat descargada por el panel. Puertos, carpetas y acceso al Manager quedan listos solos.</small>
+    </button>
+    <button id="choose-register" class="choice">
+      <strong>Registrar una existente</strong>
+      <small>Un Tomcat que ya está instalado en este servidor, como servicio o con sus scripts.</small>
+    </button>
+  </div>
+  <div class="buttons"><button data-close>Cancelar</button></div>
+</dialog>
+
+<dialog id="create-dialog">
+  <form id="create-form">
+    <h3>Crear instancia</h3>
+    <label>Nombre <input name="name" required placeholder="Producción"></label>
+    <label>Versión de Tomcat <select name="version" required></select>
+      <small id="create-java"></small></label>
+    <p id="create-none" class="notice warn" hidden>Todavía no hay versiones descargadas.</p>
+    <button type="button" id="create-versions" class="link left-link">Descargar otra versión</button>
+    <label>JAVA_HOME <input name="java_home" placeholder="El del sistema">
+      <small>Déjalo vacío para usar la Java del sistema. El panel comprueba que sirva para esa versión.</small></label>
+    <p class="hint">El panel crea la carpeta de la instancia, elige puertos libres y configura su usuario del Manager.</p>
+    <p class="form-error" role="alert"></p>
+    <div class="buttons">
+      <button type="button" data-close>Cancelar</button>
+      <button class="primary">Crear</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="versions-dialog" class="wide">
+  <h3>Versiones de Tomcat</h3>
+  <h4>Disponibles en Apache</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Versión</th><th>Java mínima</th><th><span class="sr">Acciones</span></th></tr></thead>
+    <tbody id="available-rows"></tbody>
+  </table></div>
+  <h4>Descargadas</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Versión</th><th>Usada por</th><th><span class="sr">Acciones</span></th></tr></thead>
+    <tbody id="installed-rows"></tbody>
+  </table></div>
+  <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 
 <dialog id="ask">
@@ -143,6 +194,13 @@
       </div>
       <small>Se guarda en este navegador.</small>
     </fieldset>
+    <div class="setting row">
+      <div>
+        <strong>Versiones de Tomcat</strong>
+        <small>Descarga versiones de Apache para crear instancias nuevas.</small>
+      </div>
+      <button id="open-versions">Ver versiones</button>
+    </div>
     <div class="setting row">
       <div>
         <strong>Historial</strong>

@@ -143,6 +143,13 @@ dialog p { overflow-wrap: anywhere; }
 .segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -4px; }
 fieldset.group { border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px 14px; margin: 0; display: grid; gap: 12px; min-width: 0; }
 fieldset.group legend { font-weight: 600; padding: 0 6px; }
+h4 { margin: 18px 0 8px; font-size: 14px; }
+.choices { display: grid; gap: 10px; margin: 16px 0 6px; }
+button.choice { display: grid; gap: 4px; text-align: left; white-space: normal; padding: 14px 16px; }
+button.choice strong { font-size: 15px; }
+.left-link { justify-self: start; padding-left: 0; }
+#recover-dialog .table-wrap { margin: 12px 0; }
+#versions-dialog progress { width: 140px; accent-color: var(--accent); vertical-align: middle; }
 #sessions-dialog .table-wrap { max-height: 60vh; margin: 12px 0; }
 td.num { font-variant-numeric: tabular-nums; }
 #audit-dialog .table-wrap { max-height: 60vh; margin: 12px 0; }

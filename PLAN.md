@@ -7,7 +7,7 @@ Actualizado: 2026-12-25
 La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Lo siguiente es descargar Tomcat y crear instancias desde el panel.
 
 - **Tecnología:** Rust con Axum y Tokio. Se eligió Rust por el bajo uso de memoria.
-- **Entrega:** un solo ejecutable de unos 3 MB que incluye la interfaz web.
+- **Entrega:** un solo ejecutable de unos 6 MB que incluye la interfaz web.
 - **Control de Tomcat:** con `catalina.sh` o `catalina.bat`, o con el servicio del sistema si ya está instalado así.
 - **Acceso:** escucha en `127.0.0.1:9090` y pide contraseña.
 
@@ -63,13 +63,13 @@ Lo siguiente es el MVP de la Fase 2: descargar Tomcat, crear instancias y que el
 
 MVP:
 
-- [ ] Listar la última versión de Tomcat 9, 10.1 y 11 desde `dlcdn.apache.org`
-- [ ] Descargar con barra de progreso, verificar SHA-512 y descomprimir (`.tar.gz` en Linux, `.zip` en Windows) en la carpeta del panel
-- [ ] Ver las versiones instaladas y borrar las que ninguna instancia usa
-- [ ] Crear una instancia desde una versión instalada: `CATALINA_BASE` propio, puertos libres, puerto de apagado solo en 127.0.0.1 y AJP desactivado
-- [ ] Al crearla, escribir en `tomcat-users.xml` un usuario del panel con clave aleatoria y los roles `manager-script` y `manager-jmx`
-- [ ] En una instancia existente, elegir entre configurar ese usuario automáticamente (con respaldo de `tomcat-users.xml`) o escribir uno propio
-- [ ] Comprobar la versión de Java: Tomcat 9 pide 8, 10.1 pide 11 y 11 pide 17
+- [x] Listar la última versión de Tomcat 9, 10.1 y 11 desde `dlcdn.apache.org`
+- [x] Descargar con barra de progreso, verificar SHA-512 y descomprimir el `.zip` de Apache, el mismo en Linux y Windows, en la carpeta del panel
+- [x] Ver las versiones instaladas y borrar las que ninguna instancia usa
+- [x] Crear una instancia desde una versión instalada: `CATALINA_BASE` propio, puertos libres, puerto de apagado solo en 127.0.0.1 y AJP desactivado
+- [x] Al crearla, escribir en `tomcat-users.xml` un usuario del panel con clave aleatoria y los roles `manager-script` y `manager-jmx`
+- [x] En una instancia existente, elegir entre configurar ese usuario automáticamente (con respaldo de `tomcat-users.xml`) o escribir uno propio
+- [x] Comprobar la versión de Java: Tomcat 9 pide 8, 10.1 pide 11 y 11 pide 17
 
 Después del MVP:
 

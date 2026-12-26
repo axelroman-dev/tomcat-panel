@@ -32,6 +32,26 @@ tomcat-panel
 
 Ejecuta el panel con el mismo usuario que ejecuta Tomcat. Con otro usuario puede no reconocer el proceso o no tener permiso sobre los archivos.
 
+## Crear instancias desde el panel
+
+En *Configuración → Versiones de Tomcat* el panel muestra la última versión de Tomcat 9, 10.1 y 11 publicada en Apache. Al descargar una, verifica su SHA-512 y la guarda en `panel-data/tomcat/VERSIÓN`. Una versión se puede borrar cuando ninguna instancia la usa.
+
+Con *Agregar instancia → Crear una nueva* eliges el nombre, la versión y, si quieres, un `JAVA_HOME`. El panel:
+
+1. Comprueba que la Java sirva para esa versión: Tomcat 9 pide Java 8, 10.1 pide 11 y 11 pide 17.
+2. Crea la carpeta de la instancia (`CATALINA_BASE`) en `panel-data/instances/ID`, con su `conf`, `logs`, `webapps`, la app `manager` y `ROOT`.
+3. Elige puertos libres desde el 8080 (HTTP) y el 8005 (apagado), sin repetir los de otras instancias. El puerto de apagado escucha solo en `127.0.0.1` y con una palabra aleatoria.
+4. Crea en `tomcat-users.xml` el usuario `tomcat-panel`, con una clave aleatoria y los roles `manager-script` y `manager-jmx`, para que las sesiones funcionen sin configurar nada.
+
+Quitar una instancia del panel no borra su carpeta.
+
+## Acceso al Manager en una instancia existente
+
+En *Editar → Opciones avanzadas → Acceso al Manager* hay dos opciones:
+
+- **Configurar automáticamente:** el panel agrega su usuario `tomcat-panel` a `conf/tomcat-users.xml`, junto con los roles que falten. Antes guarda una copia como `tomcat-users.xml.panel-FECHA.bak`. Si el usuario ya existía, solo cambia su clave. Hay que reiniciar Tomcat para que lo tome, y el usuario del panel necesita permiso para escribir ese archivo.
+- **Escribir un usuario propio** que ya tenga el rol `manager-jmx`.
+
 ## Varias instancias
 
 - **Cada una con su Tomcat completo:** registra la carpeta de cada una.
@@ -135,4 +155,7 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/main.rs`: servidor web, sesión, API y logs en vivo
 - `src/tomcat.rs`: detectar, iniciar y detener Tomcat
 - `src/deploy.rs`: revisar, desplegar y restaurar WAR
+- `src/versions.rs`: descargar e instalar versiones de Tomcat
+- `src/provision.rs`: crear instancias y el usuario del panel en `tomcat-users.xml`
+- `src/sessions.rs`: leer sesiones con el proxy JMX del Manager
 - `web/`: interfaz
