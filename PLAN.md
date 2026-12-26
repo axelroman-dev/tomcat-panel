@@ -35,6 +35,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Usuarios de Tomcat | Agrega, edita y quita usuarios de `tomcat-users.xml` con casillas para los roles, sin reiniciar y sin tocar el resto del archivo |
 | Variables y secretos | Variables de entorno por instancia que el panel pasa a Tomcat al iniciarlo; los secretos no vuelven al navegador ni quedan en el historial. Se pueden pegar como un `.env` |
 | Desplegar sin reiniciar | Cambia el WAR con Tomcat encendido, sigue la carga por JMX, comprueba la app y vuelve sola a la versión anterior si no arranca; si no se puede, reinicia Tomcat y dice por qué |
+| Historial y control de apps | Detiene e inicia una sola app, guarda el historial de despliegues con archivo, versión del WAR, modo y resultado, deja volver a cualquier versión guardada y cierra sesiones |
 | Reiniciar y quitar apps | Recarga una sola app con el Manager sin reiniciar Tomcat, y quita apps a un respaldo que se puede restaurar desde *Quitadas*, o las borra para siempre. Al registrar un Tomcat, crea el usuario del Manager en el mismo paso |
 | Ajustes de la instancia | Una pestaña con nombre, carpetas, servicio, puertos de `server.xml` sin repetirlos con otras instancias, memoria y opciones de Java, y acceso al Manager. *Archivos* abre en solo lectura y la edición avanzada sigue las mismas reglas |
 
@@ -48,11 +49,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 22 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, y las variables de entorno.
+Hay 23 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, y las variables de entorno.
 
 ## Pendiente
 
-Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. Ya se despliega sin reiniciar Tomcat (Fase 5). Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. Lo siguiente son los usuarios y permisos de la Fase 4. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -130,11 +131,12 @@ Después del MVP:
 
 - [x] Recargar una sola app con el Manager de Tomcat
 - [x] Quitar una app con confirmación, a un respaldo que se puede restaurar desde *Quitadas*, o borrarla para siempre
-- [ ] Detener e iniciar una sola app con el Manager de Tomcat
+- [x] Detener e iniciar una sola app con el Manager de Tomcat
 - [x] Desplegar y restaurar sin detener Tomcat, para no cortar las otras apps, con vuelta atrás automática si la versión nueva no arranca
-- [ ] Historial de despliegues por app: quién, qué versión y cuándo, con volver atrás
-- [ ] Apps protegidas: que `/manager`, `/host-manager` y las rutas configuradas no se puedan reemplazar ni detener
-- [ ] Cerrar sesiones de una app desde la ventana de sesiones
+- [x] Historial de despliegues por app: qué archivo y versión, cuándo, cómo y con qué resultado, con volver a cualquier versión guardada (el "quién" llega con los usuarios de la Fase 4)
+- [x] Apps protegidas: `manager` y `host-manager` no se reemplazan, restauran, reinician, detienen ni quitan
+- [ ] Elegir otras apps protegidas desde el panel
+- [x] Cerrar sesiones de una app desde la ventana de sesiones, una o todas
 
 ### Fase 6: respaldos y restauración
 

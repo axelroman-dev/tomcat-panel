@@ -72,6 +72,7 @@ struct Staged {
     app: String,
     path: PathBuf,
     at: Instant,
+    war: deploy::WarInfo,
 }
 
 struct App {
@@ -498,12 +499,33 @@ async fn action(State(app): State<Shared>, Path((id, what)): Path<(String, Strin
 // ---------- Aplicaciones ----------
 
 async fn apps(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
-    Ok(Json(json!(deploy::list_apps(&app.instance(&id)?)?)))
+    let inst = app.instance(&id)?;
+    let mut list = deploy::list_apps(&inst)?;
+    // El estado de cada app solo lo sabe el Manager; sin acceso, la lista sale igual.
+    if sessions::configured(&inst) && tomcat::is_running(&inst).await {
+        if let Ok(states) = sessions::states(&inst).await {
+            for a in list.iter_mut().filter(|a| !a.removed) {
+                a.state = Some(states.get(&a.name).cloned().unwrap_or_else(|| "missing".into()));
+            }
+        }
+    }
+    Ok(Json(json!(list)))
+}
+
+async fn app_history(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&q.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    Ok(Json(json!(deploy::history(&inst, &q.app))))
 }
 
 #[derive(Deserialize)]
 struct Upload {
     app: String,
+    /// Nombre del archivo que eligió la persona, para el historial.
+    #[serde(default)]
+    file: String,
 }
 
 /// Paso 1: recibe y revisa el WAR, sin tocar Tomcat. Devuelve lo que hay que confirmar.
@@ -526,14 +548,16 @@ async fn upload(
     let checked = match received {
         Ok(size) => {
             let (path, version) = (path.clone(), inst.version());
-            tokio::task::spawn_blocking(move || deploy::inspect_war(&path, version.as_deref()))
+            let file: String = q.file.chars().filter(|c| !c.is_control()).take(200).collect();
+            let file = if file.is_empty() { format!("{}.war", q.app) } else { file };
+            tokio::task::spawn_blocking(move || deploy::describe_war(&path, &file, version.as_deref()))
                 .await
                 .unwrap_or_else(|_| Err("No pude revisar el WAR.".into()))
-                .map(|warnings| (size, warnings))
+                .map(|(warnings, war)| (size, warnings, war))
         }
         Err(e) => Err(e),
     };
-    let (size, warnings) = match checked {
+    let (size, warnings, war) = match checked {
         Ok(v) => v,
         Err(e) => {
             let _ = fs::remove_file(&path);
@@ -542,9 +566,9 @@ async fn upload(
     };
     let current = deploy::list_apps(&inst)?.into_iter().find(|a| a.name == q.app);
     let restart = inst.server_xml().ok().and_then(|x| deploy::hot_blocker(&inst, &x, &q.app, &deploy::Source::War(path.clone())));
-    let staged = Staged { instance: id, app: q.app.clone(), path, at: Instant::now() };
+    let staged = Staged { instance: id, app: q.app.clone(), path, at: Instant::now(), war: war.clone() };
     app.staged.lock().unwrap().insert(token.clone(), staged);
-    Ok(Json(json!({ "token": token, "app": q.app, "size": size, "warnings": warnings, "current": current, "restart": restart })))
+    Ok(Json(json!({ "token": token, "app": q.app, "size": size, "warnings": warnings, "current": current, "restart": restart, "war": war })))
 }
 
 /// Con Tomcat detenido no se despliega ni se restaura: no se podría comprobar que la app responda.
@@ -595,7 +619,7 @@ async fn confirm(State(app): State<Shared>, Path((id, token)): Path<(String, Str
     let war = staged.path.clone();
     let result = run_op(&app, inst, format!("Desplegar {}", staged.app), move |inst, rep| async move {
         let source = deploy::Source::War(staged.path.clone());
-        let result = deploy::install(&inst, &rep, &staged.app, source).await;
+        let result = deploy::install(&inst, &rep, &staged.app, source, Some(staged.war.clone())).await;
         let _ = fs::remove_file(&staged.path);
         result
     });
@@ -654,6 +678,70 @@ async fn purge_app(State(app): State<Shared>, Path(id): Path<String>, Query(q): 
     }
 }
 
+/// Detiene o inicia una sola app con el Manager, sin tocar Tomcat ni las demás apps.
+async fn app_power(State(app): State<Shared>, Path((id, command)): Path<(String, String)>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let (verb, done) = match command.as_str() {
+        "stop" => ("Detener", "detenida"),
+        "start" => ("Iniciar", "iniciada"),
+        _ => return Err(Fail(StatusCode::NOT_FOUND, "No existe esa acción.".into())),
+    };
+    if !deploy::valid_app(&q.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    if deploy::check_not_protected(&q.app).is_err() {
+        return Err(format!("{} es una app de Tomcat que usa el panel: no se detiene desde aquí.", q.app).into());
+    }
+    require_running(&inst).await?;
+    if !sessions::configured(&inst) {
+        return Err("Para detener o iniciar una app, el panel necesita el acceso al Manager: configúralo en Ajustes.".to_string().into());
+    }
+    let action = format!("{verb} {}", q.app);
+    match sessions::app_command(&inst, &command, &q.app).await {
+        Ok(()) => {
+            app.log_action(&inst.name, &action, "ok", "");
+            Ok(Json(json!({ "ok": true, "message": format!("{} {done}.", q.app) })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ExpireBody {
+    app: String,
+    /// Comienzo del id que muestra la ventana; sin él se cierran todas.
+    session: Option<String>,
+}
+
+/// Cierra una sesión de una app, o todas: el usuario tendrá que volver a entrar.
+async fn expire_sessions(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<ExpireBody>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&b.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    if !sessions::configured(&inst) {
+        return Err("Configura el acceso al Manager en Ajustes para cerrar sesiones.".to_string().into());
+    }
+    let prefix = b.session.as_deref().filter(|s| s.len() >= 8 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)));
+    if b.session.is_some() && prefix.is_none() {
+        return Err("Sesión no válida.".to_string().into());
+    }
+    let action = if prefix.is_some() { format!("Cerrar una sesión de {}", b.app) } else { format!("Cerrar las sesiones de {}", b.app) };
+    match sessions::expire(&inst, &b.app, prefix).await {
+        Ok(n) => {
+            app.log_action(&inst.name, &action, "ok", &if n == 1 { "1 cerrada".to_string() } else { format!("{n} cerradas") });
+            Ok(Json(json!({ "closed": n })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
 /// Reinicia una sola app con el Manager, sin reiniciar Tomcat.
 async fn reload_app(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
@@ -668,7 +756,7 @@ async fn reload_app(State(app): State<Shared>, Path(id): Path<String>, Query(q):
         return Err("Para reiniciar una app, el panel necesita el acceso al Manager: configúralo en Ajustes.".to_string().into());
     }
     let action = format!("Reiniciar {}", q.app);
-    match sessions::reload(&inst, &q.app).await {
+    match sessions::app_command(&inst, "reload", &q.app).await {
         Ok(()) => {
             app.log_action(&inst.name, &action, "ok", "");
             Ok(Json(json!({ "ok": true })))
@@ -694,7 +782,7 @@ async fn restore(State(app): State<Shared>, Path(id): Path<String>, Json(b): Jso
     }
     deploy::check_not_protected(&b.app)?;
     run_op(&app, inst, format!("Restaurar {}", b.app), move |inst, rep| async move {
-        deploy::install(&inst, &rep, &b.app, deploy::Source::Backup(b.backup)).await
+        deploy::install(&inst, &rep, &b.app, deploy::Source::Backup(b.backup), None).await
     })
 }
 
@@ -1475,6 +1563,9 @@ async fn main() {
         .route("/instances/{id}/action/{what}", post(action))
         .route("/instances/{id}/apps", get(apps).delete(remove_app))
         .route("/instances/{id}/apps/reload", post(reload_app))
+        .route("/instances/{id}/apps/power/{command}", post(app_power))
+        .route("/instances/{id}/apps/history", get(app_history))
+        .route("/instances/{id}/sessions/expire", post(expire_sessions))
         .route("/instances/{id}/apps/backups", delete(purge_app))
         .route("/instances/{id}/env", get(get_env).put(save_env))
         .route("/instances/{id}/upload", put(upload))

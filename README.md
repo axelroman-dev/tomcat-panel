@@ -144,12 +144,27 @@ Al recargar sin reiniciar, Tomcat vuelve a expandir el WAR: los archivos que la 
 - Los respaldos no incluyen la base de datos.
 - Para actualizar una app usa su botón *Actualizar*: conserva el nombre aunque el archivo se llame distinto. *Subir WAR nuevo* usa el nombre del archivo, y si ya hay una app con ese nombre lo avisa antes de reemplazarla.
 
-## Reiniciar y quitar una app
+## Reiniciar, detener y quitar una app
+
+Cada app tiene *Reiniciar* y *Actualizar* a la vista, y en *Más* lo que se usa menos: *Detener* o *Iniciar*, *Historial y versiones* y *Quitar*.
 
 - **Reiniciar** recarga solo esa app con el Manager de Tomcat (`/manager/text/reload`), sin reiniciar Tomcat ni tocar las demás. Necesita el acceso al Manager con el rol `manager-script`, que el usuario `tomcat-panel` ya tiene.
 - **Quitar** mueve el WAR y la carpeta de la app a un respaldo, y Tomcat la descarga en unos segundos. Funciona también con Tomcat detenido. Si tiene sesiones activas, el panel lo avisa antes de confirmar. La app sale de la lista principal y pasa a *Quitadas*, junto a *Subir WAR nuevo*. Desde ahí se puede restaurar cualquiera de sus respaldos o borrarla para siempre.
 - **Borrar para siempre**, una casilla al quitar, borra el WAR, la carpeta y todos los respaldos de la app, sin pasar por *Quitadas*.
-- `manager` y `host-manager` no se reinician ni se quitan desde el panel.
+- **Detener** apaga solo esa app con el Manager: deja de responder, pero Tomcat y las demás siguen funcionando. En la lista aparece como *Detenida*, y desde *Más → Iniciar* vuelve. Si Tomcat se reinicia, la app inicia sola.
+- Si Tomcat no tiene cargada una app que está en `webapps` (por ejemplo, porque falló al iniciar), aparece como *No cargó*.
+- `manager` y `host-manager` no se reinician, detienen ni quitan desde el panel.
+
+## Historial de despliegues
+
+*Más → Historial y versiones* muestra:
+
+- **Versiones guardadas:** los últimos 5 respaldos, con su versión y archivo, y *Volver a esta versión*.
+- **Despliegues:** cada despliegue, restauración y quitada, con la fecha, el archivo, la versión, si fue sin reiniciar o reiniciando Tomcat, y el resultado.
+
+La versión se lee del WAR: la de Maven (`META-INF/maven/.../pom.properties`) o, si no hay, `Implementation-Version` de `MANIFEST.MF`. Si el WAR no declara ninguna, se muestran el comienzo de su SHA-256 y el nombre del archivo. La versión instalada aparece también bajo el nombre de la app.
+
+El historial se guarda en `CATALINA_BASE/panel-backups/.deploys/APP.jsonl`, con las últimas 200 entradas, y cada respaldo guarda en `version.json` qué versión contiene. *Borrar para siempre* borra también el historial de la app.
 
 ## Puerto de apagado desactivado
 
@@ -171,6 +186,8 @@ El panel puede mostrar cuántas sesiones tiene cada app y, de cada una, el usuar
 3. Ese usuario y su clave en *Ajustes → Acceso al Manager*.
 
 El usuario de cada sesión se busca en los atributos `usuario`, `Login`, `User`, `userName`, `UserName`, `Utilisateur` y `SPRING_SECURITY_LAST_USERNAME`, como hace el Manager. Si la app lo guarda con otro nombre, la sesión aparece como *Sin identificar*. Se detallan como máximo 100 sesiones por app, y cada consulta queda en el historial.
+
+Desde la ventana de sesiones se puede cerrar una sesión o todas las de la app: esos usuarios tendrán que volver a entrar. Usa el mismo usuario del Manager (rol `manager-jmx`).
 
 La clave del Manager se guarda en `panel-data/config.json`, que el panel deja legible solo por su dueño, y nunca se envía al navegador.
 

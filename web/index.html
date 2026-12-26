@@ -340,6 +340,23 @@
   <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 
+<dialog id="history-dialog" class="wide">
+  <h3 id="history-title"></h3>
+  <p id="history-current" class="hint"></p>
+  <h4>Versiones guardadas</h4>
+  <p class="hint">Se guardan las últimas 5. Volver a una reemplaza la actual, que también se guarda.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Versión</th><th>Archivo</th><th>Guardada</th><th></th></tr></thead>
+    <tbody id="history-versions"></tbody>
+  </table></div>
+  <h4>Despliegues</h4>
+  <div class="table-wrap history-log"><table>
+    <thead><tr><th>Fecha</th><th>Acción</th><th>Versión</th><th>Cómo</th><th>Resultado</th></tr></thead>
+    <tbody id="history-rows"></tbody>
+  </table></div>
+  <div class="buttons"><button type="button" data-close>Cerrar</button></div>
+</dialog>
+
 <dialog id="removed-dialog" class="wide">
   <h3>Apps quitadas</h3>
   <p class="hint">Sus respaldos siguen guardados en la instancia. Restaurar reinicia Tomcat, como un despliegue.</p>
@@ -400,10 +417,13 @@
   </div>
   <p id="sessions-note" class="muted"></p>
   <div class="table-wrap"><table>
-    <thead><tr><th>Usuario</th><th>Inicio</th><th>Última actividad</th><th>Sesión</th></tr></thead>
+    <thead><tr><th>Usuario</th><th>Inicio</th><th>Última actividad</th><th>Sesión</th><th></th></tr></thead>
     <tbody id="sessions-rows"></tbody>
   </table></div>
-  <div class="buttons"><button data-close>Cerrar</button></div>
+  <div class="buttons">
+    <button id="sessions-expire-all" class="danger left">Cerrar todas las sesiones</button>
+    <button data-close>Cerrar</button>
+  </div>
 </dialog>
 
 <dialog id="audit-dialog" class="wide">

@@ -14,6 +14,88 @@ use std::{
 };
 
 const KEEP_BACKUPS: usize = 5;
+const KEEP_HISTORY: usize = 200;
+
+/// Qué se despliega: lo que se sabe del WAR.
+#[derive(Clone, Default, Serialize, serde::Deserialize)]
+pub struct WarInfo {
+    pub file: String,
+    /// Versión que declara el WAR (pom.properties o MANIFEST.MF), si declara alguna.
+    pub version: Option<String>,
+    /// Comienzo del SHA-256: distingue dos WAR con el mismo nombre.
+    pub sha: String,
+    pub size: u64,
+}
+
+/// Una línea del historial de despliegues de una app.
+#[derive(Clone, Serialize, serde::Deserialize)]
+pub struct Entry {
+    /// Marca de tiempo; también identifica la versión en los respaldos.
+    pub id: String,
+    pub action: String,
+    #[serde(flatten)]
+    pub war: WarInfo,
+    /// "sin reiniciar", "reiniciando Tomcat" o "con Tomcat detenido".
+    pub mode: String,
+    pub result: String,
+    pub detail: String,
+}
+
+fn history_path(inst: &Instance, app: &str) -> PathBuf {
+    inst.base_dir().join("panel-backups").join(".deploys").join(format!("{app}.jsonl"))
+}
+
+/// Historial de una app, del más nuevo al más viejo.
+pub fn history(inst: &Instance, app: &str) -> Vec<Entry> {
+    let text = fs::read_to_string(history_path(inst, app)).unwrap_or_default();
+    let mut all: Vec<Entry> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    all.reverse();
+    all
+}
+
+pub fn record(inst: &Instance, app: &str, entry: &Entry) {
+    let path = history_path(inst, app);
+    let mut all: Vec<Entry> = history(inst, app);
+    all.reverse();
+    all.push(entry.clone());
+    let start = all.len().saturating_sub(KEEP_HISTORY);
+    let text: String = all[start..].iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(&path, text);
+}
+
+/// La versión que está instalada: el último despliegue o restauración que salió bien.
+pub fn current(inst: &Instance, app: &str) -> Option<Entry> {
+    for e in history(inst, app) {
+        if e.action == "Quitar" {
+            return None;
+        }
+        if e.result != "error" {
+            return Some(e);
+        }
+    }
+    None
+}
+
+/// Cada respaldo guarda qué versión contiene, para mostrarla y para el historial.
+fn write_version(inst: &Instance, app: &str, backup: &Path) {
+    if let Some(e) = current(inst, app) {
+        if let Ok(text) = serde_json::to_string(&e) {
+            let _ = fs::write(backup.join("version.json"), text);
+        }
+    }
+}
+
+fn read_version(inst: &Instance, app: &str, stamp: &str) -> Option<Entry> {
+    let text = fs::read_to_string(backups_dir(inst, app).join(stamp).join("version.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn backup_info(inst: &Instance, app: &str, stamp: &str) -> Option<WarInfo> {
+    read_version(inst, app, stamp).map(|e| e.war)
+}
 
 #[derive(Serialize)]
 pub struct App {
@@ -28,6 +110,12 @@ pub struct App {
     pub removed: bool,
     /// Por qué cambiarla obliga a reiniciar Tomcat. None: se recarga sola.
     pub restart: Option<String>,
+    /// Lo que se sabe de la versión instalada, según el historial.
+    pub current: Option<WarInfo>,
+    /// Qué versión guarda cada respaldo.
+    pub versions: std::collections::HashMap<String, WarInfo>,
+    /// Estado según el Manager ("running", "stopped"); lo completa quien tenga acceso.
+    pub state: Option<String>,
 }
 
 /// El Manager lo usa el panel para leer sesiones; reemplazarlo lo dejaría sin acceso.
@@ -108,6 +196,9 @@ pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
                 protected: PROTECTED.contains(&name.as_str()),
                 removed: !present.contains(&name),
                 restart: hot_blocker(inst, &xml, &name, &Source::War(PathBuf::new())),
+                current: present.contains(&name).then(|| current(inst, &name).map(|e| e.war)).flatten(),
+                versions: list_backups(inst, &name).into_iter().filter_map(|s| Some((s.clone(), backup_info(inst, &name, &s)?))).collect(),
+                state: None,
                 name,
             }
         })
@@ -115,6 +206,39 @@ pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
 }
 
 /// Comprueba que sea un WAR y avisa si usa la API de servlets de otra versión de Tomcat.
+/// Versión que declara el WAR: la de Maven (pom.properties) o la de MANIFEST.MF.
+fn war_version<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> Option<String> {
+    let names: Vec<String> = zip.file_names().map(String::from).collect();
+    let read = |zip: &mut zip::ZipArchive<R>, name: &str| -> Option<String> {
+        let mut text = String::new();
+        zip.by_name(name).ok()?.take(64 << 10).read_to_string(&mut text).ok()?;
+        Some(text)
+    };
+    let pom: Vec<&String> = names.iter().filter(|n| n.starts_with("META-INF/maven/") && n.ends_with("/pom.properties")).collect();
+    if pom.len() == 1 {
+        if let Some(v) = read(zip, pom[0]).and_then(|t| t.lines().find_map(|l| l.strip_prefix("version=")).map(|v| v.trim().to_string())) {
+            return Some(v).filter(|v| !v.is_empty());
+        }
+    }
+    let manifest = read(zip, "META-INF/MANIFEST.MF")?;
+    ["Implementation-Version:", "Bundle-Version:"].iter().find_map(|key| {
+        manifest.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    })
+}
+
+/// Revisa el WAR y arma lo que el historial guarda de él.
+pub fn describe_war(path: &Path, file: &str, tomcat_version: Option<&str>) -> Result<(Vec<String>, WarInfo), String> {
+    use sha2::{Digest, Sha256};
+    let warnings = inspect_war(path, tomcat_version)?;
+    let mut zip = zip::ZipArchive::new(File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let version = war_version(&mut zip);
+    let mut hasher = Sha256::new();
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let size = std::io::copy(&mut f, &mut hasher).map_err(|e| e.to_string())?;
+    let sha: String = hasher.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
+    Ok((warnings, WarInfo { file: file.to_string(), version, sha, size }))
+}
+
 pub fn inspect_war(path: &Path, tomcat_version: Option<&str>) -> Result<Vec<String>, String> {
     let bad = |_| "El archivo no es un WAR válido o llegó incompleto.".to_string();
     let mut zip = zip::ZipArchive::new(File::open(path).map_err(|e| e.to_string())?).map_err(bad)?;
@@ -172,6 +296,13 @@ async fn rename(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
+/// Borra un respaldo que quedó sin la app: solo su version.json. Si todavía tiene
+/// archivos de la app, no lo toca.
+fn drop_empty_backup(dir: &Path) {
+    let _ = fs::remove_file(dir.join("version.json"));
+    let _ = fs::remove_dir(dir);
+}
+
 /// Mueve app.war y la carpeta app de un lugar a otro. Si falla a medias, deshace.
 async fn move_app(app: &str, from: &Path, to: &Path) -> Result<bool, String> {
     let mut moved: Vec<String> = Vec::new();
@@ -209,25 +340,29 @@ pub async fn remove(inst: &Instance, app: &str, forever: bool) -> Result<Option<
             fs::remove_dir_all(&dir).map_err(|e| format!("Borré el WAR, pero no la carpeta {}: {e}", dir.display()))?;
         }
         let _ = fs::remove_dir_all(backups_dir(inst, app));
+        let _ = fs::remove_file(history_path(inst, app));
         return Ok(None);
     }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let backup = backups_dir(inst, app).join(&stamp);
     fs::create_dir_all(&backup).map_err(|e| format!("No pude crear el respaldo: {e}"))?;
+    write_version(inst, app, &backup);
     match move_app(app, &app_base, &backup).await {
         Ok(true) => {}
         Ok(false) => {
-            let _ = fs::remove_dir(&backup);
+            drop_empty_backup(&backup);
             return Err(format!("La app {app} ya no está en la instancia."));
         }
         Err(e) => {
-            let _ = fs::remove_dir(&backup);
+            drop_empty_backup(&backup);
             return Err(format!("{e}. La app no se quitó."));
         }
     }
     for old in list_backups(inst, app).into_iter().skip(KEEP_BACKUPS) {
         let _ = fs::remove_dir_all(backups_dir(inst, app).join(old));
     }
+    let war = current(inst, app).map(|e| e.war).unwrap_or_default();
+    record(inst, app, &Entry { id: stamp.clone(), action: "Quitar".into(), war, mode: String::new(), result: "ok".into(), detail: format!("Respaldo {stamp}") });
     Ok(Some(stamp))
 }
 
@@ -241,7 +376,9 @@ pub fn purge(inst: &Instance, app: &str) -> Result<(), String> {
     if !dir.is_dir() {
         return Err("Esa app ya no tiene respaldos.".into());
     }
-    fs::remove_dir_all(&dir).map_err(|e| format!("No pude borrar los respaldos: {e}"))
+    fs::remove_dir_all(&dir).map_err(|e| format!("No pude borrar los respaldos: {e}"))?;
+    let _ = fs::remove_file(history_path(inst, app));
+    Ok(())
 }
 
 /// Por qué una app no se puede cambiar sin reiniciar Tomcat. None: sí se puede.
@@ -313,7 +450,7 @@ async fn check_http(xml: &ServerXml, app: &str) -> Result<Health, String> {
 /// Cambia el WAR con Tomcat encendido. El WAR se reemplaza de una vez, sin borrarlo antes:
 /// si por un momento no estuviera, Tomcat lo tomaría como quitado y borraría también
 /// el contexto de la app en conf/.
-async fn hot(inst: &Instance, rep: &Reporter, app: &str, source: &Source, xml: &ServerXml, temp: &Path) -> Result<Health, Hot> {
+async fn hot(inst: &Instance, rep: &Reporter, app: &str, source: &Source, xml: &ServerXml, temp: &Path, mode: &mut &'static str) -> Result<Health, Hot> {
     let war = xml.app_base.join(format!("{app}.war"));
     let root = backups_dir(inst, app);
     let before = match sessions::web_module(inst, &xml.engine, &xml.host, app).await {
@@ -334,6 +471,7 @@ async fn hot(inst: &Instance, rep: &Reporter, app: &str, source: &Source, xml: &
     if had_previous {
         let copied = async {
             fs::create_dir_all(&backup)?;
+            write_version(inst, app, &backup);
             tokio::fs::copy(&war, backup.join(format!("{app}.war"))).await?;
             if context_xml.exists() {
                 tokio::fs::copy(&context_xml, backup.join(format!("{app}.xml"))).await?;
@@ -346,6 +484,7 @@ async fn hot(inst: &Instance, rep: &Reporter, app: &str, source: &Source, xml: &
         }
     }
 
+    *mode = "sin reiniciar";
     rep.step("Colocando el WAR nuevo: Tomcat carga solo esta app");
     if let Err(e) = rename(temp, &war).await {
         let _ = fs::remove_dir_all(&backup);
@@ -408,7 +547,25 @@ async fn hot(inst: &Instance, rep: &Reporter, app: &str, source: &Source, xml: &
     }
 }
 
-pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source) -> Result<Health, String> {
+/// Despliega o restaura y lo anota en el historial de la app.
+pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source, war: Option<WarInfo>) -> Result<Health, String> {
+    let (action, war) = match &source {
+        Source::War(_) => ("Desplegar", war.unwrap_or_default()),
+        Source::Backup(stamp) => ("Restaurar", backup_info(inst, app, stamp).unwrap_or_else(|| WarInfo { file: format!("respaldo {stamp}"), ..Default::default() })),
+    };
+    let mut mode = "reiniciando Tomcat";
+    let result = install_inner(inst, rep, app, source, &mut mode).await;
+    let (outcome, detail) = match &result {
+        Ok(Health::Ok(m)) => ("ok", m.clone()),
+        Ok(Health::Warn(m)) => ("warn", m.clone()),
+        Err(e) => ("error", e.clone()),
+    };
+    let id = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    record(inst, app, &Entry { id, action: action.into(), war, mode: mode.into(), result: outcome.into(), detail });
+    result
+}
+
+async fn install_inner(inst: &Instance, rep: &Reporter, app: &str, source: Source, mode: &mut &'static str) -> Result<Health, String> {
     let xml = inst.server_xml()?;
     let app_base = xml.app_base.clone();
     if !tomcat::is_running(inst).await {
@@ -438,7 +595,7 @@ pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source)
     let was_running = tomcat::is_running(inst).await;
     if was_running {
         match hot_blocker(inst, &xml, app, &source) {
-            None => match hot(inst, rep, app, &source, &xml, &temp).await {
+            None => match hot(inst, rep, app, &source, &xml, &temp, mode).await {
                 Ok(health) => {
                     let _ = fs::remove_file(&temp);
                     return Ok(health);
@@ -461,7 +618,10 @@ pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source)
         }
     }
 
-    let swapped = swap(rep, app, &source, &app_base, &root, &temp).await;
+    if !was_running {
+        *mode = "con Tomcat detenido";
+    }
+    let swapped = swap(inst, rep, app, &source, &app_base, &root, &temp).await;
     let _ = fs::remove_file(&temp);
     if let Err(e) = swapped {
         if was_running {
@@ -483,15 +643,16 @@ pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source)
     tomcat::wait_ready(inst, &started, Some(app)).await
 }
 
-async fn swap(rep: &Reporter, app: &str, source: &Source, app_base: &Path, root: &Path, temp: &Path) -> Result<(), String> {
+async fn swap(inst: &Instance, rep: &Reporter, app: &str, source: &Source, app_base: &Path, root: &Path, temp: &Path) -> Result<(), String> {
     rep.step("Respaldando la versión actual");
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let backup = root.join(&stamp);
     fs::create_dir_all(&backup).map_err(|e| format!("No pude crear el respaldo: {e}"))?;
+    write_version(inst, app, &backup);
     let had_previous = match move_app(app, app_base, &backup).await {
         Ok(had) => had,
         Err(e) => {
-            let _ = fs::remove_dir(&backup);
+            drop_empty_backup(&backup);
             return Err(e);
         }
     };
@@ -504,19 +665,19 @@ async fn swap(rep: &Reporter, app: &str, source: &Source, app_base: &Path, root:
             rep.step("Restaurando el respaldo");
             let from = root.join(old);
             let result = move_app(app, &from, app_base).await.map(|_| ());
-            let _ = fs::remove_dir(&from);
+            drop_empty_backup(&from);
             result
         }
     };
     if let Err(e) = placed {
         let _ = move_app(app, &backup, app_base).await;
-        let _ = fs::remove_dir(&backup);
+        drop_empty_backup(&backup);
         return Err(e);
     }
     if had_previous {
         rep.rollback(app, &stamp);
     } else {
-        let _ = fs::remove_dir(&backup);
+        drop_empty_backup(&backup);
     }
     Ok(())
 }

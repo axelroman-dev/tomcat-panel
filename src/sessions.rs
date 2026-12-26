@@ -75,14 +75,66 @@ async fn jmx(inst: &Instance, params: &[(&str, &str)]) -> Result<String, String>
     manager(inst, &format!("/manager/jmxproxy?{}", query.join("&")), "manager-jmx").await
 }
 
-/// Recarga una app con el Manager (rol manager-script): la detiene y la vuelve a cargar
-/// sin reiniciar Tomcat ni tocar las demás apps.
-pub async fn reload(inst: &Instance, app: &str) -> Result<(), String> {
+/// Recarga, detiene o inicia una app con el Manager (rol manager-script), sin reiniciar
+/// Tomcat ni tocar las demás apps.
+pub async fn app_command(inst: &Instance, command: &str, app: &str) -> Result<(), String> {
     let mut query = format!("path={}", encode(&context_of(app)));
     if let Some((_, version)) = app.split_once("##") {
         query.push_str(&format!("&version={}", encode(version)));
     }
-    manager(inst, &format!("/manager/text/reload?{query}"), "manager-script").await.map(|_| ())
+    manager(inst, &format!("/manager/text/{command}?{query}"), "manager-script").await.map(|_| ())
+}
+
+/// Estado de cada app según el Manager: "tienda" -> "running" o "stopped".
+pub async fn states(inst: &Instance) -> Result<HashMap<String, String>, String> {
+    let body = manager(inst, "/manager/text/list", "manager-script").await?;
+    Ok(parse_states(&body))
+}
+
+fn parse_states(body: &str) -> HashMap<String, String> {
+    // Cada línea: ruta:estado:sesiones:carpeta. La ruta puede llevar "/" pero no ":".
+    body.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut parts = l.splitn(4, ':');
+            let (_, state, _, dir) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            let name = std::path::Path::new(dir.trim()).file_name()?.to_string_lossy().trim_end_matches(".war").to_string();
+            Some((name, state.to_string()))
+        })
+        .collect()
+}
+
+/// Cierra sesiones de una app: la que empieza con `prefix`, o todas. Devuelve cuántas cerró.
+pub async fn expire(inst: &Instance, app: &str, prefix: Option<&str>) -> Result<usize, String> {
+    let bean = jmx(inst, &[("qry", "*:type=Manager,*")]).await?;
+    let ctx = context_of(app);
+    let name = bean
+        .lines()
+        .filter_map(|l| l.strip_prefix("Name: "))
+        .find(|n| n.split(',').any(|p| p.strip_prefix("context=") == Some(ctx.as_str())))
+        .ok_or("Tomcat no tiene cargada esa app.")?
+        .to_string();
+    let ids_body = jmx(inst, &[("invoke", &name), ("op", "listSessionIds")]).await?;
+    let ids: Vec<String> = returned(&ids_body).unwrap_or_default().split_whitespace().map(String::from).collect();
+    let chosen: Vec<&String> = match prefix {
+        Some(p) => {
+            let found: Vec<&String> = ids.iter().filter(|id| id.starts_with(p)).collect();
+            if found.len() != 1 {
+                return Err("Esa sesión ya no existe. Actualiza la lista.".into());
+            }
+            found
+        }
+        None => ids.iter().collect(),
+    };
+    let mut closed = 0;
+    for chunk in chosen.chunks(20) {
+        let calls = chunk.iter().map(|id| {
+            let name = name.clone();
+            async move { jmx(inst, &[("invoke", &name), ("op", "expireSession"), ("ps", id.as_str())]).await }
+        });
+        closed += futures_util::future::join_all(calls).await.into_iter().filter(|r| r.is_ok()).count();
+    }
+    Ok(closed)
 }
 
 /// Consulta al Manager desde el mismo equipo y traduce sus errores.
@@ -212,6 +264,16 @@ pub async fn detail(inst: &Instance, app: &str) -> Result<Detail, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estados_del_manager() {
+        let body = "OK - Listed applications for virtual host [localhost]\n/:running:0:ROOT\n/tienda:stopped:0:tienda\n/api/v1:running:2:api#v1\n/x:running:0:/srv/apps/x.war\n";
+        let s = parse_states(body);
+        assert_eq!(s["ROOT"], "running");
+        assert_eq!(s["tienda"], "stopped");
+        assert_eq!(s["api#v1"], "running");
+        assert_eq!(s["x"], "running");
+    }
 
     #[test]
     fn estado_de_la_app() {

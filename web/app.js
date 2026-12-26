@@ -318,38 +318,114 @@ const loadApps = attempt(async (id) => {
   $('#removed-apps').textContent = `Quitadas (${removedApps.length})`;
   if ($('#removed-dialog').open) renderRemoved();
   const rows = list.filter((a) => !a.removed).map((a) => {
-    const name = i.running && http
+    const n = counts?.counts?.[contextOf(a.url)];
+    const stopped = a.state === 'stopped';
+    const name = i.running && http && !stopped
       ? el('a', { textContent: a.name, href: `http://${location.hostname}:${http.port}${a.url}`, target: '_blank', rel: 'noopener' })
       : el('span', { textContent: a.name });
+    const nameCell = el('td', {}, name);
+    if (stopped) nameCell.append(el('span', { className: 'app-tag', textContent: 'Detenida' }));
+    if (a.state === 'missing') nameCell.append(el('span', { className: 'app-tag bad', textContent: 'No cargó', title: 'Tomcat no la tiene cargada. Revisa la consola.' }));
+    const v = a.current;
+    if (v) nameCell.append(el('small', { className: 'version', textContent: v.version ? `v${v.version}` : v.file }));
     const actions = el('td', { className: 'row-actions' });
-    if (a.backups.length && !a.protected) {
-      const pick = el('select', { ariaLabel: `Restaurar ${a.name}` },
-        el('option', { value: '', textContent: 'Restaurar…' }),
-        ...a.backups.map((b) => el('option', { value: b, textContent: stampDate(b) })));
-      pick.onchange = () => { const v = pick.value; pick.value = ''; if (v) restore(a.name, v, a.restart); };
-      actions.append(pick);
+    const locked = !i.running || !!i.op?.running;
+    const lockedTitle = i.running ? '' : 'Inicia Tomcat para reiniciar o desplegar.';
+    if (a.protected) {
+      actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
+    } else {
+      actions.append(
+        el('button', { textContent: 'Reiniciar', title: locked ? lockedTitle : 'Recarga solo esta app, sin reiniciar Tomcat.', disabled: locked || stopped, onclick: () => reloadApp(a.name) }),
+        el('button', { textContent: 'Actualizar', title: locked ? lockedTitle : 'Sube un WAR nuevo de esta app.', disabled: locked, onclick: () => pickWar(a.name) }),
+        appMenu(a, n, i, locked));
     }
-    if (a.protected) actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
-    else actions.append(
-      el('button', { textContent: 'Reiniciar', title: 'Recarga solo esta app, sin reiniciar Tomcat.', onclick: () => reloadApp(a.name) }),
-      el('button', { textContent: 'Actualizar', title: 'Sube un WAR nuevo de esta app.', onclick: () => pickWar(a.name) }));
-    if (!i.running || i.op?.running) actions.querySelectorAll('button, select').forEach((b) => {
-      b.disabled = true;
-      b.title = i.running ? '' : 'Inicia Tomcat para reiniciar, desplegar o restaurar.';
-    });
-    // Quitar no necesita Tomcat encendido.
-    if (!a.protected) {
-      actions.append(el('button', { className: 'danger', textContent: 'Quitar', disabled: !!i.op?.running, onclick: () => removeApp(a.name, n) }));
-    }
-    const n = counts?.counts?.[contextOf(a.url)];
+    
     const sessionsCell = el('td', { className: 'num' });
     if (n > 0) sessionsCell.append(el('button', { className: 'link', textContent: `${n} ${n === 1 ? 'sesión' : 'sesiones'}`, onclick: () => openSessions(a.name) }));
     else sessionsCell.textContent = n === 0 ? '0' : '—';
-    return el('tr', {}, el('td', {}, name), sessionsCell, el('td', { textContent: size(a.size) }),
+    return el('tr', {}, nameCell, sessionsCell, el('td', { textContent: size(a.size) }),
       el('td', { textContent: date(a.modified) }), actions);
   });
   $('#apps').replaceChildren(...(rows.length ? rows
     : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Aún no hay aplicaciones. Sube un WAR para empezar.' }))]));
+});
+
+// Menú "Más" de cada app: lo que se usa menos.
+function appMenu(a, sessions, i, locked) {
+  const list = el('div', { className: 'menu-list', hidden: true, role: 'menu' });
+  const item = (text, onclick, extra = {}) => el('button', { type: 'button', role: 'menuitem', textContent: text, onclick: () => { list.hidden = true; onclick(); }, ...extra });
+  const managed = i.running && i.config.manager_user;
+  if (a.state === 'stopped') list.append(item('Iniciar', () => powerApp(a.name, 'start', sessions), { disabled: locked || !managed }));
+  else list.append(item('Detener', () => powerApp(a.name, 'stop', sessions), { disabled: locked || !managed || a.state === 'missing',
+    title: managed ? '' : 'Necesita Tomcat encendido y el acceso al Manager.' }));
+  list.append(item('Historial y versiones', () => openHistory(a.name)));
+  // Quitar no necesita Tomcat encendido.
+  list.append(item('Quitar…', () => removeApp(a.name, sessions), { className: 'danger', disabled: !!i.op?.running }));
+  const toggle = el('button', { type: 'button', textContent: 'Más ▾', ariaHasPopup: 'menu', ariaLabel: `Más acciones de ${a.name}` });
+  toggle.onclick = (e) => {
+    e.stopPropagation();
+    const open = list.hidden;
+    document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; });
+    if (!open) return;
+    // Fijo respecto a la ventana: la tabla recorta lo que sobresale.
+    const r = toggle.getBoundingClientRect();
+    list.style.right = `${window.innerWidth - r.right}px`;
+    list.hidden = false;
+    const below = r.bottom + 4 + list.offsetHeight <= window.innerHeight;
+    list.style.top = below ? `${r.bottom + 4}px` : `${r.top - 4 - list.offsetHeight}px`;
+  };
+  return el('div', { className: 'menu' }, toggle, list);
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.menu')) document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; });
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; });
+});
+window.addEventListener('scroll', () => document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; }), true);
+
+const powerApp = attempt(async (app, command, sessions) => {
+  const i = selected();
+  if (command === 'stop') {
+    const lines = ['La app deja de responder hasta que la inicies. Tomcat y las demás apps siguen funcionando.',
+      'Si Tomcat se reinicia, la app vuelve a iniciar sola.'];
+    if (sessions > 0) lines.push(el('p', { className: 'notice warn', textContent: `Tiene ${sessions} ${sessions === 1 ? 'sesión activa' : 'sesiones activas'}.` }));
+    if (!(await ask(`¿Detener ${app}?`, lines, 'Detener', 'danger solid'))) return;
+  }
+  const r = await api(`/instances/${i.id}/apps/power/${command}?app=${encodeURIComponent(app)}`, 'POST');
+  toast(r.message);
+  loadApps(i.id);
+});
+
+const versionText = (w) => w ? (w.version ? `v${w.version}` : (w.sha ? `sin versión · ${w.sha}` : '—')) : '—';
+
+let historyApp = null;
+const openHistory = attempt(async (app) => {
+  historyApp = app;
+  const i = selected();
+  const a = appsList.find((x) => x.name === app);
+  const rows = await api(`/instances/${i.id}/apps/history?app=${encodeURIComponent(app)}`);
+  $('#history-title').textContent = `Historial de ${app}`;
+  $('#history-current').textContent = a?.current
+    ? `Instalada: ${versionText(a.current)}, archivo ${a.current.file}.`
+    : 'El panel todavía no tiene registrada la versión instalada: se anota desde el próximo despliegue.';
+  const locked = !i.running || !!i.op?.running;
+  $('#history-versions').replaceChildren(...(a?.backups.length ? a.backups.map((b) => {
+    const w = a.versions?.[b];
+    const back = el('button', { textContent: 'Volver a esta versión', disabled: locked, title: i.running ? '' : 'Inicia Tomcat para restaurar.' });
+    back.onclick = () => { $('#history-dialog').close(); restore(app, b, a.restart); };
+    return el('tr', {}, el('td', { textContent: versionText(w) }), el('td', { textContent: w?.file ?? '—' }),
+      el('td', { textContent: stampDate(b) }), el('td', { className: 'row-actions' }, back));
+  }) : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Todavía no hay versiones guardadas: se guarda una cada vez que despliegas encima.' }))]));
+  const names = { ok: 'Bien', warn: 'Con aviso', error: 'Falló' };
+  $('#history-rows').replaceChildren(...(rows.length ? rows.map((r) => el('tr', {},
+    el('td', { textContent: stampDate(r.id) }),
+    el('td', { textContent: r.action }),
+    el('td', {}, el('span', { textContent: versionText(r) }), r.file ? el('small', { textContent: r.file }) : null),
+    el('td', { textContent: r.mode }),
+    el('td', { className: r.result, title: r.detail }, names[r.result] ?? r.result, r.result !== 'ok' ? el('small', { textContent: r.detail }) : null)))
+    : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Sin despliegues registrados todavía.' }))]));
+  if (!$('#history-dialog').open) $('#history-dialog').showModal();
 });
 
 const reloadApp = attempt(async (app) => {
@@ -390,7 +466,11 @@ function renderRemoved() {
   const locked = !i.running || !!i.op?.running;
   $('#removed-rows').replaceChildren(...removedApps.map((a) => {
     const pick = el('select', { ariaLabel: `Versión de ${a.name}`, disabled: locked },
-      ...a.backups.map((b, n) => el('option', { value: b, textContent: n === 0 ? `${stampDate(b)} (la última)` : stampDate(b) })));
+      ...a.backups.map((b, n) => {
+        const w = a.versions?.[b];
+        const label = [stampDate(b), w?.version && `v${w.version}`, n === 0 && 'la última'].filter(Boolean).join(' · ');
+        return el('option', { value: b, textContent: label });
+      }));
     const back = el('button', { className: 'primary', textContent: 'Restaurar', disabled: locked,
       title: i.running ? '' : 'Inicia Tomcat para restaurar.' });
     back.onclick = () => { $('#removed-dialog').close(); restore(a.name, pick.value, a.restart); };
@@ -427,12 +507,27 @@ const openSessions = attempt(async (app) => {
         s.source ? el('small', { textContent: `atributo ${s.source}` }) : null),
       el('td', { textContent: ms(s.created) }),
       el('td', { textContent: ms(s.last) }),
-      el('td', {}, el('code', { textContent: `${s.id}…` })))));
+      el('td', {}, el('code', { textContent: `${s.id}…` })),
+      el('td', { className: 'row-actions' }, el('button', { className: 'link', textContent: 'Cerrar sesión', onclick: () => expireSessions(s) })))));
+    $('#sessions-expire-all').disabled = !d.total;
   } catch (e) {
     $('#sessions-note').textContent = e.message;
   }
 });
 $('#sessions-reload').onclick = () => openSessions(sessionsApp);
+
+const expireSessions = attempt(async (s) => {
+  const app = sessionsApp, i = selected();
+  const who = s ? (s.user ? `la sesión de ${s.user}` : 'esta sesión') : 'todas las sesiones';
+  if (!(await ask(`¿Cerrar ${who} en ${app}?`, [
+    s ? 'Ese usuario tendrá que volver a entrar, y pierde lo que no haya guardado.' : 'Todos los usuarios de la app tendrán que volver a entrar, y pierden lo que no hayan guardado.',
+  ], 'Cerrar', 'danger solid'))) return;
+  const r = await api(`/instances/${i.id}/sessions/expire`, 'POST', { app, session: s ? s.id : null });
+  toast(r.closed === 1 ? 'Se cerró 1 sesión.' : `Se cerraron ${r.closed} sesiones.`);
+  await openSessions(app);
+  loadApps(i.id);
+});
+$('#sessions-expire-all').onclick = () => expireSessions(null);
 
 let warTarget = null;
 function pickWar(app) {
@@ -449,9 +544,9 @@ $('#file').onchange = attempt(async () => {
   const i = instances.find((x) => x.id === id);
   if (!i) return;
   const lines = [
-    `${file.name} (${size(staged.size)}) se instalará como ${staged.app}.`,
+    `${file.name} (${size(staged.size)}${staged.war?.version ? `, versión ${staged.war.version}` : ''}) se instalará como ${staged.app}.`,
     staged.current && !staged.current.removed
-      ? `Reemplaza la versión del ${date(staged.current.modified)}. Se guardará un respaldo para poder volver.`
+      ? `Reemplaza ${staged.current.current?.version ? `la versión ${staged.current.current.version}` : `la versión del ${date(staged.current.modified)}`}. Se guardará un respaldo para poder volver.`
       : 'Es una aplicación nueva en esta instancia.',
   ];
   // Desde "Subir WAR nuevo" con un nombre que ya existe: que no pase desapercibido.
@@ -478,7 +573,7 @@ function uploadWar(id, app, file) {
   box.replaceChildren(text, bar, el('button', { className: 'link', textContent: 'Cancelar', onclick: () => xhr.abort() }));
   render();
   return new Promise((ok, fail) => {
-    xhr.open('PUT', `/api/instances/${id}/upload?app=${encodeURIComponent(app)}`);
+    xhr.open('PUT', `/api/instances/${id}/upload?app=${encodeURIComponent(app)}&file=${encodeURIComponent(file.name)}`);
     xhr.setRequestHeader('x-panel', '1');
     xhr.upload.onprogress = (e) => {
       bar.value = (e.loaded / e.total) * 100;

@@ -115,6 +115,17 @@ th { font-size: 13px; color: var(--muted); font-weight: 600; position: sticky; t
 tbody tr { border-top: 1px solid var(--line); }
 .row-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .row-actions select { max-width: 130px; }
+.menu { position: relative; }
+.menu-list { position: fixed; z-index: 20; min-width: 210px; display: grid; padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
+.menu-list button { justify-content: flex-start; text-align: left; border: 0; background: none; width: 100%; }
+.menu-list button:hover:not(:disabled) { background: var(--bg); }
+.menu-list button.danger { color: var(--error); }
+.app-tag { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--warn-bg); color: var(--warn); }
+.app-tag.bad { background: var(--error-bg); color: var(--error); }
+td small.version { font-family: var(--mono); font-size: 12px; }
+#history-dialog h4 { margin: 18px 0 4px; }
+.history-log { max-height: 320px; overflow: auto; }
+td.ok { color: var(--ok); } td.warn { color: var(--warn); } td.error { color: var(--error); }
 #removed-rows .row-actions select { max-width: 240px; }
 #auto-manager-row small { margin: 4px 0 0 26px; }
 td.error { color: var(--error); } td.warn { color: var(--warn); } td.ok { color: var(--ok); }
