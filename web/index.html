@@ -61,6 +61,7 @@
       <button role="tab" id="tab-apps" aria-controls="apps-panel" aria-selected="true">Aplicaciones</button>
       <button role="tab" id="tab-console" aria-controls="console-panel" aria-selected="false" tabindex="-1">Consola</button>
       <button role="tab" id="tab-users" aria-controls="users-panel" aria-selected="false" tabindex="-1">Usuarios</button>
+      <button role="tab" id="tab-settings" aria-controls="settings-panel" aria-selected="false" tabindex="-1">Ajustes</button>
       <button role="tab" id="tab-conf" aria-controls="conf-panel" aria-selected="false" tabindex="-1">Archivos</button>
     </div>
 
@@ -98,6 +99,33 @@
           <thead><tr><th>Usuario</th><th>Roles</th><th><span class="sr">Acciones</span></th></tr></thead>
           <tbody id="users-rows"></tbody>
         </table>
+      </div>
+    </section>
+
+    <section id="settings-panel" class="settings-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <p id="settings-note" class="notice" hidden></p>
+      <div class="cards">
+        <form id="ports-form" class="card">
+          <h3>Puertos</h3>
+          <p class="hint">Se cambian en conf/server.xml. Solo cambia el número: el resto del archivo queda igual.</p>
+          <div id="ports-rows" class="fields"></div>
+          <p class="form-error" role="alert"></p>
+          <div class="buttons"><button class="primary">Guardar puertos</button></div>
+        </form>
+        <form id="memory-form" class="card">
+          <h3>Memoria de Java</h3>
+          <p id="memory-info" class="hint"></p>
+          <div class="fields">
+            <label>Memoria inicial (MB) <input name="xms" type="number" min="64" step="64" placeholder="Por defecto">
+              <small>-Xms. Vacío deja que Java decida.</small></label>
+            <label>Memoria máxima (MB) <input name="xmx" type="number" min="64" step="64" placeholder="Por defecto">
+              <small>-Xmx. Vacío usa el valor de Java: un cuarto de la memoria del servidor.</small></label>
+          </div>
+          <div class="presets" id="memory-presets"></div>
+          <p id="memory-warn" class="notice warn" hidden></p>
+          <p class="form-error" role="alert"></p>
+          <div class="buttons"><button class="primary">Guardar memoria</button></div>
+        </form>
       </div>
     </section>
 

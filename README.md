@@ -67,6 +67,15 @@ En la pestaña *Usuarios* están los usuarios de `conf/tomcat-users.xml` y sus r
 - Si un usuario tiene `manager-gui` junto con `manager-script` o `manager-jmx`, el panel avisa: Tomcat recomienda separarlos.
 - Si el `Realm` de `server.xml` guarda las claves con hash (`CredentialHandler`), por ahora solo se pueden cambiar los roles. Las claves se cambian en la pestaña *Archivos*.
 
+## Puertos y memoria
+
+En la pestaña *Ajustes* de cada instancia:
+
+- **Puertos:** el de apagado y el de cada conector (HTTP, HTTPS, AJP). Se cambian en `conf/server.xml` tocando solo el número, con el mismo respaldo e historial que el editor. Si un conector HTTP redirige al puerto HTTPS que cambia, su `redirectPort` también se actualiza. El panel no deja repetir un puerto dentro de la instancia, ni usar el del panel o el de otra instancia, y avisa si el puerto nuevo ya lo ocupa otro programa. El puerto de apagado solo se puede cambiar con Tomcat detenido: encendido escucha en el anterior y ya no se podría detener.
+- **Memoria de Java:** memoria inicial (`-Xms`) y máxima (`-Xmx`) en MB, con accesos rápidos y la memoria total del servidor. Se guarda en las opciones de Java de la instancia (las mismas de *Editar*), que el panel pasa como `CATALINA_OPTS` al iniciar. Con Tomcat encendido muestra el `-Xmx` con el que corre. Si `bin/setenv` también define la memoria, lo avisa. En los Tomcat que corren como servicio se configura en el servicio.
+
+Los dos cambios se aplican al reiniciar, y el panel ofrece hacerlo.
+
 ## Editar archivos de configuración
 
 En la pestaña *Archivos* de cada instancia se pueden editar:
@@ -195,4 +204,5 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/sessions.rs`: leer sesiones con el proxy JMX del Manager
 - `src/confedit.rs`: editor de archivos de configuración
 - `src/users.rs`: usuarios y roles de `tomcat-users.xml`
+- `src/settings.rs`: formulario de puertos y memoria
 - `web/`: interfaz

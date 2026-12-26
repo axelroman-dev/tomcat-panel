@@ -2,6 +2,7 @@ mod confedit;
 mod deploy;
 mod provision;
 mod sessions;
+mod settings;
 mod tomcat;
 mod users;
 mod versions;
@@ -1012,6 +1013,121 @@ async fn change_user(State(app): State<Shared>, Path(id): Path<String>, Json(b):
     }
 }
 
+// ---------- Puertos y memoria ----------
+
+fn total_memory_mb() -> u64 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.total_memory() / 1024 / 1024
+}
+
+async fn get_settings(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let server = confedit::open(&inst, "conf/server.xml")?;
+    let ports = settings::ports(&server.text)?;
+    let (xms, xmx) = settings::heap(&inst.java_opts);
+    let setenv = confedit::list(&inst).into_iter().find(|f| f.path.starts_with("bin/setenv")).filter(|f| f.exists);
+    let setenv_heap = setenv.is_some_and(|f| confedit::open(&inst, &f.path).is_ok_and(|o| settings::setenv_heap(&o.text)));
+    let proc = tomcat::find(&inst).await;
+    Ok(Json(json!({
+        "ports": ports,
+        "version": server.version,
+        "writable": server.writable,
+        "memory": {
+            "xms": xms, "xmx": xmx, "total_mb": total_memory_mb(),
+            "running_xmx": proc.as_ref().and_then(|p| p.heap.clone()),
+            "setenv": setenv_heap,
+            "service": !inst.service.is_empty(),
+        },
+        "running": proc.is_some() || tomcat::is_running(&inst).await,
+    })))
+}
+
+#[derive(Deserialize)]
+struct PortsBody {
+    ports: HashMap<String, i32>,
+    version: String,
+}
+
+async fn save_ports(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<PortsBody>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let text = confedit::open(&inst, "conf/server.xml")?.text;
+    let before = settings::ports(&text)?;
+    let new_text = settings::apply_ports(&text, &b.ports)?;
+    let after = settings::ports(&new_text)?;
+    // Encendido, Tomcat escucha en el puerto de apagado viejo: con el nuevo en server.xml,
+    // "catalina stop" ya no lo alcanzaría.
+    let shutdown = |rows: &[settings::PortRow]| rows.iter().find(|r| r.key == "shutdown").and_then(|r| r.port);
+    if shutdown(&before) != shutdown(&after) && tomcat::is_running(&inst).await {
+        return Err("Detén Tomcat para cambiar el puerto de apagado: encendido escucha en el anterior, y el panel ya no podría detenerlo.".to_string().into());
+    }
+    // Sin repetidos dentro de la instancia, ni con el panel, ni con otras instancias.
+    let mut seen = HashMap::new();
+    for r in after.iter().filter(|r| !r.fixed) {
+        let Some(p) = r.port else { continue };
+        if let Some(other) = seen.insert(p, r.kind.clone()) {
+            return Err(format!("El puerto {p} está repetido ({other} y {}).", r.kind).into());
+        }
+        if p == app.port {
+            return Err(format!("El puerto {p} lo usa el panel.").into());
+        }
+    }
+    let others: Vec<(String, Vec<u16>)> = app.config.lock().unwrap().instances.iter()
+        .filter(|o| o.id != inst.id)
+        .filter_map(|o| o.server_xml().ok().map(|x| (o.name.clone(), x.connectors.iter().map(|c| c.port).chain(x.shutdown).collect())))
+        .collect();
+    for (name, used) in &others {
+        if let Some(p) = seen.keys().find(|p| used.contains(p)) {
+            return Err(format!("El puerto {p} ya lo usa la instancia {name}.").into());
+        }
+    }
+    let changed: Vec<u16> = after.iter().filter_map(|r| r.port).filter(|p| !before.iter().any(|b| b.port == Some(*p))).collect();
+    let mut warnings = Vec::new();
+    for p in &changed {
+        if tomcat::port_in_use("127.0.0.1", *p).await {
+            warnings.push(format!("El puerto {p} ya está en uso por otro programa: Tomcat no podrá iniciar hasta que se libere."));
+        }
+    }
+    match confedit::save(&inst, "conf/server.xml", &new_text, &b.version) {
+        Ok(saved) => {
+            let detail = changed.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
+            app.log_action(&inst.name, "Cambiar puertos", "ok", &if detail.is_empty() { "Sin cambios".into() } else { format!("Nuevos: {detail}") });
+            warnings.extend(saved.warnings);
+            Ok(Json(json!({ "warnings": warnings, "running": tomcat::is_running(&inst).await, "changed": !changed.is_empty() || saved.backup.is_some() })))
+        }
+        Err(e) if e == "CONFLICT" => Err(Fail(StatusCode::CONFLICT, "server.xml cambió en disco desde que abriste los ajustes. Recárgalos y vuelve a intentarlo.".into())),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct MemoryBody {
+    xms: Option<u64>,
+    xmx: Option<u64>,
+}
+
+async fn save_memory(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<MemoryBody>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !inst.service.is_empty() {
+        return Err("Este Tomcat corre como servicio: su memoria se configura en el servicio, no en el panel.".to_string().into());
+    }
+    let opts = settings::with_heap(&inst.java_opts, b.xms, b.xmx, total_memory_mb())?;
+    let updated = {
+        let mut config = app.config.lock().unwrap();
+        let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or("Esa instancia ya no está registrada.".to_string())?;
+        slot.java_opts = opts.clone();
+        let updated = slot.clone();
+        app.save(&config)?;
+        updated
+    };
+    if let (Some(base), Some(version)) = (owned_base(&app, &updated), updated.version()) {
+        provision::write_meta(&base, &provision::Meta { name: updated.name.clone(), version, java_home: updated.java_home.clone(), java_opts: opts.clone() });
+    }
+    let show = |v: Option<u64>| v.map_or("por defecto".to_string(), settings::human);
+    app.log_action(&inst.name, "Cambiar memoria", "ok", &format!("Inicial {}, máxima {}", show(b.xms), show(b.xmx)));
+    Ok(Json(json!({ "java_opts": opts, "running": tomcat::is_running(&inst).await })))
+}
+
 // ---------- Logs ----------
 
 fn log_files(inst: &Instance) -> Vec<String> {
@@ -1233,6 +1349,9 @@ async fn main() {
         .route("/instances/{id}/conf/file", get(conf_open).put(conf_save))
         .route("/instances/{id}/conf/backup", get(conf_backup))
         .route("/instances/{id}/users", get(list_users).put(change_user))
+        .route("/instances/{id}/settings", get(get_settings))
+        .route("/instances/{id}/settings/ports", put(save_ports))
+        .route("/instances/{id}/settings/memory", put(save_memory))
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()

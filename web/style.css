@@ -124,6 +124,16 @@ td.error { color: var(--error); } td.warn { color: var(--warn); } td.ok { color:
 .log .muted { color: var(--log-muted); }
 .log-bottom { position: absolute; right: 24px; bottom: 14px; }
 
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+.card { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 18px; display: grid; gap: 12px; }
+.fields { display: grid; gap: 12px; }
+.fields label small { font-weight: 400; }
+.port-row { display: grid; grid-template-columns: 90px 140px 1fr; gap: 10px; align-items: center; }
+.port-row span { font-weight: 600; }
+.port-row input { width: 100%; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.presets button { min-height: 30px; padding: 2px 10px; font-size: 13px; }
+#settings-note { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
 .roles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
 @media (max-width: 560px) { .roles { grid-template-columns: 1fr; } }
 .roles label { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: start; font-weight: 600; }

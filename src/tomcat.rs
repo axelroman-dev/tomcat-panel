@@ -72,6 +72,8 @@ pub struct Proc {
     pub pid: u32,
     pub memory: u64,
     pub uptime: u64,
+    /// -Xmx con el que corre ahora, si lo tiene.
+    pub heap: Option<String>,
 }
 
 impl Instance {
@@ -221,7 +223,8 @@ pub fn scan() -> HashMap<PathBuf, Proc> {
             continue;
         }
         if let Some(base) = cmd.iter().find_map(|a| a.strip_prefix("-Dcatalina.base=")) {
-            found.insert(normalize(base), Proc { pid: pid.as_u32(), memory: p.memory(), uptime: p.run_time() });
+            let heap = cmd.iter().rev().find_map(|a| a.strip_prefix("-Xmx").map(String::from));
+            found.insert(normalize(base), Proc { pid: pid.as_u32(), memory: p.memory(), uptime: p.run_time(), heap });
         }
     }
     found

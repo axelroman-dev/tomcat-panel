@@ -272,9 +272,12 @@ function select(id, draw = true) {
   resetConf();
   usersFor = null;
   $('#users-rows').replaceChildren();
+  settingsFor = null;
+  $('#settings-note').hidden = true;
   if (draw) render();
   if (tabNow() === 'conf' && current) loadConfFiles();
   if (tabNow() === 'users' && current) loadUsers();
+  if (tabNow() === 'settings' && current) loadSettings();
 }
 
 const act = attempt(async (what) => {
@@ -554,7 +557,7 @@ createForm.addEventListener('submit', async (e) => {
 
 // ---------- Pestañas ----------
 
-const TABS = ['apps', 'console', 'users', 'conf'];
+const TABS = ['apps', 'console', 'users', 'settings', 'conf'];
 const tabNow = () => TABS.find((t) => $(`#tab-${t}`).getAttribute('aria-selected') === 'true');
 
 function showTab(name) {
@@ -567,6 +570,7 @@ function showTab(name) {
   if (name === 'console' && follow) log.scrollTop = log.scrollHeight;
   if (name === 'conf' && confFor !== current) loadConfFiles();
   if (name === 'users' && usersFor !== current) loadUsers();
+  if (name === 'settings' && settingsFor !== current) loadSettings();
 }
 for (const t of TABS) $(`#tab-${t}`).onclick = () => showTab(t);
 $('.tabs').addEventListener('keydown', (e) => {
@@ -736,6 +740,95 @@ userForm.addEventListener('submit', async (e) => {
 const removeUser = attempt(async (u) => {
   if (!(await ask(`¿Quitar el usuario ${u.username}?`, ['No podrá entrar a las apps ni al Manager con ese usuario. El archivo anterior queda en el historial de la pestaña Archivos.'], 'Quitar', 'danger solid'))) return;
   await saveUser({ original: u.username, username: u.username, remove: true });
+});
+
+// ---------- Puertos y memoria ----------
+
+let settingsFor = null, settingsData = null;
+const portsForm = $('#ports-form'), memoryForm = $('#memory-form');
+const PORT_HELP = { Apagado: 'Solo escucha en este equipo. Sirve para detener Tomcat.', HTTP: 'El que abren los navegadores.', HTTPS: 'Con certificado.', AJP: 'Para un proxy como Apache httpd.' };
+
+const loadSettings = attempt(async () => {
+  const id = current;
+  settingsFor = id;
+  const d = await api(`/instances/${id}/settings`);
+  if (id !== current) return;
+  settingsData = d;
+  for (const f of [portsForm, memoryForm]) f.querySelector('.form-error').textContent = '';
+
+  $('#ports-rows').replaceChildren(...d.ports.map((r) => {
+    const input = el('input', { type: 'number', min: 1, max: 65535, name: r.key, value: r.port ?? '', disabled: r.fixed || !d.writable });
+    let help = PORT_HELP[r.kind] ?? '';
+    if (r.key === 'shutdown' && r.port == null && !r.fixed) { input.placeholder = 'Desactivado'; help = 'Desactivado: Tomcat solo se puede detener forzando el cierre. Escribe un puerto para activarlo.'; }
+    if (r.fixed) help = 'Usa una variable: cámbialo en la pestaña Archivos.';
+    else if (r.key === 'shutdown' && d.running) { input.disabled = true; help = 'Detén Tomcat para cambiarlo: encendido escucha en este puerto.'; }
+    return el('label', { className: 'port-row' }, el('span', { textContent: r.kind }), input, el('small', { textContent: help }));
+  }));
+  portsForm.querySelector('.primary').disabled = !d.writable;
+
+  const m = d.memory;
+  memoryForm.elements.xms.value = m.xms ?? '';
+  memoryForm.elements.xmx.value = m.xmx ?? '';
+  memoryForm.elements.xmx.max = memoryForm.elements.xms.max = m.total_mb || '';
+  $('#memory-info').textContent = [
+    m.total_mb && `Este servidor tiene ${human(m.total_mb)}.`,
+    d.running && (m.running_xmx ? `Ahora corre con -Xmx${m.running_xmx}.` : 'Ahora corre con la memoria por defecto de Java.'),
+    'Se aplica al iniciar Tomcat desde el panel.',
+  ].filter(Boolean).join(' ');
+  const warn = m.service ? 'Este Tomcat corre como servicio: su memoria se configura en el servicio, no aquí.'
+    : m.setenv ? 'bin/setenv también define -Xms o -Xmx. Si lo hace sin incluir $CATALINA_OPTS, su valor reemplaza al de aquí: revísalo en la pestaña Archivos.' : '';
+  $('#memory-warn').textContent = warn;
+  $('#memory-warn').hidden = !warn;
+  for (const e of memoryForm.elements) e.disabled = m.service;
+  $('#memory-presets').replaceChildren(...[512, 1024, 2048, 4096, 8192].filter((v) => !m.total_mb || v <= m.total_mb * 0.75).map((v) =>
+    el('button', { type: 'button', textContent: `Máx. ${human(v)}`, disabled: m.service, onclick: () => { memoryForm.elements.xmx.value = v; } })));
+});
+
+function human(mb) { return mb >= 1024 ? `${+(mb / 1024).toFixed(1)} GB` : `${mb} MB`; }
+
+function settingsSaved(r, what) {
+  const note = $('#settings-note');
+  note.className = `notice ${r.warnings?.length ? 'warn' : 'ok'}`;
+  note.replaceChildren(el('span', { textContent: [`${what} guardados.`, ...(r.warnings ?? []), r.running ? 'Reinicia Tomcat para aplicarlos.' : 'Se aplicarán cuando inicies Tomcat.'].join(' ') }));
+  if (r.running) note.append(el('button', { className: 'warning', textContent: 'Reiniciar ahora', onclick: () => act('restart') }));
+  note.hidden = false;
+}
+
+portsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = portsForm.querySelector('.form-error');
+  error.textContent = '';
+  const ports = {};
+  for (const r of settingsData.ports) {
+    const input = portsForm.elements[r.key];
+    if (r.fixed || !input) continue;
+    if (input.value === '') { if (r.key === 'shutdown' && r.port == null) ports.shutdown = -1; continue; }
+    ports[r.key] = +input.value;
+  }
+  try {
+    const r = await api(`/instances/${current}/settings/ports`, 'PUT', { ports, version: settingsData.version });
+    await loadSettings();
+    await refresh();
+    if (conf?.file.path === 'conf/server.xml' && !dirty()) openConf(conf.file.path, false);
+    settingsSaved(r, 'Puertos');
+  } catch (err) {
+    error.textContent = err.message;
+  }
+});
+
+memoryForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = memoryForm.querySelector('.form-error');
+  error.textContent = '';
+  const num = (v) => (v === '' ? null : +v);
+  try {
+    const r = await api(`/instances/${current}/settings/memory`, 'PUT', { xms: num(memoryForm.elements.xms.value), xmx: num(memoryForm.elements.xmx.value) });
+    await loadSettings();
+    await refresh();
+    settingsSaved(r, 'Valores de memoria');
+  } catch (err) {
+    error.textContent = err.message;
+  }
 });
 
 // ---------- Archivos de configuración ----------
