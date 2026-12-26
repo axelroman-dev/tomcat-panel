@@ -112,7 +112,7 @@ Después del MVP:
 - [x] Crear, subir y borrar archivos propios en `conf/` (la configuración que leen las apps, como un `.properties`), sin cambiar su codificación
 - [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos
 - [x] Colores en el editor para XML, `.properties`, `setenv`, `.policy`, JSON, YAML e `.ini`, sin bibliotecas externas
-- [ ] Búsqueda en el editor
+- [x] Búsqueda en el editor, con reemplazo en modo edición
 
 ### Fase 4: varios usuarios y seguridad
 

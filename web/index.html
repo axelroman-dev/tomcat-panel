@@ -352,6 +352,7 @@
             <strong id="conf-name"></strong>
             <small id="conf-meta"></small>
           </div>
+          <button id="conf-find-open" title="Buscar en el archivo (Ctrl+F)" disabled>Buscar</button>
           <button id="conf-edit" data-need="admin" disabled>Editar</button>
           <button id="conf-history" disabled>Historial</button>
           <button id="conf-delete" class="danger" data-need="admin" hidden>Borrar</button>
@@ -360,9 +361,25 @@
         </div>
         <p id="conf-hint" class="notice info" hidden></p>
         <p id="conf-note" class="notice warn" hidden></p>
+        <div id="conf-find" class="find-bar" role="search" hidden>
+          <div class="find-row">
+            <input id="find-text" type="search" placeholder="Buscar en el archivo" aria-label="Buscar en el archivo" autocomplete="off" spellcheck="false">
+            <span id="find-count" class="find-count" aria-live="polite"></span>
+            <button id="find-prev" type="button" title="Anterior (Mayús+Enter)" aria-label="Coincidencia anterior">↑</button>
+            <button id="find-next" type="button" title="Siguiente (Enter)" aria-label="Coincidencia siguiente">↓</button>
+            <label class="check"><input id="find-case" type="checkbox"> Distinguir mayúsculas</label>
+            <button id="find-close" type="button" class="link" title="Cerrar (Escape)" aria-label="Cerrar la búsqueda">✕</button>
+          </div>
+          <div id="find-replace" class="find-row" hidden>
+            <input id="replace-text" placeholder="Reemplazar con" aria-label="Reemplazar con" autocomplete="off" spellcheck="false">
+            <button id="replace-one" type="button">Reemplazar</button>
+            <button id="replace-all" type="button">Reemplazar todos</button>
+          </div>
+        </div>
         <div class="editor">
           <pre id="conf-lines" class="gutter" aria-hidden="true"></pre>
           <div class="code">
+            <pre id="conf-marks" class="hl marks" aria-hidden="true"></pre>
             <pre id="conf-hl" class="hl" aria-hidden="true"></pre>
             <textarea id="conf-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-labelledby="conf-name" disabled></textarea>
           </div>

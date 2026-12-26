@@ -1771,6 +1771,8 @@ function showFile(data) {
   note.textContent = f && !f.writable ? 'El usuario con el que corre el panel no puede escribir este archivo. Puedes verlo, pero no guardarlo.' : '';
   $('#conf-history').disabled = !data?.backups.length;
   updateConf();
+  if (!f) closeFind();
+  else if (!$('#conf-find').hidden) runFind(true);
 }
 
 // ---------- Colores del editor ----------
@@ -1894,15 +1896,18 @@ function updateConf() {
   $('#conf-delete').hidden = !conf || !conf.file.exists || !isOwn(conf.file.path) || dirty();
   $('#conf-edit').disabled = !conf || !conf.file.writable;
   $('#conf-save').hidden = $('#conf-discard').hidden = !confEditing;
+  $('#conf-find-open').disabled = !conf;
+  $('#find-replace').hidden = !confEditing || !conf?.file.writable;
   markFile();
 }
 text.addEventListener('input', () => {
   if (conf?.file.writable) $('#conf-note').hidden = true; // el aviso de guardado ya no aplica
   updateConf();
+  if (!$('#conf-find').hidden) runFind(false);
 });
 text.addEventListener('scroll', () => {
-  gutter.scrollTop = hl.scrollTop = text.scrollTop;
-  hl.scrollLeft = text.scrollLeft;
+  gutter.scrollTop = hl.scrollTop = marks.scrollTop = text.scrollTop;
+  hl.scrollLeft = marks.scrollLeft = text.scrollLeft;
 });
 
 // Tab sangra; Escape seguido de Tab sale del editor con el teclado.
@@ -1914,6 +1919,140 @@ text.addEventListener('keydown', (e) => {
     document.execCommand('insertText', false, '  ');
   }
   escaped = false;
+});
+
+// ---------- Buscar y reemplazar en el editor ----------
+// Las coincidencias se pintan en una capa detrás de los colores, alineada con el texto.
+const marks = $('#conf-marks'), findInput = $('#find-text');
+const MAX_MATCHES = 10_000;
+let found = [], foundAt = -1;
+
+function findRegex() {
+  const q = findInput.value;
+  if (!q) return null;
+  return new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $('#find-case').checked ? 'g' : 'gi');
+}
+
+// Busca de nuevo. Con jump, salta a la primera coincidencia desde el cursor.
+function runFind(jump) {
+  const re = findRegex(), src = text.value;
+  found = [];
+  if (re) for (const m of src.matchAll(re)) { found.push(m.index); if (found.length >= MAX_MATCHES) break; }
+  const len = findInput.value.length;
+  if (!found.length) foundAt = -1;
+  else if (jump || foundAt < 0) {
+    const from = text.selectionStart ?? 0;
+    foundAt = Math.max(0, found.findIndex((i) => i >= from));
+  } else foundAt = Math.min(foundAt, found.length - 1);
+  paintMarks(len);
+  const count = $('#find-count');
+  count.textContent = !findInput.value ? '' : found.length ? `${foundAt + 1} de ${found.length}${found.length >= MAX_MATCHES ? '+' : ''}` : 'Sin resultados';
+  count.classList.toggle('none', !!findInput.value && !found.length);
+  for (const id of ['#find-prev', '#find-next', '#replace-one', '#replace-all']) $(id).disabled = !found.length;
+  if (jump && found.length) revealMatch();
+}
+
+function paintMarks(len) {
+  if (!found.length) { marks.textContent = ''; return; }
+  const src = text.value;
+  let out = '', last = 0;
+  found.forEach((at, n) => {
+    out += escHtml(src.slice(last, at)) + `<mark${n === foundAt ? ' class="cur"' : ''}>${escHtml(src.slice(at, at + len))}</mark>`;
+    last = at + len;
+  });
+  marks.innerHTML = out + escHtml(src.slice(last)) + '\n';
+  marks.scrollTop = text.scrollTop;
+  marks.scrollLeft = text.scrollLeft;
+}
+
+// Desplaza el editor hasta la coincidencia actual y la selecciona en el texto.
+function revealMatch() {
+  const cur = marks.querySelector('mark.cur');
+  if (!cur) return;
+  const top = cur.offsetTop, left = cur.offsetLeft, h = text.clientHeight, w = text.clientWidth;
+  if (top < text.scrollTop + 20 || top > text.scrollTop + h - 40) text.scrollTop = Math.max(0, top - h / 3);
+  if (left < text.scrollLeft || left + cur.offsetWidth > text.scrollLeft + w - 20) text.scrollLeft = Math.max(0, left - w / 3);
+  text.setSelectionRange(found[foundAt], found[foundAt] + findInput.value.length);
+}
+
+function stepFind(delta) {
+  if (!found.length) return;
+  foundAt = (foundAt + delta + found.length) % found.length;
+  paintMarks(findInput.value.length);
+  $('#find-count').textContent = `${foundAt + 1} de ${found.length}${found.length >= MAX_MATCHES ? '+' : ''}`;
+  revealMatch();
+}
+
+function openFind() {
+  if (!conf) return;
+  const bar = $('#conf-find');
+  bar.hidden = false;
+  // Lo seleccionado en el editor (una sola línea) pasa a ser lo buscado.
+  const sel = text.value.slice(text.selectionStart, text.selectionEnd);
+  if (sel && !sel.includes('\n') && sel.length < 200) findInput.value = sel;
+  updateConf();
+  findInput.focus();
+  findInput.select();
+  runFind(true);
+}
+
+function closeFind() {
+  $('#conf-find').hidden = true;
+  found = [];
+  foundAt = -1;
+  marks.textContent = '';
+}
+
+// Reemplaza con insertText para que Ctrl+Z lo pueda deshacer.
+function replaceRange(start, end, value) {
+  text.focus();
+  text.setSelectionRange(start, end);
+  if (!document.execCommand('insertText', false, value)) {
+    text.setRangeText(value, start, end, 'end');
+    text.dispatchEvent(new Event('input'));
+  }
+}
+
+$('#conf-find-open').onclick = openFind;
+$('#find-close').onclick = () => { closeFind(); text.focus(); };
+$('#find-next').onclick = () => stepFind(1);
+$('#find-prev').onclick = () => stepFind(-1);
+$('#find-case').onchange = () => runFind(true);
+findInput.addEventListener('input', () => runFind(true));
+findInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); text.focus(); }
+});
+$('#replace-text').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); $('#replace-one').click(); }
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); text.focus(); }
+});
+$('#replace-one').onclick = () => {
+  if (!found.length || text.readOnly) return;
+  const at = found[foundAt], value = $('#replace-text').value;
+  replaceRange(at, at + findInput.value.length, value);
+  // Sigue con la siguiente, después de lo reemplazado.
+  text.setSelectionRange(at + value.length, at + value.length);
+  runFind(true);
+  $('#replace-text').focus();
+};
+$('#replace-all').onclick = () => {
+  const re = findRegex();
+  if (!re || !found.length || text.readOnly) return;
+  const n = found.length, value = $('#replace-text').value;
+  // Todo de una vez, como un solo paso de deshacer.
+  replaceRange(0, text.value.length, text.value.replace(re, () => value));
+  runFind(false);
+  toast(n === 1 ? 'Se reemplazó 1 coincidencia.' : `Se reemplazaron ${n} coincidencias.`);
+};
+// Ctrl+F (⌘F en Mac) con la pestaña Archivos abierta busca en el archivo, no en la página.
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && conf && !$('#conf-panel').hidden
+      && view === 'instances' && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    openFind();
+  }
+  if (e.key === 'F3' && !$('#conf-find').hidden) { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
 });
 
 const openConf = attempt(async (path, guard = true) => {

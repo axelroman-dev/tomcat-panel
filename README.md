@@ -120,6 +120,8 @@ Quien edita `server.xml` o `setenv` puede ejecutar cualquier programa en el serv
 
 El editor colorea cada archivo según su tipo: XML, `.properties`, `setenv.sh` y `setenv.bat`, `.policy`, JSON, YAML e `.ini`. Un archivo de más de 300 KB se muestra sin colores, para que escribir siga siendo fluido.
 
+**Buscar** (o Ctrl+F con la pestaña Archivos abierta) marca todas las coincidencias en el archivo y muestra cuántas hay. Enter, F3 o las flechas pasan a la siguiente; Mayús+Enter vuelve a la anterior. Se puede distinguir mayúsculas. En modo edición aparece también **Reemplazar**, de una en una o todas a la vez, y Ctrl+Z lo deshace. Lo reemplazado pasa por la misma revisión antes de guardar.
+
 ### Archivos de tus apps en conf/
 
 Muchas apps leen su configuración de un archivo en `conf/` de Tomcat, por ejemplo `conf/miapp.properties`. En *Archivos* están *Nuevo archivo* y *Subir archivo*:
