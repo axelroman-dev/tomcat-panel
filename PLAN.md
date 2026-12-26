@@ -4,7 +4,7 @@ Actualizado: 2026-12-26
 
 ## Resumen
 
-La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Ya descarga Tomcat, crea instancias y edita sus archivos de configuración. Lo siguiente son formularios para lo más común, empezando por los usuarios de Tomcat.
+La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Ya descarga Tomcat, crea instancias y edita sus archivos de configuración. Lo siguiente son formularios para lo más común: ya están los usuarios de Tomcat, y faltan los puertos y la memoria.
 
 - **Tecnología:** Rust con Axum y Tokio. Se eligió Rust por el bajo uso de memoria.
 - **Entrega:** un solo ejecutable de unos 6 MB que incluye la interfaz web.
@@ -32,6 +32,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Sesiones | Cuenta las sesiones activas de cada app y muestra el usuario, el inicio y la última actividad de cada una, con el Manager de Tomcat (rol manager-jmx) |
 | Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, crea instancias con puertos libres y configura el usuario del panel en `tomcat-users.xml` |
 | Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio |
+| Usuarios de Tomcat | Agrega, edita y quita usuarios de `tomcat-users.xml` con casillas para los roles, sin reiniciar y sin tocar el resto del archivo |
 
 ## Pruebas
 
@@ -43,11 +44,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 14 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias y el editor de configuración.
+Hay 17 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración y los usuarios de Tomcat.
 
 ## Pendiente
 
-Los MVP de las fases 2 y 3 están hechos. Lo siguiente es la pantalla de usuarios y roles de Tomcat, sobre el editor. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Los MVP de las fases 2 y 3 están hechos. Ya está la pantalla de usuarios y roles de Tomcat. Lo siguiente es el formulario de puertos y memoria. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -96,7 +97,8 @@ MVP:
 
 Después del MVP:
 
-- [ ] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
+- [x] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
+- [ ] Guardar las claves de Tomcat con hash (`CredentialHandler`) y poder cambiarlas también en ese caso
 - [ ] Editar puertos y memoria de una instancia con un formulario
 - [ ] Variables de entorno y secretos por instancia o app, sin editar archivos a mano
 - [ ] Probar la configuración con `bin/configtest` y resumir errores y avisos

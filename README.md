@@ -54,6 +54,19 @@ En *Editar → Opciones avanzadas → Acceso al Manager* hay dos opciones:
 - **Configurar automáticamente:** el panel agrega su usuario `tomcat-panel` a `conf/tomcat-users.xml`, junto con los roles que falten. Antes guarda una copia como `tomcat-users.xml.panel-FECHA.bak`. Si el usuario ya existía, solo cambia su clave. Hay que reiniciar Tomcat para que lo tome, y el usuario del panel necesita permiso para escribir ese archivo.
 - **Escribir un usuario propio** que ya tenga el rol `manager-jmx`.
 
+## Usuarios de Tomcat
+
+En la pestaña *Usuarios* están los usuarios de `conf/tomcat-users.xml` y sus roles. Se pueden agregar, editar y quitar sin tocar el XML:
+
+- Los roles de Tomcat (`manager-gui`, `manager-script`, `manager-jmx`, `manager-status`, `admin-gui` y `admin-script`) se marcan con casillas. Los roles propios de las apps se escriben aparte.
+- Al editar un usuario, la clave vacía significa que no cambia. Se conservan los demás atributos, como `fullName`.
+- El panel cambia solo la línea de ese usuario y declara los roles nuevos junto a los demás. Los comentarios y lo escrito a mano no se tocan.
+- Cada cambio pasa por el mismo proceso que el editor: validación, respaldo en el historial y rechazo si el archivo cambió mientras tanto.
+- Tomcat vuelve a leer los usuarios en unos segundos, sin reiniciar.
+- El usuario con el que el panel lee las sesiones (`tomcat-panel` o el que configuraste) aparece protegido.
+- Si un usuario tiene `manager-gui` junto con `manager-script` o `manager-jmx`, el panel avisa: Tomcat recomienda separarlos.
+- Si el `Realm` de `server.xml` guarda las claves con hash (`CredentialHandler`), por ahora solo se pueden cambiar los roles. Las claves se cambian en la pestaña *Archivos*.
+
 ## Editar archivos de configuración
 
 En la pestaña *Archivos* de cada instancia se pueden editar:
@@ -181,4 +194,5 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/provision.rs`: crear instancias y el usuario del panel en `tomcat-users.xml`
 - `src/sessions.rs`: leer sesiones con el proxy JMX del Manager
 - `src/confedit.rs`: editor de archivos de configuración
+- `src/users.rs`: usuarios y roles de `tomcat-users.xml`
 - `web/`: interfaz

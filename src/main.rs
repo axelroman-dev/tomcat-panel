@@ -3,6 +3,7 @@ mod deploy;
 mod provision;
 mod sessions;
 mod tomcat;
+mod users;
 mod versions;
 
 use argon2::{
@@ -957,6 +958,60 @@ async fn conf_save(State(app): State<Shared>, Path(id): Path<String>, Json(b): J
     }
 }
 
+// ---------- Usuarios de Tomcat ----------
+
+async fn list_users(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let listing = users::list(&inst)?;
+    let roles: HashMap<&str, &str> = users::KNOWN_ROLES.iter().copied().collect();
+    Ok(Json(json!({ "list": listing, "role_help": roles, "running": tomcat::is_running(&inst).await })))
+}
+
+#[derive(Deserialize)]
+struct UserChange {
+    #[serde(default)]
+    original: String,
+    username: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    roles: Vec<String>,
+    version: String,
+    #[serde(default)]
+    remove: bool,
+}
+
+/// Agrega, edita o quita un usuario. Se guarda con el editor: valida, respalda y no pisa cambios.
+async fn change_user(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<UserChange>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !b.password.is_empty() && users::list(&inst).is_ok_and(|l| l.hashed) {
+        return Err("Este Tomcat guarda las claves con hash (CredentialHandler en server.xml) y el panel todavía no sabe generarlas. Cambia la clave en la pestaña Archivos.".to_string().into());
+    }
+    let text = confedit::open(&inst, users::FILE)?.text;
+    let (action, new_text) = if b.remove {
+        (format!("Quitar usuario de Tomcat {}", b.original), users::remove(&inst, &text, &b.original)?)
+    } else {
+        let change = users::Change { original: b.original.clone(), username: b.username.clone(), password: b.password.clone(), roles: b.roles.clone() };
+        let verb = if b.original.is_empty() { "Agregar" } else { "Editar" };
+        (format!("{verb} usuario de Tomcat {}", b.username.trim()), users::apply(&inst, &text, &change)?)
+    };
+    match confedit::save(&inst, users::FILE, &new_text, &b.version) {
+        Ok(saved) => {
+            let detail = saved.backup.map(|s| format!("Respaldo {s}")).unwrap_or_default();
+            app.log_action(&inst.name, &action, "ok", &detail);
+            Ok(Json(json!({ "warnings": saved.warnings, "running": tomcat::is_running(&inst).await })))
+        }
+        Err(e) if e == "CONFLICT" => Err(Fail(
+            StatusCode::CONFLICT,
+            "tomcat-users.xml cambió en disco desde que abriste la lista. Recárgala y vuelve a intentarlo.".into(),
+        )),
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
 // ---------- Logs ----------
 
 fn log_files(inst: &Instance) -> Vec<String> {
@@ -1177,6 +1232,7 @@ async fn main() {
         .route("/instances/{id}/conf", get(conf_files))
         .route("/instances/{id}/conf/file", get(conf_open).put(conf_save))
         .route("/instances/{id}/conf/backup", get(conf_backup))
+        .route("/instances/{id}/users", get(list_users).put(change_user))
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()

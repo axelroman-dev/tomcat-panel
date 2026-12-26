@@ -270,8 +270,11 @@ function select(id, draw = true) {
   $('#log-file').replaceChildren();
   $('#log-filter').value = '';
   resetConf();
+  usersFor = null;
+  $('#users-rows').replaceChildren();
   if (draw) render();
   if (tabNow() === 'conf' && current) loadConfFiles();
+  if (tabNow() === 'users' && current) loadUsers();
 }
 
 const act = attempt(async (what) => {
@@ -551,7 +554,7 @@ createForm.addEventListener('submit', async (e) => {
 
 // ---------- Pestañas ----------
 
-const TABS = ['apps', 'console', 'conf'];
+const TABS = ['apps', 'console', 'users', 'conf'];
 const tabNow = () => TABS.find((t) => $(`#tab-${t}`).getAttribute('aria-selected') === 'true');
 
 function showTab(name) {
@@ -563,6 +566,7 @@ function showTab(name) {
   }
   if (name === 'console' && follow) log.scrollTop = log.scrollHeight;
   if (name === 'conf' && confFor !== current) loadConfFiles();
+  if (name === 'users' && usersFor !== current) loadUsers();
 }
 for (const t of TABS) $(`#tab-${t}`).onclick = () => showTab(t);
 $('.tabs').addEventListener('keydown', (e) => {
@@ -633,6 +637,106 @@ $('#log-filter').oninput = (e) => {
   for (const line of log.children) line.hidden = !!f && !line.textContent.toLowerCase().includes(f);
   if (follow) log.scrollTop = log.scrollHeight;
 };
+
+// ---------- Usuarios de Tomcat ----------
+
+let usersFor = null, users = null;
+
+const loadUsers = attempt(async () => {
+  const id = current;
+  usersFor = id;
+  let data;
+  try {
+    data = await api(`/instances/${id}/users`);
+  } catch (e) {
+    if (id !== current) return;
+    users = null;
+    $('#user-add').disabled = true;
+    $('#users-rows').replaceChildren(el('tr', {}, el('td', { colSpan: 3, className: 'form-error', textContent: e.message })));
+    return;
+  }
+  if (id !== current) return;
+  users = data;
+  const l = data.list;
+  const note = $('#users-note');
+  note.hidden = l.writable && !l.hashed;
+  note.textContent = !l.writable ? 'El usuario con el que corre el panel no puede escribir conf/tomcat-users.xml.'
+    : l.hashed ? 'Este Tomcat guarda las claves con hash. Puedes cambiar roles, pero las claves por ahora se cambian en la pestaña Archivos.' : '';
+  $('#user-add').disabled = !l.writable || l.hashed;
+  $('#users-rows').replaceChildren(...(l.users.length ? l.users.map((u) => {
+    const actions = el('td', { className: 'row-actions' });
+    if (u.protected) actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
+    else if (l.writable) actions.append(
+      el('button', { textContent: 'Editar', onclick: () => openUser(u) }),
+      el('button', { className: 'danger', textContent: 'Quitar', onclick: () => removeUser(u) }));
+    return el('tr', {},
+      el('td', {}, el('strong', { textContent: u.username })),
+      el('td', {}, u.roles.length ? el('div', { className: 'chips' }, ...u.roles.map((r) => el('span', { className: 'chip', textContent: r, title: data.role_help[r] ?? '' })))
+        : el('span', { className: 'muted', textContent: 'Sin roles' })),
+      actions);
+  }) : [el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'No hay usuarios.' }))]));
+});
+
+const userForm = $('#user-form');
+let userEditing = null;
+
+function openUser(u) {
+  userEditing = u;
+  userForm.reset();
+  userForm.querySelector('.form-error').textContent = '';
+  userForm.querySelector('h3').textContent = u ? `Editar ${u.username}` : 'Agregar usuario';
+  userForm.elements.username.value = u?.username ?? '';
+  userForm.elements.password.required = !u;
+  userForm.elements.password.placeholder = u ? 'Sin cambios' : '';
+  $('#user-password-hint').textContent = u ? 'Déjala vacía para no cambiarla.' : 'Se guarda tal cual en conf/tomcat-users.xml.';
+  const known = Object.keys(users.role_help);
+  const all = users.list.roles;
+  $('#user-roles').replaceChildren(...all.map((r) => el('label', {},
+    el('input', { type: 'checkbox', value: r, checked: !!u?.roles.includes(r), onchange: checkMix }),
+    r, el('small', { textContent: users.role_help[r] ?? (known.includes(r) ? '' : 'Rol de tus apps') }))));
+  userForm.elements.extra.value = (u?.roles ?? []).filter((r) => !all.includes(r)).join(', ');
+  checkMix();
+  $('#user-dialog').showModal();
+}
+$('#user-add').onclick = () => openUser(null);
+
+function chosenRoles() {
+  const boxes = [...$('#user-roles').querySelectorAll('input:checked')].map((b) => b.value);
+  const extra = userForm.elements.extra.value.split(',').map((r) => r.trim()).filter(Boolean);
+  return [...new Set([...boxes, ...extra])];
+}
+
+function checkMix() {
+  const r = chosenRoles();
+  $('#user-mix').hidden = !(r.includes('manager-gui') && (r.includes('manager-script') || r.includes('manager-jmx')));
+}
+userForm.elements.extra.oninput = checkMix;
+
+async function saveUser(body) {
+  const r = await api(`/instances/${current}/users`, 'PUT', { ...body, version: users.list.version });
+  await loadUsers();
+  if (conf?.file.path === 'conf/tomcat-users.xml' && !dirty()) openConf(conf.file.path, false);
+  toast(['Guardado.', ...r.warnings, r.running ? 'Tomcat lo toma en unos segundos.' : 'Se aplicará cuando inicies Tomcat.'].join(' '));
+}
+
+userForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = userForm.querySelector('.form-error'), button = userForm.querySelector('.primary');
+  error.textContent = '';
+  button.disabled = true;
+  try {
+    await saveUser({ original: userEditing?.username ?? '', username: userForm.elements.username.value, password: userForm.elements.password.value, roles: chosenRoles() });
+    $('#user-dialog').close();
+  } catch (err) {
+    error.textContent = err.message;
+  }
+  button.disabled = false;
+});
+
+const removeUser = attempt(async (u) => {
+  if (!(await ask(`¿Quitar el usuario ${u.username}?`, ['No podrá entrar a las apps ni al Manager con ese usuario. El archivo anterior queda en el historial de la pestaña Archivos.'], 'Quitar', 'danger solid'))) return;
+  await saveUser({ original: u.username, username: u.username, remove: true });
+});
 
 // ---------- Archivos de configuración ----------
 

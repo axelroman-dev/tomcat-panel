@@ -60,6 +60,7 @@
     <div class="tabs" role="tablist" aria-label="Secciones de la instancia">
       <button role="tab" id="tab-apps" aria-controls="apps-panel" aria-selected="true">Aplicaciones</button>
       <button role="tab" id="tab-console" aria-controls="console-panel" aria-selected="false" tabindex="-1">Consola</button>
+      <button role="tab" id="tab-users" aria-controls="users-panel" aria-selected="false" tabindex="-1">Usuarios</button>
       <button role="tab" id="tab-conf" aria-controls="conf-panel" aria-selected="false" tabindex="-1">Archivos</button>
     </div>
 
@@ -84,6 +85,20 @@
       </div>
       <div id="log" class="log" tabindex="0" aria-label="Salida del log"></div>
       <button id="log-bottom" class="log-bottom" hidden>Ir a lo más reciente</button>
+    </section>
+
+    <section id="users-panel" class="users" role="tabpanel" aria-labelledby="tab-users" hidden>
+      <div class="section-head">
+        <p id="users-hint" class="muted grow">Usuarios de conf/tomcat-users.xml. Tomcat los vuelve a leer en unos segundos, sin reiniciar.</p>
+        <button id="user-add" class="primary">Agregar usuario</button>
+      </div>
+      <p id="users-note" class="notice warn" hidden></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Usuario</th><th>Roles</th><th><span class="sr">Acciones</span></th></tr></thead>
+          <tbody id="users-rows"></tbody>
+        </table>
+      </div>
     </section>
 
     <section id="conf-panel" class="conf" role="tabpanel" aria-labelledby="tab-conf" hidden>
@@ -204,6 +219,27 @@
     <tbody id="installed-rows"></tbody>
   </table></div>
   <div class="buttons"><button data-close>Cerrar</button></div>
+</dialog>
+
+<dialog id="user-dialog">
+  <form id="user-form">
+    <h3></h3>
+    <label>Usuario <input name="username" required autocomplete="off" spellcheck="false"></label>
+    <label>Clave <input name="password" type="password" autocomplete="new-password">
+      <small id="user-password-hint"></small></label>
+    <fieldset class="group">
+      <legend>Roles</legend>
+      <div id="user-roles" class="roles"></div>
+      <label>Otros roles <input name="extra" placeholder="ventas, admin-app" autocomplete="off" spellcheck="false">
+        <small>Roles propios de tus apps, separados por comas.</small></label>
+    </fieldset>
+    <p id="user-mix" class="notice warn" hidden>Tomcat recomienda no dar manager-gui junto con manager-script o manager-jmx al mismo usuario: una página maliciosa podría usar su sesión del navegador para llamar a la API. Mejor usa dos usuarios.</p>
+    <p class="form-error" role="alert"></p>
+    <div class="buttons">
+      <button type="button" data-close>Cancelar</button>
+      <button class="primary">Guardar</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="diff-dialog" class="wide">

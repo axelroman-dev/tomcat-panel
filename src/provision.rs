@@ -59,7 +59,7 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Cambia valores de atributos por posición, de atrás hacia adelante, sin tocar el resto del archivo.
-fn replace_ranges(text: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+pub fn replace_ranges(text: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
     edits.sort_by_key(|e| std::cmp::Reverse(e.0.start));
     let mut out = text.to_string();
     for (range, value) in edits {
@@ -108,7 +108,7 @@ fn adapt_server_xml(text: &str, http: u16, shutdown: u16) -> Result<String, Stri
     Ok(replace_ranges(text, edits))
 }
 
-fn xml_escape(s: &str) -> String {
+pub fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -224,7 +224,7 @@ fn with_panel_user(text: &str, password: &str) -> Result<String, String> {
     insert_before_close(text, &add)
 }
 
-fn insert_before_close(text: &str, add: &str) -> Result<String, String> {
+pub fn insert_before_close(text: &str, add: &str) -> Result<String, String> {
     let at = text.rfind("</tomcat-users>").ok_or("tomcat-users.xml no tiene </tomcat-users>.")?;
     Ok(format!("{}{}\n{}", &text[..at], add.trim_end(), &text[at..]))
 }
