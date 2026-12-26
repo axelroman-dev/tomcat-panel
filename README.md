@@ -132,6 +132,10 @@ Si la app no encuentra el archivo, el error dice qué ruta busca. Tiene que coin
 
 Cada instancia necesita puertos propios en `conf/server.xml`, incluido el de apagado (8005). El panel avisa si dos comparten alguno.
 
+## Consola
+
+La pestaña *Consola* muestra los logs de la instancia en vivo. Primero se elige el tipo de log: la consola de Tomcat, `catalina`, los errores de las apps (`localhost`), los accesos, el Manager… Si ese tipo rota por día, aparece una segunda lista con las fechas, con la más reciente primero. El filtro deja ver solo las líneas que contienen un texto, y los errores y avisos se marcan en color.
+
 ## Cómo despliega un WAR
 
 1. Sube el archivo y lo revisa, sin tocar Tomcat.

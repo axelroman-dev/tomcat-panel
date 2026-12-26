@@ -21,12 +21,12 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Detección            | Encuentra los Tomcat encendidos por su proceso, aunque se hayan iniciado fuera del panel. Muestra PID, memoria y tiempo encendido                       |
 | Control              | Iniciar, detener, reiniciar y forzar cierre. Tomcat sigue encendido aunque se cierre el panel. Una sola operación a la vez por instancia                |
 | Seguridad al iniciar | Revisa antes si los puertos están ocupados y espera a que Tomcat responda                                                                               |
-| Consola              | Logs en vivo, cambio de archivo, filtro y colores para errores y avisos                                                                                 |
+| Consola              | Logs en vivo, filtro y colores para errores y avisos. Se elige el tipo de log y, si rota por día, la fecha                                                |
 | Despliegue de WAR    | Sube y revisa el archivo, pide confirmación, respalda la versión actual, despliega y comprueba que la app responda. Detecta si la app falló al iniciar  |
 | Vuelta atrás         | Botón para volver a la versión anterior y menú para restaurar cualquiera de los últimos 5 respaldos                                                     |
 | Avisos               | Puertos repetidos entre instancias, WAR de otra versión de Tomcat (`javax` o `jakarta`) y puertos usados por un programa desconocido                    |
 | Acceso               | Contraseña con Argon2, sesión de 12 horas, protección CSRF y `--reset-password`                                                                         |
-| Historial            | Registra cada acción con fecha y resultado                                                                                                              |
+| Historial            | Registra cada acción con fecha y resultado; se filtra por instancia, resultado y texto                                                                  |
 | Interfaz             | Funciona en escritorio y móvil, con tema claro y oscuro                                                                                                 |
 | Documentación        | README con uso, varias instancias, túnel SSH y servicio de `systemd`                                                                                    |
 | Sesiones | Cuenta las sesiones activas de cada app y muestra el usuario, el inicio y la última actividad de cada una, con el Manager de Tomcat (rol manager-jmx) |

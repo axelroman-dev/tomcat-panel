@@ -229,6 +229,13 @@ function renderDetail(i) {
   }
 }
 
+const opStart = {};
+function elapsedText(id) {
+  const s = Math.max(0, Math.round((Date.now() - (opStart[id] ?? Date.now())) / 1000));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+setInterval(() => { const e = $('#op-elapsed'); if (e && current) e.textContent = elapsedText(current); }, 1000);
+
 function renderOp(i) {
   const box = $('#op'), op = i.op;
   if (op?.running) delete dismissed[i.id];
@@ -239,11 +246,18 @@ function renderOp(i) {
   box.hidden = false;
   box.className = `op ${op.running ? 'busy' : op.outcome}`;
   const last = op.steps.length - 1;
-  const parts = [el('strong', { textContent: op.kind })];
+  const parts = [];
   if (op.running) {
-    parts.push(el('ol', {}, ...op.steps.map((s, n) =>
-      el('li', { textContent: s, className: n === last ? 'now' : 'done' }))));
+    // Desde cuándo corre, para que se vea que avanza aunque un paso tarde.
+    opStart[i.id] ??= Date.now();
+    parts.push(el('div', { className: 'op-head' }, el('span', { className: 'spinner', role: 'status', ariaLabel: 'Trabajando' }),
+      el('strong', { textContent: op.kind }), el('span', { className: 'elapsed', id: 'op-elapsed', textContent: elapsedText(i.id) })));
+    parts.push(el('ol', {}, ...op.steps.map((s, n) => n === last
+      ? el('li', { className: 'now' }, s, el('span', { className: 'spinner', ariaHidden: 'true' }))
+      : el('li', { textContent: s, className: 'done' }))));
   } else {
+    delete opStart[i.id];
+    parts.push(el('strong', { textContent: op.kind }));
     parts.push(el('p', { textContent: op.message }));
     const row = el('div', { className: 'op-buttons' });
     if (op.rollback && op.outcome !== 'ok') {
@@ -268,7 +282,8 @@ function select(id, draw = true) {
   appsKey = '';
   closeLog();
   $('#apps').replaceChildren();
-  $('#log-file').replaceChildren();
+  $('#log-type').replaceChildren();
+  $('#log-date').replaceChildren();
   $('#log-filter').value = '';
   resetConf();
   usersFor = null;
@@ -760,14 +775,66 @@ $('.tabs').addEventListener('keydown', (e) => {
 const log = $('#log');
 let follow = true;
 
+// Los logs de Tomcat rotan por día (catalina.2026-12-26.log): se elige el tipo y,
+// si hace falta, la fecha, en vez de una lista larga con todos los archivos.
+const LOG_NAMES = {
+  'panel-console.log': 'Consola de Tomcat',
+  'catalina.out': 'Consola de Tomcat (catalina.out)',
+  catalina: 'Tomcat (catalina)',
+  localhost: 'Errores de las apps (localhost)',
+  localhost_access_log: 'Accesos (localhost_access_log)',
+  manager: 'Manager',
+  'host-manager': 'Host Manager',
+};
+function logKind(file) {
+  const m = file.match(/^(.*?)[._-]?(\d{4}-\d{2}-\d{2})(.*)$/);
+  if (!m) return { type: file, date: null };
+  return { type: m[1] + (m[3] && m[3] !== '.log' && m[3] !== '.txt' ? m[3] : ''), date: m[2] };
+}
+let logGroups = new Map();  // tipo -> [{ file, date }], la fecha más nueva primero
+const logFile = () => {
+  const list = logGroups.get($('#log-type').value) ?? [];
+  return list.length > 1 ? $('#log-date').value : list[0]?.file ?? '';
+};
+const dayText = (d) => {
+  const today = new Date().toISOString().slice(0, 10);
+  const when = new Date(`${d}T12:00:00`).toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  return d === today ? `Hoy (${when})` : when;
+};
+function fillLogDates(keep) {
+  const list = logGroups.get($('#log-type').value) ?? [];
+  const pick = $('#log-date');
+  pick.replaceChildren(...list.map((f) => el('option', { value: f.file, textContent: f.date ? dayText(f.date) : f.file })));
+  pick.hidden = list.length < 2;
+  if (keep && list.some((f) => f.file === keep)) pick.value = keep;
+}
+
 const loadLogFiles = attempt(async (id) => {
   const data = await api(`/instances/${id}/logs`);
   if (id !== current) return;
-  const pick = $('#log-file'), before = pick.value;
-  pick.replaceChildren(...data.files.map((f) => el('option', { value: f, textContent: f })));
-  pick.value = data.files.includes(before) && stream ? before : data.default ?? '';
-  if (!pick.value) log.replaceChildren(el('div', { className: 'muted', textContent: 'Todavía no hay logs. Aparecerán cuando inicies Tomcat.' }));
-  else if (!stream || pick.value !== before) openLog();
+  const before = logFile();
+  logGroups = new Map();
+  for (const file of data.files) {
+    const { type, date } = logKind(file);
+    if (!logGroups.has(type)) logGroups.set(type, []);
+    logGroups.get(type).push({ file, date });
+  }
+  for (const list of logGroups.values()) list.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+  // Primero el log principal, después los de Tomcat en orden conocido, y el resto.
+  const order = Object.keys(LOG_NAMES);
+  const types = [...logGroups.keys()].sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+  const want = data.files.includes(before) && stream ? before : data.default ?? '';
+  $('#log-type').replaceChildren(...types.map((t) => {
+    const n = logGroups.get(t).length;
+    return el('option', { value: t, textContent: `${LOG_NAMES[t] ?? t}${n > 1 ? ` · ${n} días` : ''}` });
+  }));
+  if (want) $('#log-type').value = logKind(want).type;
+  fillLogDates(want);
+  if (!logFile()) log.replaceChildren(el('div', { className: 'muted', textContent: 'Todavía no hay logs. Aparecerán cuando inicies Tomcat.' }));
+  else if (!stream || logFile() !== before) openLog();
 });
 
 function closeLog() {
@@ -778,7 +845,7 @@ function closeLog() {
 
 function openLog() {
   closeLog();
-  const file = $('#log-file').value;
+  const file = logFile();
   if (!file) return;
   follow = true;
   stream = new EventSource(`/api/instances/${current}/logs/stream?file=${encodeURIComponent(file)}`);
@@ -808,7 +875,8 @@ log.addEventListener('scroll', () => {
   $('#log-bottom').hidden = follow;
 });
 $('#log-bottom').onclick = () => { log.scrollTop = log.scrollHeight; };
-$('#log-file').onchange = openLog;
+$('#log-type').onchange = () => { fillLogDates(); openLog(); };
+$('#log-date').onchange = openLog;
 $('#log-clear').onclick = () => log.replaceChildren();
 $('#log-filter').oninput = (e) => {
   const f = e.target.value.toLowerCase();
@@ -1630,14 +1698,30 @@ $('#remove').onclick = attempt(async () => {
   else if (i.owned) toast('Su carpeta sigue guardada: puedes volver a agregarla desde Agregar instancia → Recuperar.');
 });
 
-$('#audit').onclick = attempt(async () => {
-  const rows = await api('/audit');
+let auditRows = [];
+function renderAudit() {
   const names = { ok: 'Correcto', warn: 'Con aviso', error: 'Error' };
-  $('#audit-rows').replaceChildren(...rows.map((r) => el('tr', {},
+  const inst = $('#audit-instance').value, result = $('#audit-result').value, q = $('#audit-filter').value.toLowerCase();
+  const shown = auditRows.filter((r) => (!inst || r.instance === inst) && (!result || r.result === result)
+    && (!q || `${r.time} ${r.instance} ${r.action} ${r.detail}`.toLowerCase().includes(q)));
+  $('#audit-count').textContent = shown.length === auditRows.length ? `${auditRows.length} eventos.` : `${shown.length} de ${auditRows.length} eventos.`;
+  $('#audit-rows').replaceChildren(...(shown.length ? shown.map((r) => el('tr', {},
     el('td', { textContent: r.time }), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
-    el('td', { className: r.result }, names[r.result] ?? r.result, r.detail ? el('small', { textContent: r.detail }) : null))));
+    el('td', { className: r.result }, names[r.result] ?? r.result, r.detail ? el('small', { textContent: r.detail }) : null)))
+    : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Ningún evento coincide.' }))]));
+}
+$('#audit').onclick = attempt(async () => {
+  auditRows = await api('/audit');
+  const names = [...new Set(auditRows.map((r) => r.instance).filter(Boolean))].sort();
+  const keep = $('#audit-instance').value;
+  $('#audit-instance').replaceChildren(el('option', { value: '', textContent: 'Todas las instancias' }),
+    ...names.map((n) => el('option', { value: n, textContent: n })));
+  $('#audit-instance').value = names.includes(keep) ? keep : '';
+  renderAudit();
   $('#audit-dialog').showModal();
 });
+for (const id of ['#audit-instance', '#audit-result']) $(id).onchange = renderAudit;
+$('#audit-filter').oninput = renderAudit;
 
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
 

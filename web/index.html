@@ -80,7 +80,8 @@
 
     <section id="console-panel" class="console" role="tabpanel" aria-labelledby="tab-console" hidden>
       <div class="section-head">
-        <select id="log-file" aria-label="Archivo de log"></select>
+        <select id="log-type" aria-label="Tipo de log"></select>
+        <select id="log-date" aria-label="Fecha del log" hidden></select>
         <input id="log-filter" type="search" placeholder="Filtrar líneas" aria-label="Filtrar líneas">
         <button id="log-clear">Limpiar vista</button>
       </div>
@@ -434,8 +435,19 @@
   </div>
 </dialog>
 
-<dialog id="audit-dialog" class="wide">
-  <h3>Historial</h3>
+<dialog id="audit-dialog" class="wide tall">
+  <div class="section-head">
+    <h3 class="grow">Historial</h3>
+    <select id="audit-instance" aria-label="Instancia"></select>
+    <select id="audit-result" aria-label="Resultado">
+      <option value="">Todos los resultados</option>
+      <option value="ok">Correctos</option>
+      <option value="warn">Con aviso</option>
+      <option value="error">Errores</option>
+    </select>
+    <input id="audit-filter" type="search" placeholder="Buscar" aria-label="Buscar en el historial">
+  </div>
+  <p id="audit-count" class="hint"></p>
   <div class="table-wrap"><table>
     <thead><tr><th>Fecha</th><th>Instancia</th><th>Acción</th><th>Resultado</th></tr></thead>
     <tbody id="audit-rows"></tbody>

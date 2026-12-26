@@ -104,6 +104,15 @@ nav { display: grid; gap: 2px; align-content: start; overflow-y: auto; }
 .op ol { margin: 0; padding-left: 22px; }
 .op .done { color: var(--muted); }
 .op .now { font-weight: 600; }
+.op-head { display: flex; align-items: center; gap: 10px; width: 100%; }
+.op-head .elapsed { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; margin-left: auto; }
+.spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent); border-top-color: var(--accent); animation: spin 0.8s linear infinite; flex: none; }
+.op li.now .spinner { display: inline-block; width: 12px; height: 12px; margin-left: 8px; vertical-align: -1px; }
+.op.busy { position: relative; overflow: hidden; }
+.op.busy::after { content: ""; position: absolute; left: 0; bottom: 0; height: 3px; width: 35%; background: var(--accent); border-radius: 3px; animation: slide 1.4s ease-in-out infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) { .spinner, .op.busy::after { animation-duration: 3s; } }
 .op progress { width: 100%; accent-color: var(--accent); }
 .op-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .op-buttons .link:first-child { padding-left: 0; }
@@ -192,6 +201,10 @@ td.error { color: var(--error); } td.warn { color: var(--warn); } td.ok { color:
 
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); width: min(520px, calc(100vw - 32px)); padding: 22px; }
 dialog.wide { width: min(860px, calc(100vw - 32px)); }
+dialog.tall[open] { width: min(1100px, calc(100vw - 32px)); height: min(88vh, 1000px); display: flex; flex-direction: column; gap: 10px; }
+dialog.tall .table-wrap { flex: 1; min-height: 0; }
+dialog.tall .section-head { flex-wrap: wrap; }
+dialog.tall .buttons { margin-top: 0; }
 dialog::backdrop { background: rgb(0 0 0 / 0.6); }
 dialog form, .ask-body, details[open] { display: grid; gap: 14px; }
 dialog summary { cursor: pointer; color: var(--accent); }
