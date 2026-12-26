@@ -33,7 +33,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, crea instancias con puertos libres y configura el usuario del panel en `tomcat-users.xml` |
 | Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio |
 | Usuarios de Tomcat | Agrega, edita y quita usuarios de `tomcat-users.xml` con casillas para los roles, sin reiniciar y sin tocar el resto del archivo |
-| Reiniciar y quitar apps | Recarga una sola app con el Manager sin reiniciar Tomcat, y quita apps a un respaldo que se puede restaurar desde la lista |
+| Reiniciar y quitar apps | Recarga una sola app con el Manager sin reiniciar Tomcat, y quita apps a un respaldo que se puede restaurar desde *Quitadas*, o las borra para siempre. Al registrar un Tomcat, crea el usuario del Manager en el mismo paso |
 | Ajustes de la instancia | Una pestaña con nombre, carpetas, servicio, puertos de `server.xml` sin repetirlos con otras instancias, memoria y opciones de Java, y acceso al Manager. *Archivos* abre en solo lectura y la edición avanzada sigue las mismas reglas |
 
 ## Pruebas
@@ -125,7 +125,7 @@ Después del MVP:
 ### Fase 5: apps sin reiniciar Tomcat
 
 - [x] Recargar una sola app con el Manager de Tomcat
-- [x] Quitar una app con confirmación, a un respaldo que se puede restaurar
+- [x] Quitar una app con confirmación, a un respaldo que se puede restaurar desde *Quitadas*, o borrarla para siempre
 - [ ] Detener e iniciar una sola app con el Manager de Tomcat
 - [ ] Desplegar sin detener Tomcat, para no cortar las otras apps
 - [ ] Historial de despliegues por app: quién, qué versión y cuándo, con volver atrás

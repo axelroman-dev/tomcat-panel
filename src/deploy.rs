@@ -186,10 +186,26 @@ async fn move_app(app: &str, from: &Path, to: &Path) -> Result<bool, String> {
 }
 
 /// Quita una app moviendo su WAR y su carpeta a un respaldo, que se puede restaurar.
-/// Con Tomcat encendido, Tomcat la descarga solo al ver que ya no está.
-pub async fn remove(inst: &Instance, app: &str) -> Result<String, String> {
+/// Con `forever`, borra la app y todos sus respaldos. Con Tomcat encendido, Tomcat la
+/// descarga solo al ver que ya no está.
+pub async fn remove(inst: &Instance, app: &str, forever: bool) -> Result<Option<String>, String> {
     check_not_protected(app)?;
     let app_base = inst.server_xml()?.app_base;
+    if forever {
+        let (war, dir) = (app_base.join(format!("{app}.war")), app_base.join(app));
+        if !war.exists() && !dir.exists() {
+            return Err(format!("La app {app} ya no está en la instancia."));
+        }
+        // Primero el WAR: sin él, Tomcat no la vuelve a desplegar aunque la carpeta falle.
+        if war.exists() {
+            fs::remove_file(&war).map_err(|e| format!("No pude borrar {}: {e}. La app no se quitó.", war.display()))?;
+        }
+        if dir.exists() {
+            fs::remove_dir_all(&dir).map_err(|e| format!("Borré el WAR, pero no la carpeta {}: {e}", dir.display()))?;
+        }
+        let _ = fs::remove_dir_all(backups_dir(inst, app));
+        return Ok(None);
+    }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let backup = backups_dir(inst, app).join(&stamp);
     fs::create_dir_all(&backup).map_err(|e| format!("No pude crear el respaldo: {e}"))?;
@@ -207,7 +223,20 @@ pub async fn remove(inst: &Instance, app: &str) -> Result<String, String> {
     for old in list_backups(inst, app).into_iter().skip(KEEP_BACKUPS) {
         let _ = fs::remove_dir_all(backups_dir(inst, app).join(old));
     }
-    Ok(stamp)
+    Ok(Some(stamp))
+}
+
+/// Borra los respaldos de una app quitada. Una app que sigue instalada no se toca.
+pub fn purge(inst: &Instance, app: &str) -> Result<(), String> {
+    let app_base = inst.server_xml()?.app_base;
+    if app_base.join(format!("{app}.war")).exists() || app_base.join(app).exists() {
+        return Err(format!("{app} sigue instalada: quítala primero."));
+    }
+    let dir = backups_dir(inst, app);
+    if !dir.is_dir() {
+        return Err("Esa app ya no tiene respaldos.".into());
+    }
+    fs::remove_dir_all(&dir).map_err(|e| format!("No pude borrar los respaldos: {e}"))
 }
 
 pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source) -> Result<Health, String> {

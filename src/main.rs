@@ -20,7 +20,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use futures_util::StreamExt;
@@ -602,6 +602,8 @@ async fn confirm(State(app): State<Shared>, Path((id, token)): Path<(String, Str
 #[derive(Deserialize)]
 struct AppQuery {
     app: String,
+    #[serde(default)]
+    forever: bool,
 }
 
 /// Quita una app: va a un respaldo y se puede restaurar desde la lista.
@@ -613,11 +615,31 @@ async fn remove_app(State(app): State<Shared>, Path(id): Path<String>, Query(q):
     if app.ops.lock().unwrap().get(&id).is_some_and(|o| o.running) {
         return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
     }
-    let action = format!("Quitar {}", q.app);
-    match deploy::remove(&inst, &q.app).await {
+    let action = format!("{} {}", if q.forever { "Borrar para siempre" } else { "Quitar" }, q.app);
+    match deploy::remove(&inst, &q.app, q.forever).await {
         Ok(stamp) => {
-            app.log_action(&inst.name, &action, "ok", &format!("Respaldo {stamp}"));
+            let detail = stamp.as_ref().map(|s| format!("Respaldo {s}")).unwrap_or_else(|| "Sin respaldo".into());
+            app.log_action(&inst.name, &action, "ok", &detail);
             Ok(Json(json!({ "backup": stamp, "running": tomcat::is_running(&inst).await })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
+/// Borra los respaldos de una app quitada: ya no se podrá restaurar.
+async fn purge_app(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&q.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    let action = format!("Borrar respaldos de {}", q.app);
+    match deploy::purge(&inst, &q.app) {
+        Ok(()) => {
+            app.log_action(&inst.name, &action, "ok", "");
+            Ok(Json(json!({ "ok": true })))
         }
         Err(e) => {
             app.log_action(&inst.name, &action, "error", &e);
@@ -1403,6 +1425,7 @@ async fn main() {
         .route("/instances/{id}/action/{what}", post(action))
         .route("/instances/{id}/apps", get(apps).delete(remove_app))
         .route("/instances/{id}/apps/reload", post(reload_app))
+        .route("/instances/{id}/apps/backups", delete(purge_app))
         .route("/instances/{id}/upload", put(upload))
         .route("/instances/{id}/upload/{token}", post(confirm).delete(discard))
         .route("/instances/{id}/restore", post(restore))

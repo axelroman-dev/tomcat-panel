@@ -67,6 +67,7 @@
     <section id="apps-panel" class="apps" role="tabpanel" aria-labelledby="tab-apps">
       <div class="section-head">
         <p id="apps-hint" class="muted grow"></p>
+        <button id="removed-apps" class="link" hidden></button>
         <button id="new-war">Subir WAR nuevo</button>
       </div>
       <div class="table-wrap">
@@ -191,6 +192,10 @@
     <h3></h3>
     <label>Nombre <input name="name" required placeholder="Producción"></label>
     <label>Carpeta de Tomcat (CATALINA_HOME) <input name="home" required placeholder="/opt/tomcat o C:\tomcat"></label>
+    <div id="auto-manager-row">
+      <label class="check"><input type="checkbox" id="auto-manager" checked> Configurar el acceso al Manager</label>
+      <small>El panel crea su usuario tomcat-panel en conf/tomcat-users.xml, con una clave aleatoria, y guarda antes una copia del archivo. Sirve para ver las sesiones y reiniciar apps. Si Tomcat está encendido, hay que reiniciarlo una vez.</small>
+    </div>
     <details>
       <summary>Opciones avanzadas</summary>
       <label>Carpeta de la instancia (CATALINA_BASE)
@@ -321,6 +326,18 @@
     <tbody id="conf-history-rows"></tbody>
   </table></div>
   <div class="buttons"><button data-close>Cerrar</button></div>
+</dialog>
+
+<dialog id="removed-dialog" class="wide">
+  <h3>Apps quitadas</h3>
+  <p class="hint">Sus respaldos siguen guardados en la instancia. Restaurar reinicia Tomcat, como un despliegue.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>App</th><th>Quitada</th><th></th></tr></thead>
+      <tbody id="removed-rows"></tbody>
+    </table>
+  </div>
+  <div class="buttons"><button type="button" data-close>Cerrar</button></div>
 </dialog>
 
 <dialog id="ask">

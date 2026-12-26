@@ -49,7 +49,7 @@ El panel no deja reemplazar ni restaurar `manager` ni `host-manager`.
 
 ## Acceso al Manager en una instancia existente
 
-En *Ajustes → Acceso al Manager* hay dos opciones:
+Al registrar un Tomcat existente, la casilla *Configurar el acceso al Manager* viene marcada: el panel crea su usuario en el mismo paso. Si la desmarcas, o escribes un usuario propio en *Opciones avanzadas*, no toca `tomcat-users.xml`. Después, en *Ajustes → Acceso al Manager* hay dos opciones:
 
 - **Configurar automáticamente:** el panel agrega su usuario `tomcat-panel` a `conf/tomcat-users.xml`, junto con los roles que falten. Antes guarda una copia como `tomcat-users.xml.panel-FECHA.bak`. Si el usuario ya existía, solo cambia su clave. Hay que reiniciar Tomcat para que lo tome, y el usuario del panel necesita permiso para escribir ese archivo.
 - **Escribir un usuario propio** que ya tenga el rol `manager-jmx`.
@@ -123,7 +123,8 @@ Cada instancia necesita puertos propios en `conf/server.xml`, incluido el de apa
 ## Reiniciar y quitar una app
 
 - **Reiniciar** recarga solo esa app con el Manager de Tomcat (`/manager/text/reload`), sin reiniciar Tomcat ni tocar las demás. Necesita el acceso al Manager con el rol `manager-script`, que el usuario `tomcat-panel` ya tiene.
-- **Quitar** mueve el WAR y la carpeta de la app a un respaldo, y Tomcat la descarga en unos segundos. Funciona también con Tomcat detenido. La app queda en la lista como *Quitada*, y se puede restaurar mientras tenga respaldos. Si tiene sesiones activas, el panel lo avisa antes de confirmar.
+- **Quitar** mueve el WAR y la carpeta de la app a un respaldo, y Tomcat la descarga en unos segundos. Funciona también con Tomcat detenido. Si tiene sesiones activas, el panel lo avisa antes de confirmar. La app sale de la lista principal y pasa a *Quitadas*, junto a *Subir WAR nuevo*. Desde ahí se puede restaurar cualquiera de sus respaldos o borrarla para siempre.
+- **Borrar para siempre**, una casilla al quitar, borra el WAR, la carpeta y todos los respaldos de la app, sin pasar por *Quitadas*.
 - `manager` y `host-manager` no se reinician ni se quitan desde el panel.
 
 ## Puerto de apagado desactivado

@@ -311,9 +311,13 @@ const loadApps = attempt(async (id) => {
     : counts?.error ? `Sesiones: ${counts.error}` : '';
   if (i.running) $('#apps-hint').textContent = sessionsHint;
   const http = i.server?.connectors.find((c) => c.kind === 'http');
-  const rows = list.map((a) => {
-    const name = a.removed ? el('span', { className: 'muted', textContent: a.name })
-      : i.running && http
+  // Las apps quitadas no van en la lista principal: tienen su propio diálogo.
+  removedApps = list.filter((a) => a.removed);
+  $('#removed-apps').hidden = !removedApps.length;
+  $('#removed-apps').textContent = `Quitadas (${removedApps.length})`;
+  if ($('#removed-dialog').open) renderRemoved();
+  const rows = list.filter((a) => !a.removed).map((a) => {
+    const name = i.running && http
       ? el('a', { textContent: a.name, href: `http://${location.hostname}:${http.port}${a.url}`, target: '_blank', rel: 'noopener' })
       : el('span', { textContent: a.name });
     const actions = el('td', { className: 'row-actions' });
@@ -325,7 +329,7 @@ const loadApps = attempt(async (id) => {
       actions.append(pick);
     }
     if (a.protected) actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
-    else if (!a.removed) actions.append(
+    else actions.append(
       el('button', { textContent: 'Reiniciar', title: 'Recarga solo esta app, sin reiniciar Tomcat.', onclick: () => reloadApp(a.name) }),
       el('button', { textContent: 'Actualizar', title: 'Sube un WAR nuevo de esta app.', onclick: () => pickWar(a.name) }));
     if (!i.running || i.op?.running) actions.querySelectorAll('button, select').forEach((b) => {
@@ -333,17 +337,13 @@ const loadApps = attempt(async (id) => {
       b.title = i.running ? '' : 'Inicia Tomcat para reiniciar, desplegar o restaurar.';
     });
     // Quitar no necesita Tomcat encendido.
-    if (!a.protected && !a.removed) {
+    if (!a.protected) {
       actions.append(el('button', { className: 'danger', textContent: 'Quitar', disabled: !!i.op?.running, onclick: () => removeApp(a.name, n) }));
     }
     const n = counts?.counts?.[contextOf(a.url)];
     const sessionsCell = el('td', { className: 'num' });
     if (n > 0) sessionsCell.append(el('button', { className: 'link', textContent: `${n} ${n === 1 ? 'sesión' : 'sesiones'}`, onclick: () => openSessions(a.name) }));
     else sessionsCell.textContent = n === 0 ? '0' : '—';
-    if (a.removed) {
-      return el('tr', { className: 'removed' }, el('td', {}, name, el('small', { textContent: 'Quitada: se puede restaurar' })),
-        el('td', { className: 'num', textContent: '—' }), el('td', { textContent: '—' }), el('td', { textContent: '—' }), actions);
-    }
     return el('tr', {}, el('td', {}, name), sessionsCell, el('td', { textContent: size(a.size) }),
       el('td', { textContent: date(a.modified) }), actions);
   });
@@ -366,16 +366,47 @@ const reloadApp = attempt(async (app) => {
 
 const removeApp = attempt(async (app, sessions) => {
   const i = selected();
+  const forever = el('input', { type: 'checkbox' });
+  const kept = el('p', { textContent: 'Su WAR y su carpeta pasan a un respaldo. La app sale de la lista y queda en Quitadas, desde donde se puede restaurar.' });
+  const gone = el('p', { className: 'notice warn', hidden: true, textContent: 'Se borran el WAR, la carpeta y todos sus respaldos. No se podrá restaurar.' });
+  forever.onchange = () => { kept.hidden = forever.checked; gone.hidden = !forever.checked; };
   const lines = [
-    'Su WAR y su carpeta pasan a un respaldo: la app queda en la lista como quitada y se puede restaurar.',
+    kept, gone,
     i.running ? 'Tomcat la descarga en unos segundos y deja de responder en su dirección.' : 'Tomcat está detenido: al iniciarlo ya no la cargará.',
   ];
   if (sessions > 0) lines.push(el('p', { className: 'notice warn', textContent: `Tiene ${sessions} ${sessions === 1 ? 'sesión activa' : 'sesiones activas'}: esos usuarios perderán lo que estaban haciendo.` }));
+  lines.push(el('label', { className: 'check' }, forever, ' Borrar para siempre, sin guardar respaldo'));
   if (!(await ask(`¿Quitar ${app} de ${i.config.name}?`, lines, 'Quitar', 'danger solid'))) return;
-  await api(`/instances/${i.id}/apps?app=${encodeURIComponent(app)}`, 'DELETE');
-  toast(`${app} quitada. Puedes restaurarla desde la lista.`);
+  await api(`/instances/${i.id}/apps?app=${encodeURIComponent(app)}${forever.checked ? '&forever=true' : ''}`, 'DELETE');
+  toast(forever.checked ? `${app} borrada.` : `${app} quitada. Puedes restaurarla desde Quitadas.`);
   loadApps(i.id);
 });
+
+let removedApps = [];
+function renderRemoved() {
+  const i = selected();
+  if (!removedApps.length) { $('#removed-dialog').close(); return; }
+  const locked = !i.running || !!i.op?.running;
+  $('#removed-rows').replaceChildren(...removedApps.map((a) => {
+    const pick = el('select', { ariaLabel: `Versión de ${a.name}`, disabled: locked },
+      ...a.backups.map((b, n) => el('option', { value: b, textContent: n === 0 ? `${stampDate(b)} (la última)` : stampDate(b) })));
+    const back = el('button', { className: 'primary', textContent: 'Restaurar', disabled: locked,
+      title: i.running ? '' : 'Inicia Tomcat para restaurar.' });
+    back.onclick = () => { $('#removed-dialog').close(); restore(a.name, pick.value); };
+    const purge = el('button', { className: 'danger', textContent: 'Borrar para siempre', disabled: !!i.op?.running });
+    purge.onclick = attempt(async () => {
+      const yes = await ask(`¿Borrar ${a.name} para siempre?`,
+        [`Se borran sus ${a.backups.length} ${a.backups.length === 1 ? 'respaldo' : 'respaldos'}. No se podrá restaurar.`], 'Borrar', 'danger solid');
+      if (!yes) return;
+      await api(`/instances/${i.id}/apps/backups?app=${encodeURIComponent(a.name)}`, 'DELETE');
+      toast(`${a.name} borrada para siempre.`);
+      await loadApps(i.id);
+    });
+    return el('tr', {}, el('td', { textContent: a.name }), el('td', { textContent: date(a.modified) || stampDate(a.backups[0]) }),
+      el('td', { className: 'row-actions' }, pick, back, purge));
+  }));
+}
+$('#removed-apps').onclick = () => { renderRemoved(); $('#removed-dialog').showModal(); };
 
 let sessionsApp = null;
 const openSessions = attempt(async (app) => {
@@ -1211,6 +1242,8 @@ function openForm(i) {
   for (const f of FIELDS) form.elements[f].value = i?.config[f] ?? '';
   form.elements.manager_password.placeholder = i?.manager_password_set ? 'Sin cambios' : '';
   form.querySelector('details').open = FIELDS.slice(2).some((f) => i?.config[f]);
+  $('#auto-manager').checked = true;
+  syncAutoManager();
   dialog.showModal();
 }
 let lost = [];
@@ -1262,18 +1295,42 @@ const openRecover = attempt(async () => {
 $('#choose-register').onclick = () => { $('#add-dialog').close(); openForm(null); };
 $('#choose-create').onclick = () => { $('#add-dialog').close(); openCreate(); };
 
+// Con un usuario propio escrito, el panel no crea el suyo.
+function syncAutoManager() {
+  const own = form.elements.manager_user.value.trim() !== '';
+  $('#auto-manager').disabled = own;
+  $('#auto-manager-row').classList.toggle('muted', own);
+}
+form.elements.manager_user.addEventListener('input', syncAutoManager);
+
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const body = Object.fromEntries(FIELDS.map((f) => [f, form.elements[f].value]));
+  const auto = !editing && $('#auto-manager').checked && !$('#auto-manager').disabled;
+  let id;
   try {
-    const { id } = await api(editing ? `/instances/${editing}` : '/instances', editing ? 'PUT' : 'POST', body);
-    dialog.close();
-    current = null;
-    await refresh();
-    select(id);
+    ({ id } = await api(editing ? `/instances/${editing}` : '/instances', editing ? 'PUT' : 'POST', body));
   } catch (err) {
     form.querySelector('.form-error').textContent = err.message;
+    return;
   }
+  dialog.close();
+  current = null;
+  let note = '';
+  if (auto) {
+    // La instancia ya quedó registrada: si esto falla, se puede repetir desde Ajustes.
+    try {
+      const r = await api(`/instances/${id}/manager-user`, 'POST');
+      note = !r.manager_installed ? 'Acceso al Manager configurado, pero esta instancia no tiene la app manager: instálala para ver las sesiones.'
+        : r.running ? 'Acceso al Manager configurado. Reinicia Tomcat para que lo tome.'
+        : 'Acceso al Manager configurado.';
+    } catch (err) {
+      note = `Instancia registrada, pero no pude configurar el acceso al Manager: ${err.message} Puedes reintentarlo en Ajustes → Acceso al Manager.`;
+    }
+  }
+  await refresh();
+  select(id);
+  if (note) toast(note);
 });
 
 $('#manager-auto').onclick = attempt(async () => {

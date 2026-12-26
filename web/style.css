@@ -115,6 +115,8 @@ th { font-size: 13px; color: var(--muted); font-weight: 600; position: sticky; t
 tbody tr { border-top: 1px solid var(--line); }
 .row-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .row-actions select { max-width: 130px; }
+#removed-rows .row-actions select { max-width: 240px; }
+#auto-manager-row small { margin: 4px 0 0 26px; }
 td.error { color: var(--error); } td.warn { color: var(--warn); } td.ok { color: var(--ok); }
 
 .console { flex: 1 0 320px; display: flex; flex-direction: column; min-height: 320px; position: relative; }
