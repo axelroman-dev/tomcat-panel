@@ -213,7 +213,107 @@ async function start() {
   const m = location.hash.match(/^#config\/(\w+)/);
   if (m) openConfig(m[1]);
   else if (view === 'home') setView('home');
+  if (!me.toured && !m) startTour();
 }
+
+// ---------- Tour de bienvenida ----------
+// La primera vez que alguien entra, unos pasos por las partes del panel. Se adapta al rol y a
+// lo que hay en pantalla: un paso cuyo elemento no se ve, se salta.
+const visible = (node) => !!node && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+
+function tourSteps() {
+  const admin = me?.role === 'admin', operator = can('operator');
+  const any = instances.length > 0;
+  return [
+    { title: `Te damos la bienvenida, ${me.username}`, text: 'Tomcat Panel administra tus Tomcat desde el navegador: iniciarlos y detenerlos, desplegar WAR sin reiniciar, ver la consola y cambiar su configuración. Te mostramos dónde está cada cosa; son unos pocos pasos.' },
+    { at: '#home-link', title: 'Inicio', text: 'Todas las instancias de un vistazo: su estado, sus puertos, la memoria y lo último que pasó.' },
+    any
+      ? { at: '#list', title: 'Tus instancias', text: 'Elige una para entrar. Adentro están sus pestañas: Aplicaciones para desplegar y restaurar WAR, Consola para ver los logs en vivo, Usuarios de Tomcat, Ajustes (puertos, memoria, variables) y Archivos de configuración.' }
+      : { at: '#list', title: 'Tus instancias', text: admin ? 'Todavía no hay ninguna. Cuando agregues una, aparecerá aquí.' : 'Todavía no hay ninguna que puedas ver. Un administrador puede darte acceso.' },
+    admin && { at: '#add', title: 'Agregar instancia', text: 'Crea un Tomcat nuevo desde una versión que el panel descarga de Apache, con puertos libres y acceso al Manager ya configurado. También puedes registrar uno que ya tengas instalado.' },
+    any && { at: '#home-cards .inst-card', title: 'Cada instancia', text: operator ? 'Su estado y sus datos principales. Con Abrir entras a ella; ahí están Iniciar, Detener y Reiniciar.' : 'Su estado y sus datos principales. Con Abrir entras a ella para ver sus apps y su consola.' },
+    { at: '.home-activity', title: admin ? 'Actividad reciente' : 'Tu actividad reciente', text: admin ? 'Lo último que se hizo en el panel: quién, qué y con qué resultado. El historial completo está en Configuración.' : 'Lo último que hiciste en el panel. Tu historial completo está en Configuración.' },
+    { at: '#settings', title: 'Configuración', text: admin ? 'Tu cuenta y el tema claro u oscuro. Como administrador, también los usuarios del panel, las versiones de Tomcat y el historial.' : 'Tu cuenta, el tema claro u oscuro y tu historial.' },
+    { at: '#me', title: 'Tu sesión', text: 'La sesión se cierra tras 30 minutos sin actividad. Las acciones delicadas, como detener Tomcat, te piden la contraseña otra vez.' },
+    { title: 'Listo', text: 'Ya puedes empezar. Si quieres volver a ver este recorrido, está en Configuración → General.' },
+  ].filter(Boolean);
+}
+
+let tour = null;
+function startTour() {
+  if (view !== 'home') { view = 'home'; setView('home'); }
+  tour = { steps: tourSteps(), at: 0, before: document.activeElement };
+  $('#tour').hidden = false;
+  document.body.classList.add('touring');
+  showTourStep(0, 1);
+}
+
+function showTourStep(n, dir) {
+  const steps = tour.steps;
+  // Un paso cuyo elemento no se ve (por ejemplo, en una pantalla angosta) se salta.
+  while (n > 0 && n < steps.length - 1 && steps[n].at && !visible($(steps[n].at))) n += dir;
+  tour.at = n;
+  const step = steps[n], target = step.at ? $(step.at) : null;
+  $('#tour-step').textContent = `${n + 1} de ${steps.length}`;
+  $('#tour-title').textContent = step.title;
+  $('#tour-text').textContent = step.text;
+  $('#tour-prev').hidden = n === 0;
+  $('#tour-next').textContent = n === steps.length - 1 ? 'Empezar' : n === 0 ? 'Comenzar' : 'Siguiente';
+  $('#tour-skip').hidden = n === steps.length - 1;
+  placeTour(target);
+  $('#tour-next').focus();
+}
+
+// El hueco ilumina el elemento; la tarjeta va al lado donde haya lugar.
+function placeTour(target) {
+  const hole = $('.tour-hole'), card = $('.tour-card');
+  if (!target) {
+    hole.classList.add('none');
+    card.style.left = `${Math.max(16, (innerWidth - card.offsetWidth) / 2)}px`;
+    card.style.top = `${Math.max(16, (innerHeight - card.offsetHeight) / 2)}px`;
+    return;
+  }
+  target.scrollIntoView({ block: 'nearest' });
+  const r = target.getBoundingClientRect(), pad = 6;
+  hole.classList.remove('none');
+  Object.assign(hole.style, { left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` });
+  const w = card.offsetWidth, h = card.offsetHeight, gap = 16;
+  let left, top;
+  if (r.right + gap + w < innerWidth - 8) { left = r.right + gap; top = r.top; }
+  else if (r.bottom + gap + h < innerHeight - 8) { left = r.left; top = r.bottom + gap; }
+  else if (r.top - gap - h > 8) { left = r.left; top = r.top - gap - h; }
+  else { left = (innerWidth - w) / 2; top = (innerHeight - h) / 2; }
+  card.style.left = `${Math.min(Math.max(8, left), innerWidth - w - 8)}px`;
+  card.style.top = `${Math.min(Math.max(8, top), innerHeight - h - 8)}px`;
+}
+
+function endTour() {
+  if (!tour) return;
+  const back = tour.before;
+  tour = null;
+  $('#tour').hidden = true;
+  document.body.classList.remove('touring');
+  if (me && !me.toured) { me.toured = true; api('/me/tour', 'POST').catch(() => {}); }
+  if (back?.isConnected) back.focus();
+}
+
+$('#tour-next').onclick = () => (tour.at === tour.steps.length - 1 ? endTour() : showTourStep(tour.at + 1, 1));
+$('#tour-prev').onclick = () => showTourStep(tour.at - 1, -1);
+$('#tour-skip').onclick = endTour;
+$('#tour-again').onclick = () => startTour();
+$('#tour').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); endTour(); }
+  else if (e.key === 'ArrowRight' && tour.at < tour.steps.length - 1) showTourStep(tour.at + 1, 1);
+  else if (e.key === 'ArrowLeft' && tour.at > 0) showTourStep(tour.at - 1, -1);
+  else if (e.key === 'Tab') {
+    // El foco se queda en la tarjeta mientras dura el tour.
+    const items = [...$('.tour-card').querySelectorAll('button')].filter((b) => !b.hidden);
+    const i = items.indexOf(document.activeElement);
+    e.preventDefault();
+    items[(i + (e.shiftKey ? items.length - 1 : 1)) % items.length].focus();
+  }
+});
+addEventListener('resize', () => { if (tour) placeTour(tour.steps[tour.at].at ? $(tour.steps[tour.at].at) : null); });
 
 function openPassword(forced) {
   const form = $('#password-form');
@@ -726,6 +826,8 @@ function homeCard(i) {
 
 const loadHomeActivity = attempt(async () => {
   const rows = (await api('/audit?limit=8')).rows;
+  $('#home-activity-title').textContent = me?.role === 'admin' ? 'Actividad reciente' : 'Tu actividad reciente';
+  $('#home-audit').textContent = me?.role === 'admin' ? 'Ver todo el historial' : 'Ver tu historial';
   const names = { ok: 'Correcto', warn: 'Con aviso', error: 'Error' };
   $('#home-activity').replaceChildren(...(rows.length ? rows.map((r) => el('tr', {},
     el('td', { textContent: r.time }), el('td', { textContent: r.user ?? '' }), el('td', { textContent: r.instance }), el('td', { textContent: r.action }),
@@ -2451,6 +2553,10 @@ const loadAudit = attempt(async () => {
   const d = await api(`/audit${q.size ? `?${q}` : ''}`);
   if (seq !== auditSeq) return; // llegó una respuesta más nueva
   fillSelect('#audit-user', 'Todos', d.users);
+  // Solo un admin ve lo de todos; los demás, sus propios movimientos.
+  $('#audit-hint').textContent = me?.role === 'admin'
+    ? 'Acciones realizadas en el panel: quién, desde qué IP, cuándo y con qué resultado. Se guarda un archivo por mes.'
+    : 'Tus acciones en el panel: desde qué IP, cuándo y con qué resultado. Los administradores ven las de todos.';
   fillSelect('#audit-instance', 'Todas', d.instances);
   $('#audit-retention').value = String(d.retention);
   if (d.oldest) $('#audit-from').min = $('#audit-to').min = `${d.oldest}-01`;

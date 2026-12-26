@@ -385,3 +385,16 @@ a.button:hover { border-color: var(--accent); }
 
 /* Errores de catalina configtest. */
 .config-lines { margin: 8px 0; padding: 10px 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 var(--mono); background: var(--log-bg); color: var(--log-text); border: 1px solid var(--line); border-radius: 6px; }
+
+/* Tour de bienvenida. */
+.tour { position: fixed; inset: 0; z-index: 1000; }
+.tour-hole { position: fixed; border-radius: 8px; box-shadow: 0 0 0 9999px rgb(0 0 0 / 0.6); outline: 2px solid var(--accent); pointer-events: none; transition: all 0.25s ease; }
+.tour-hole.none { left: 50% !important; top: 50% !important; width: 0 !important; height: 0 !important; outline: none; }
+.tour-card { position: fixed; width: min(380px, calc(100vw - 16px)); padding: 18px 20px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / 0.35); transition: left 0.25s ease, top 0.25s ease; }
+.tour-card h3 { margin: 2px 0 8px; font-size: 17px; }
+.tour-card p { margin: 0 0 16px; line-height: 1.55; }
+.tour-step { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tour-buttons { display: flex; align-items: center; gap: 8px; }
+@media (prefers-reduced-motion: reduce) { .tour-hole, .tour-card { transition: none; } }
+.tour-buttons .grow { flex: 1; }
+.tour-buttons [hidden] { display: none; }

@@ -56,7 +56,7 @@
     <div id="home-cards" class="inst-grid"></div>
     <section class="home-activity">
       <div class="section-head">
-        <h3>Actividad reciente</h3>
+        <h3 id="home-activity-title">Actividad reciente</h3>
         <button id="home-audit" class="link">Ver todo el historial</button>
       </div>
       <div class="table-wrap"><table>
@@ -95,7 +95,7 @@
               </div>
             </div>
             <p class="hint">La sesión se cierra tras 30 minutos sin actividad.</p>
-            <div class="buttons"><button id="my-password">Cambiar mi contraseña</button></div>
+            <div class="buttons"><button id="my-password">Cambiar mi contraseña</button><button id="tour-again">Ver el tour del panel</button></div>
           </div>
           <fieldset class="card">
             <legend class="sr">Tema</legend>
@@ -160,12 +160,12 @@
             <button id="audit-reload">Actualizar</button>
             <a id="audit-export" class="button" href="/api/audit.csv" download>Exportar CSV</a>
           </div>
-          <p class="hint">Acciones realizadas en el panel: quién, desde qué IP, cuándo y con qué resultado. Se guarda un archivo por mes.</p>
+          <p id="audit-hint" class="hint">Acciones realizadas en el panel: quién, desde qué IP, cuándo y con qué resultado. Se guarda un archivo por mes.</p>
         </div>
         <div class="filters audit-filters">
           <label>Desde <input id="audit-from" type="date"></label>
           <label>Hasta <input id="audit-to" type="date"></label>
-          <label>Usuario <select id="audit-user"></select></label>
+          <label data-need="admin">Usuario <select id="audit-user"></select></label>
           <label>Instancia <select id="audit-instance"></select></label>
           <label>Resultado
             <select id="audit-result">
@@ -561,6 +561,21 @@
     </div>
   </form>
 </dialog>
+
+<div id="tour" class="tour" hidden>
+  <div class="tour-hole" aria-hidden="true"></div>
+  <section class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text">
+    <small id="tour-step" class="tour-step"></small>
+    <h3 id="tour-title"></h3>
+    <p id="tour-text"></p>
+    <div class="tour-buttons">
+      <button id="tour-skip" class="link">Saltar el tour</button>
+      <span class="grow"></span>
+      <button id="tour-prev">Anterior</button>
+      <button id="tour-next" class="primary">Siguiente</button>
+    </div>
+  </section>
+</div>
 
 <dialog id="ask">
   <form method="dialog">

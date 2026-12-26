@@ -53,7 +53,7 @@ Hay 37 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de ap
 
 ## Pendiente
 
-Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. También se pueden desactivar cuentas, las acciones delicadas piden otra vez la contraseña y las destructivas piden escribir el nombre. El historial se filtra en el servidor, se exporta a CSV y se guarda por mes con retención configurable. También sirve HTTPS propio, con tu certificado o uno autofirmado. De la Fase 4 solo queda decidir si el operador ve solo su actividad en el historial. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. También se pueden desactivar cuentas, las acciones delicadas piden otra vez la contraseña y las destructivas piden escribir el nombre. El historial se filtra en el servidor, se exporta a CSV y se guarda por mes con retención configurable. También sirve HTTPS propio, con tu certificado o uno autofirmado. Solo el admin ve la actividad de todos; los demás, la suya. Cada usuario ve un tour de bienvenida la primera vez. La Fase 4 está completa. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -129,7 +129,8 @@ Después del MVP:
 - [x] Auditoría: registrar también la IP (con `--trust-proxy`, la de `X-Forwarded-For`)
 - [x] Auditoría: filtrar por fecha, usuario, instancia, resultado y texto (en el servidor, en todos los meses), y exportar a CSV
 - [x] Auditoría: un archivo por mes con retención configurable (siempre, o de 3 a 36 meses)
-- [ ] Auditoría: decidir si el operador ve solo su actividad (hoy ve todo, salvo que esté limitado a ciertas instancias)
+- [x] Auditoría: el operador y el visor ven solo su actividad; el admin ve la de todos
+- [x] Tour de bienvenida la primera vez que entra cada usuario, según su rol, con opción de verlo otra vez
 - [x] HTTPS integrado, sin depender de un túnel SSH o un proxy: con tu certificado (`--tls-cert`, `--tls-key`) o con uno autofirmado que genera el panel (`--tls-auto`)
 
 ### Fase 5: apps sin reiniciar Tomcat

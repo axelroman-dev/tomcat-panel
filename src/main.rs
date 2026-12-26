@@ -444,7 +444,7 @@ async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Json<Value> {
 // ---------- Usuarios del panel ----------
 
 fn account_json(a: &Account) -> Value {
-    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change, "instances": a.instances, "disabled": a.disabled })
+    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change, "instances": a.instances, "disabled": a.disabled, "toured": a.toured })
 }
 
 async fn me(State(app): State<Shared>) -> Res<Json<Value>> {
@@ -452,6 +452,19 @@ async fn me(State(app): State<Shared>) -> Res<Json<Value>> {
     let config = app.config.lock().unwrap();
     let account = config.users.iter().find(|a| a.username == user).ok_or(Fail(StatusCode::UNAUTHORIZED, "Inicia sesión.".into()))?;
     Ok(Json(account_json(account)))
+}
+
+/// El tour de bienvenida terminó o se saltó: no se vuelve a abrir solo.
+async fn tour_done(State(app): State<Shared>) -> Res<Json<Value>> {
+    let user = current_user();
+    let mut config = app.config.lock().unwrap();
+    if let Some(a) = config.users.iter_mut().find(|a| a.username == user) {
+        if !a.toured {
+            a.toured = true;
+            app.save(&config)?;
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -566,7 +579,7 @@ async fn add_account(State(app): State<Shared>, Json(b): Json<NewAccount>) -> Re
         if config.users.iter().any(|a| a.username.eq_ignore_ascii_case(&username)) {
             return Err(format!("Ya existe el usuario {username}.").into());
         }
-        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true, instances: None, disabled: false });
+        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true, instances: None, disabled: false, toured: false });
         app.save(&config)?;
     }
     app.log_action("", &format!("Crear usuario del panel {username}"), "ok", b.role.name());
@@ -2068,20 +2081,11 @@ impl AuditQuery {
     }
 }
 
-/// Qué eventos puede ver quien pregunta: con instancias limitadas, los de esas instancias
-/// y los propios.
+/// Qué eventos puede ver quien pregunta: un admin, todos; los demás, solo los suyos.
 fn audit_visibility(app: &App) -> impl Fn(&Value) -> bool {
     let me = current_user();
-    let allowed: Option<Vec<String>> = app.account(&me).filter(|a| a.restricted()).map(|a| {
-        let config = app.config.lock().unwrap();
-        config.instances.iter().filter(|i| a.sees(&i.id)).map(|i| i.name.clone()).collect()
-    });
-    move |r: &Value| {
-        allowed.as_ref().is_none_or(|names| {
-            let inst = r["instance"].as_str().unwrap_or("");
-            r["user"] == me.as_str() || (!inst.is_empty() && names.iter().any(|n| n == inst))
-        })
-    }
+    let everything = app.account(&me).is_some_and(|a| a.role == Role::Admin);
+    move |r: &Value| everything || r["user"] == me.as_str()
 }
 
 const AUDIT_PAGE: usize = 500;
@@ -2186,7 +2190,7 @@ fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Resul
     // Paneles de antes de los usuarios: la contraseña única pasa al usuario «admin».
     if config.users.is_empty() && !config.password_hash.is_empty() {
         let hash = std::mem::take(&mut config.password_hash);
-        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false, instances: None, disabled: false });
+        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false, instances: None, disabled: false, toured: false });
         println!("\n  Ahora el panel tiene usuarios. Tu contraseña de siempre es la del usuario «admin».\n");
         changed = true;
     }
@@ -2206,7 +2210,7 @@ fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Resul
         Some((a.username.clone(), password))
     } else if config.users.is_empty() || (resetting && !config.users.iter().any(|a| a.role == Role::Admin)) {
         config.users.retain(|a| a.username != "admin");
-        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false, instances: None, disabled: false });
+        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false, instances: None, disabled: false, toured: false });
         Some(("admin".into(), password))
     } else {
         None
@@ -2337,6 +2341,7 @@ async fn main() {
         .route("/me", get(me))
         .route("/me/password", post(change_own_password))
         .route("/me/confirm", post(confirm_password))
+        .route("/me/tour", post(tour_done))
         .route("/panel-users", get(list_accounts).post(add_account))
         .route("/panel-users/{name}", put(set_role).delete(delete_account))
         .route("/panel-users/{name}/reset", post(reset_account))

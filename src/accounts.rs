@@ -42,15 +42,14 @@ pub struct Account {
     /// Desactivada: no puede entrar, pero se conserva con su rol y sus instancias.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
+    /// Ya vio (o saltó) el tour de bienvenida.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub toured: bool,
 }
 
 impl Account {
     pub fn sees(&self, instance_id: &str) -> bool {
         self.role == Role::Admin || self.instances.as_ref().is_none_or(|l| l.iter().any(|i| i == instance_id))
-    }
-
-    pub fn restricted(&self) -> bool {
-        self.role != Role::Admin && self.instances.is_some()
     }
 }
 
@@ -174,7 +173,7 @@ pub fn required(method: &Method, path: &str, query: &str) -> Role {
     if parts.first() == Some(&"panel-users") {
         return Role::Admin;
     }
-    if matches!(path, "/me" | "/me/password" | "/me/confirm" | "/logout") {
+    if matches!(path, "/me" | "/me/password" | "/me/confirm" | "/me/tour" | "/logout") {
         return Role::Viewer;
     }
     // Lo que hay bajo /instances/{id}/...
@@ -265,10 +264,10 @@ mod tests {
 
     #[test]
     fn instancias_por_usuario() {
-        let mut a = Account { username: "ana".into(), hash: String::new(), role: Role::Operator, must_change: false, instances: Some(vec!["A".into()]), disabled: false };
-        assert!(a.sees("A") && !a.sees("B") && a.restricted());
+        let mut a = Account { username: "ana".into(), hash: String::new(), role: Role::Operator, must_change: false, instances: Some(vec!["A".into()]), disabled: false, toured: false };
+        assert!(a.sees("A") && !a.sees("B"));
         a.role = Role::Admin;
-        assert!(a.sees("B") && !a.restricted());
+        assert!(a.sees("B"));
         assert_eq!(instance_in_path("/instances/A/apps"), Some("A"));
         assert_eq!(instance_in_path("/instances/create"), None);
         assert_eq!(instance_in_path("/instances"), None);
