@@ -84,7 +84,11 @@ nav { display: grid; gap: 2px; align-content: start; overflow-y: auto; }
 .facts { margin-top: 4px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .actions, .section-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .section-head { margin-bottom: 8px; }
-.section-head h3 { margin-right: auto; }
+.section-head h3, .section-head .grow { margin-right: auto; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: -6px; }
+.tabs [role=tab] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); font-weight: 600; padding: 8px 14px; margin-bottom: -1px; }
+.tabs [role=tab]:hover { color: var(--text); border-color: transparent; border-bottom-color: var(--line); }
+.tabs [role=tab][aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); }
 
 .notice { padding: 10px 14px; border-radius: 6px; margin-bottom: 6px; }
 .notice.warn { background: var(--warn-bg); color: var(--warn); }
@@ -100,7 +104,6 @@ nav { display: grid; gap: 2px; align-content: start; overflow-y: auto; }
 .op-buttons .link:first-child { padding-left: 0; }
 
 .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
-.apps .table-wrap { max-height: 260px; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 7px 14px; text-align: left; white-space: nowrap; }
 th { font-size: 13px; color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--surface); }
@@ -138,6 +141,10 @@ dialog p { overflow-wrap: anywhere; }
 .segmented input { position: absolute; opacity: 0; pointer-events: none; }
 .segmented label:has(input:checked) { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -4px; }
+fieldset.group { border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px 14px; margin: 0; display: grid; gap: 12px; min-width: 0; }
+fieldset.group legend { font-weight: 600; padding: 0 6px; }
+#sessions-dialog .table-wrap { max-height: 60vh; margin: 12px 0; }
+td.num { font-variant-numeric: tabular-nums; }
 #audit-dialog .table-wrap { max-height: 60vh; margin: 12px 0; }
 #audit-dialog td { white-space: normal; }
 

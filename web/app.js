@@ -206,8 +206,14 @@ function renderDetail(i) {
     b.hidden = !show;
     b.disabled = busy;
   }
-  $('#new-war').disabled = $('#edit').disabled = busy || uploading;
-  document.querySelectorAll('#apps button, #apps select').forEach((b) => (b.disabled = busy || uploading));
+  // Con Tomcat detenido no se despliega: el panel no podría comprobar que la app responda.
+  const locked = busy || uploading || !i.running;
+  const why = !i.running ? 'Inicia Tomcat para desplegar o restaurar.' : '';
+  $('#edit').disabled = busy || uploading;
+  $('#new-war').disabled = locked;
+  $('#new-war').title = why;
+  $('#apps-hint').textContent = why || sessionsHint;
+  document.querySelectorAll('#apps button, #apps select').forEach((b) => { b.disabled = locked; b.title = why; });
 
   if (!uploading) renderOp(i);
   const key = [i.id, busy, i.op?.kind, i.op?.outcome, i.op?.message].join('|');
@@ -215,6 +221,8 @@ function renderDetail(i) {
     appsKey = key;
     loadApps(i.id);
     loadLogFiles(i.id);
+  } else if (!busy && i.running && Date.now() - appsAt > 15000 && !$('#apps').contains(document.activeElement)) {
+    loadApps(i.id); // para que el número de sesiones no quede viejo
   }
 }
 
@@ -277,10 +285,20 @@ document.querySelectorAll('[data-do]').forEach((b) => (b.onclick = () => act(b.d
 
 // ---------- Aplicaciones ----------
 
+// "tienda##002" -> "/tienda", "ROOT" -> "/": así nombra Tomcat el contexto.
+const contextOf = (url) => url === '/' ? '/' : url.replace(/\/$/, '');
+
+let sessionsHint = '', appsAt = 0;
 const loadApps = attempt(async (id) => {
+  appsAt = Date.now();
   const list = await api(`/instances/${id}/apps`);
   if (id !== current) return;
   const i = selected();
+  const counts = i.running ? await api(`/instances/${id}/sessions`).catch(() => null) : null;
+  if (id !== current) return;
+  sessionsHint = i.running && counts && !counts.configured ? 'Para ver las sesiones, configura el usuario del Manager en Editar.'
+    : counts?.error ? `Sesiones: ${counts.error}` : '';
+  if (i.running) $('#apps-hint').textContent = sessionsHint;
   const http = i.server?.connectors.find((c) => c.kind === 'http');
   const rows = list.map((a) => {
     const name = i.running && http
@@ -295,12 +313,45 @@ const loadApps = attempt(async (id) => {
       actions.append(pick);
     }
     actions.append(el('button', { textContent: 'Actualizar', onclick: () => pickWar(a.name) }));
-    return el('tr', {}, el('td', {}, name), el('td', { textContent: size(a.size) }),
+    if (!i.running || i.op?.running) actions.querySelectorAll('button, select').forEach((b) => {
+      b.disabled = true;
+      b.title = i.running ? '' : 'Inicia Tomcat para desplegar o restaurar.';
+    });
+    const n = counts?.counts?.[contextOf(a.url)];
+    const sessionsCell = el('td', { className: 'num' });
+    if (n > 0) sessionsCell.append(el('button', { className: 'link', textContent: `${n} ${n === 1 ? 'sesión' : 'sesiones'}`, onclick: () => openSessions(a.name) }));
+    else sessionsCell.textContent = n === 0 ? '0' : '—';
+    return el('tr', {}, el('td', {}, name), sessionsCell, el('td', { textContent: size(a.size) }),
       el('td', { textContent: date(a.modified) }), actions);
   });
   $('#apps').replaceChildren(...(rows.length ? rows
-    : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Aún no hay aplicaciones. Sube un WAR para empezar.' }))]));
+    : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Aún no hay aplicaciones. Sube un WAR para empezar.' }))]));
 });
+
+let sessionsApp = null;
+const openSessions = attempt(async (app) => {
+  sessionsApp = app;
+  $('#sessions-title').textContent = `Sesiones de ${app}`;
+  $('#sessions-note').textContent = 'Cargando…';
+  $('#sessions-rows').replaceChildren();
+  if (!$('#sessions-dialog').open) $('#sessions-dialog').showModal();
+  const ms = (t) => (t ? date(Math.floor(t / 1000)) : '');
+  try {
+    const d = await api(`/instances/${current}/sessions/detail?app=${encodeURIComponent(app)}`);
+    $('#sessions-note').textContent = d.total > d.sessions.length
+      ? `${d.total} sesiones activas. Se muestran las ${d.sessions.length} con actividad más reciente de las primeras ${d.limit}.`
+      : `${d.total} ${d.total === 1 ? 'sesión activa' : 'sesiones activas'}.`;
+    $('#sessions-rows').replaceChildren(...d.sessions.map((s) => el('tr', {},
+      el('td', {}, s.user ? el('span', { textContent: s.user }) : el('span', { className: 'muted', textContent: 'Sin identificar' }),
+        s.source ? el('small', { textContent: `atributo ${s.source}` }) : null),
+      el('td', { textContent: ms(s.created) }),
+      el('td', { textContent: ms(s.last) }),
+      el('td', {}, el('code', { textContent: `${s.id}…` })))));
+  } catch (e) {
+    $('#sessions-note').textContent = e.message;
+  }
+});
+$('#sessions-reload').onclick = () => openSessions(sessionsApp);
 
 let warTarget = null;
 function pickWar(app) {
@@ -322,7 +373,7 @@ $('#file').onchange = attempt(async () => {
       ? `Reemplaza la versión del ${date(staged.current.modified)}. Se guardará un respaldo para poder volver.`
       : 'Es una aplicación nueva en esta instancia.',
   ];
-  if (i.running) lines.push('Tomcat se reiniciará: todas las aplicaciones de esta instancia dejarán de responder por un momento.');
+  lines.push('Tomcat se reiniciará: todas las aplicaciones de esta instancia dejarán de responder por un momento.');
   lines.push(...staged.warnings.map((w) => el('p', { className: 'notice warn', textContent: w })));
   const yes = await ask(`¿Desplegar ${staged.app} en ${i.config.name}?`, lines, 'Desplegar');
   await api(`/instances/${id}/upload/${staged.token}`, yes ? 'POST' : 'DELETE');
@@ -365,6 +416,26 @@ const restore = attempt(async (app, stamp) => {
   if (!(await ask(`¿Restaurar ${app} en ${i.config.name}?`, lines, 'Restaurar', i.running ? 'warning solid' : 'primary'))) return;
   await api(`/instances/${i.id}/restore`, 'POST', { app, backup: stamp });
   await refresh();
+});
+
+// ---------- Pestañas ----------
+
+function showTab(name) {
+  for (const [tab, panel] of [['#tab-apps', '#apps-panel'], ['#tab-console', '#console-panel']]) {
+    const on = tab === `#tab-${name}`;
+    $(tab).setAttribute('aria-selected', on);
+    $(tab).tabIndex = on ? 0 : -1;
+    $(panel).hidden = !on;
+  }
+  if (name === 'console' && follow) log.scrollTop = log.scrollHeight;
+}
+$('#tab-apps').onclick = () => showTab('apps');
+$('#tab-console').onclick = () => showTab('console');
+$('.tabs').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  const next = $('#tab-apps').getAttribute('aria-selected') === 'true' ? 'console' : 'apps';
+  showTab(next);
+  $(`#tab-${next}`).focus();
 });
 
 // ---------- Consola ----------
@@ -431,7 +502,7 @@ $('#log-filter').oninput = (e) => {
 // ---------- Registrar y editar ----------
 
 const dialog = $('#instance-dialog'), form = $('#instance-form');
-const FIELDS = ['name', 'home', 'base', 'java_home', 'java_opts', 'service'];
+const FIELDS = ['name', 'home', 'base', 'java_home', 'java_opts', 'service', 'manager_user', 'manager_password'];
 let editing = null;
 
 function openForm(i) {
@@ -440,6 +511,7 @@ function openForm(i) {
   form.querySelector('.form-error').textContent = '';
   form.querySelector('h3').textContent = i ? `Editar ${i.config.name}` : 'Agregar instancia';
   for (const f of FIELDS) form.elements[f].value = i?.config[f] ?? '';
+  form.elements.manager_password.placeholder = i?.manager_password_set ? 'Sin cambios' : '';
   form.querySelector('details').open = FIELDS.slice(2).some((f) => i?.config[f]);
   $('#remove').hidden = !i;
   dialog.showModal();

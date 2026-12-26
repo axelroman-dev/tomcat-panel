@@ -1,4 +1,5 @@
 mod deploy;
+mod sessions;
 mod tomcat;
 
 use argon2::{
@@ -316,8 +317,11 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
                         }
                     }
                 }
+                let mut shown = i.clone();
+                let has_password = !shown.manager_password.is_empty();
+                shown.manager_password.clear();
                 let row = json!({
-                    "id": i.id, "config": i, "version": i.version(),
+                    "id": i.id, "config": shown, "manager_password_set": has_password, "version": i.version(),
                     "server": xmls[n].as_ref().ok(), "warnings": warnings,
                     "running": running[n],
                     "proc": proc, "op": ops.get(&i.id),
@@ -342,7 +346,7 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
 }
 
 fn tidy(mut i: Instance) -> Instance {
-    for f in [&mut i.name, &mut i.home, &mut i.base, &mut i.java_home, &mut i.java_opts, &mut i.service] {
+    for f in [&mut i.name, &mut i.home, &mut i.base, &mut i.java_home, &mut i.java_opts, &mut i.service, &mut i.manager_user] {
         *f = f.trim().to_string();
     }
     i
@@ -351,8 +355,15 @@ fn tidy(mut i: Instance) -> Instance {
 async fn save_instance(app: Shared, id: Option<String>, body: Instance) -> Res<Json<Value>> {
     let mut inst = tidy(body);
     inst.validate()?;
+    if inst.manager_user.is_empty() {
+        inst.manager_password.clear();
+    }
     if let Some(id) = &id {
-        app.instance(id)?;
+        let old = app.instance(id)?;
+        // La interfaz nunca recibe la clave: vacía significa "sin cambios" si el usuario es el mismo.
+        if inst.manager_password.is_empty() && inst.manager_user == old.manager_user {
+            inst.manager_password = old.manager_password;
+        }
         if app.ops.lock().unwrap().get(id).is_some_and(|o| o.running) {
             return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
         }
@@ -443,6 +454,7 @@ async fn upload(
     body: Body,
 ) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
+    require_running(&inst).await?;
     if !deploy::valid_app(&q.app) {
         return Err("El nombre de la app solo puede llevar letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
@@ -471,6 +483,15 @@ async fn upload(
     let staged = Staged { instance: id, app: q.app.clone(), path, at: Instant::now() };
     app.staged.lock().unwrap().insert(token.clone(), staged);
     Ok(Json(json!({ "token": token, "app": q.app, "size": size, "warnings": warnings, "current": current })))
+}
+
+/// Con Tomcat detenido no se despliega ni se restaura: no se podría comprobar que la app responda.
+async fn require_running(inst: &Instance) -> Res<()> {
+    if tomcat::is_running(inst).await {
+        Ok(())
+    } else {
+        Err(Fail(StatusCode::CONFLICT, "Inicia Tomcat para desplegar o restaurar.".into()))
+    }
 }
 
 async fn receive(body: Body, path: &std::path::Path) -> Result<u64, String> {
@@ -507,6 +528,7 @@ async fn discard(State(app): State<Shared>, Path((id, token)): Path<(String, Str
 /// Paso 2: despliega lo que la persona ya confirmó.
 async fn confirm(State(app): State<Shared>, Path((id, token)): Path<(String, String)>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
+    require_running(&inst).await?;
     let staged = take_staged(&app, &token, &id)?;
     let war = staged.path.clone();
     let result = run_op(&app, inst, format!("Desplegar {}", staged.app), move |inst, rep| async move {
@@ -529,12 +551,46 @@ struct Restore {
 
 async fn restore(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<Restore>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
+    require_running(&inst).await?;
     if !deploy::valid_app(&b.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
     run_op(&app, inst, format!("Restaurar {}", b.app), move |inst, rep| async move {
         deploy::install(&inst, &rep, &b.app, deploy::Source::Backup(b.backup)).await
     })
+}
+
+// ---------- Sesiones ----------
+
+async fn session_counts(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !sessions::configured(&inst) {
+        return Ok(Json(json!({ "configured": false })));
+    }
+    Ok(Json(match sessions::counts(&inst).await {
+        Ok(counts) => json!({ "configured": true, "counts": counts }),
+        Err(e) => json!({ "configured": true, "error": e }),
+    }))
+}
+
+async fn session_detail(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<Upload>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !sessions::configured(&inst) {
+        return Err("Configura el usuario del Manager en Editar para ver las sesiones.".to_string().into());
+    }
+    if !deploy::valid_app(&q.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    match sessions::detail(&inst, &q.app).await {
+        Ok(d) => {
+            app.log_action(&inst.name, &format!("Ver sesiones de {}", q.app), "ok", &format!("{} sesiones", d.total));
+            Ok(Json(json!({ "total": d.total, "sessions": d.sessions, "limit": sessions::MAX_DETAIL })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &format!("Ver sesiones de {}", q.app), "error", &e);
+            Err(e.into())
+        }
+    }
 }
 
 // ---------- Logs ----------
@@ -741,6 +797,8 @@ async fn main() {
         .route("/instances/{id}/upload", put(upload))
         .route("/instances/{id}/upload/{token}", post(confirm).delete(discard))
         .route("/instances/{id}/restore", post(restore))
+        .route("/instances/{id}/sessions", get(session_counts))
+        .route("/instances/{id}/sessions/detail", get(session_detail))
         .route("/instances/{id}/logs", get(logs))
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));

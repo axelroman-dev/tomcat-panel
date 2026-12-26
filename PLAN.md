@@ -29,6 +29,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Historial            | Registra cada acción con fecha y resultado                                                                                                              |
 | Interfaz             | Funciona en escritorio y móvil, con tema claro y oscuro                                                                                                 |
 | Documentación        | README con uso, varias instancias, túnel SSH y servicio de `systemd`                                                                                    |
+| Sesiones | Cuenta las sesiones activas de cada app y muestra el usuario, el inicio y la última actividad de cada una, con el Manager de Tomcat (rol manager-jmx) |
 
 ## Pruebas
 
@@ -141,5 +142,5 @@ Lo siguiente es probar en Windows real. Después van varios usuarios, porque cam
 - **Mismo usuario que Tomcat.** Con otro usuario, el panel puede no reconocer el proceso o no tener permisos.
 - **Acceso remoto.** Quien entra al panel puede ejecutar código en el servidor. Usar túnel SSH o HTTPS, nunca abierto a internet.
 - **Linux reciente.** El ejecutable incluido necesita glibc 2.39, como Ubuntu 24.04. En otros sistemas hay que compilarlo ahí.
-- **Credenciales guardadas.** La contraseña SMTP y los tokens de la API quedan en `panel-data`. Hay que protegerlos con permisos de archivo y no mostrarlos en la interfaz.
+- **Credenciales guardadas.** La clave del Manager, la contraseña SMTP y los tokens de la API quedan en `panel-data`. Hay que protegerlos con permisos de archivo y no mostrarlos en la interfaz.
 - **El editor de configuración da mucho poder.** Quien edita `server.xml` o `setenv` puede ejecutar código en el servidor. Solo los administradores deben poder usarlo.

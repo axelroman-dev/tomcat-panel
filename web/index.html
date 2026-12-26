@@ -57,22 +57,26 @@
     <div id="warnings"></div>
     <section id="op" class="op" aria-live="polite" hidden></section>
 
-    <section class="apps">
+    <div class="tabs" role="tablist" aria-label="Secciones de la instancia">
+      <button role="tab" id="tab-apps" aria-controls="apps-panel" aria-selected="true">Aplicaciones</button>
+      <button role="tab" id="tab-console" aria-controls="console-panel" aria-selected="false" tabindex="-1">Consola</button>
+    </div>
+
+    <section id="apps-panel" class="apps" role="tabpanel" aria-labelledby="tab-apps">
       <div class="section-head">
-        <h3>Aplicaciones</h3>
+        <p id="apps-hint" class="muted grow"></p>
         <button id="new-war">Subir WAR nuevo</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>App</th><th>Tamaño</th><th>Modificada</th><th><span class="sr">Acciones</span></th></tr></thead>
+          <thead><tr><th>App</th><th>Sesiones</th><th>Tamaño</th><th>Modificada</th><th><span class="sr">Acciones</span></th></tr></thead>
           <tbody id="apps"></tbody>
         </table>
       </div>
     </section>
 
-    <section class="console">
+    <section id="console-panel" class="console" role="tabpanel" aria-labelledby="tab-console" hidden>
       <div class="section-head">
-        <h3>Consola</h3>
         <select id="log-file" aria-label="Archivo de log"></select>
         <input id="log-filter" type="search" placeholder="Filtrar líneas" aria-label="Filtrar líneas">
         <button id="log-clear">Limpiar vista</button>
@@ -100,6 +104,12 @@
         <small>Se aplican la próxima vez que inicies con scripts.</small></label>
       <label>Servicio del sistema <input name="service" placeholder="tomcat10">
         <small>Si Tomcat ya corre como servicio, escribe su nombre y el panel lo usará en vez de los scripts. En Linux, para una unidad de usuario de systemd, usa user:nombre.</small></label>
+      <fieldset class="group">
+        <legend>Sesiones de las apps</legend>
+        <small>Para ver quién está conectado a cada app. Crea en conf/tomcat-users.xml un usuario con el rol manager-jmx y reinicia Tomcat.</small>
+        <label>Usuario del Manager <input name="manager_user" autocomplete="off" placeholder="panel"></label>
+        <label>Clave del Manager <input name="manager_password" type="password" autocomplete="new-password"></label>
+      </fieldset>
     </details>
     <p class="form-error" role="alert"></p>
     <div class="buttons">
@@ -141,6 +151,19 @@
       <button id="audit">Ver historial</button>
     </div>
   </div>
+  <div class="buttons"><button data-close>Cerrar</button></div>
+</dialog>
+
+<dialog id="sessions-dialog" class="wide">
+  <div class="section-head">
+    <h3 id="sessions-title"></h3>
+    <button id="sessions-reload">Actualizar</button>
+  </div>
+  <p id="sessions-note" class="muted"></p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Usuario</th><th>Inicio</th><th>Última actividad</th><th>Sesión</th></tr></thead>
+    <tbody id="sessions-rows"></tbody>
+  </table></div>
   <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 

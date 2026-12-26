@@ -59,6 +59,22 @@ Sin servicio, el panel detiene Tomcat con `catalina stop`, que usa el puerto de 
 - **Linux:** el panel le envía SIGTERM, que también lo apaga con orden.
 - **Windows:** no hay forma de apagarlo con orden. El panel lo explica y ofrece forzar el cierre, que corta las aplicaciones de golpe. Para evitarlo, activa el puerto solo en el propio equipo (`<Server port="8005" address="127.0.0.1" shutdown="UNA-PALABRA-SECRETA">`) o instala Tomcat como servicio.
 
+## Sesiones de las apps
+
+El panel puede mostrar cuántas sesiones tiene cada app y, de cada una, el usuario, cuándo empezó y su última actividad. Las lee con el Manager de Tomcat, así que necesita:
+
+1. La app `manager` instalada en ese Tomcat. El instalador de Windows permite omitirla.
+2. Un usuario con el rol `manager-jmx` en `conf/tomcat-users.xml`, y reiniciar Tomcat:
+    ```xml
+    <role rolename="manager-jmx"/>
+    <user username="panel" password="UNA-CLAVE-LARGA" roles="manager-jmx"/>
+    ```
+3. Ese usuario y su clave en *Editar → Opciones avanzadas → Sesiones de las apps*.
+
+El usuario de cada sesión se busca en los atributos `usuario`, `Login`, `User`, `userName`, `UserName`, `Utilisateur` y `SPRING_SECURITY_LAST_USERNAME`, como hace el Manager. Si la app lo guarda con otro nombre, la sesión aparece como *Sin identificar*. Se detallan como máximo 100 sesiones por app, y cada consulta queda en el historial.
+
+La clave del Manager se guarda en `panel-data/config.json`, que el panel deja legible solo por su dueño, y nunca se envía al navegador.
+
 ## Acceso desde otro equipo
 
 Quien entra al panel puede ejecutar código en el servidor, así que no lo expongas directo a internet. Lo más simple es un túnel SSH:

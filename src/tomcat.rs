@@ -43,6 +43,11 @@ pub struct Instance {
     /// Nombre del servicio de systemd o de Windows. Vacío = usar los scripts catalina.
     #[serde(default)]
     pub service: String,
+    /// Usuario del Manager con el rol manager-jmx, para leer las sesiones. Vacío = sin sesiones.
+    #[serde(default)]
+    pub manager_user: String,
+    #[serde(default)]
+    pub manager_password: String,
 }
 
 #[derive(Clone, Serialize)]
