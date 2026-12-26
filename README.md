@@ -122,16 +122,27 @@ Cada instancia necesita puertos propios en `conf/server.xml`, incluido el de apa
 ## Cómo despliega un WAR
 
 1. Sube el archivo y lo revisa, sin tocar Tomcat.
-2. Pide confirmación.
-3. Detiene Tomcat y mueve la versión actual, WAR y carpeta expandida, a `panel-backups/APP/FECHA` dentro de la instancia.
-4. Coloca el WAR nuevo, inicia Tomcat y comprueba que la app responda.
-5. Si falla, ofrece volver a la versión anterior.
+2. Pide confirmación. El diálogo dice si se puede sin reiniciar Tomcat y, si no, por qué.
+3. Guarda la versión actual en `panel-backups/APP/FECHA` dentro de la instancia.
+4. Cambia la app de una de dos formas:
+    - **Sin reiniciar Tomcat** (lo normal): reemplaza el WAR de una vez, sin borrarlo antes. Tomcat recarga solo esa app en unos segundos, y las demás apps siguen funcionando. El panel sigue la carga por JMX y después comprueba que la app responda. Si la versión nueva no arranca, pone de vuelta la anterior, también sin reiniciar.
+    - **Reiniciando Tomcat**, como antes: detiene Tomcat, mueve el WAR y la carpeta actuales al respaldo, coloca el nuevo y lo inicia. Si falla, ofrece volver a la versión anterior.
+5. Restaurar un respaldo sigue el mismo camino.
+
+Para desplegar sin reiniciar, el panel necesita:
+
+- el acceso al Manager (*Ajustes → Acceso al Manager*), para saber cuándo terminó de cargar la app;
+- `autoDeploy="true"` en el `Host` de `server.xml`, que es el valor de Tomcat;
+- que la app esté desplegada como WAR y no solo como carpeta.
+
+Si falta alguna, o algo falla antes de tocar la app, reinicia Tomcat como antes y lo anota en los pasos.
+
+Al recargar sin reiniciar, Tomcat vuelve a expandir el WAR: los archivos que la app haya guardado dentro de su carpeta expandida se pierden. El contexto de la app en `conf/Catalina/localhost/APP.xml` se conserva, y el panel guarda una copia en el respaldo.
 
 - Se guardan los últimos 5 respaldos de cada app. Los más antiguos se borran.
-- La carpeta expandida se reemplaza. Si tu app guarda archivos de usuarios ahí dentro, quedarán en el respaldo y no en la versión nueva.
+- La carpeta expandida se reemplaza. Si tu app guarda archivos de usuarios ahí dentro, no pasan a la versión nueva.
 - Los respaldos no incluyen la base de datos.
 - Para actualizar una app usa su botón *Actualizar*: conserva el nombre aunque el archivo se llame distinto. *Subir WAR nuevo* usa el nombre del archivo, y si ya hay una app con ese nombre lo avisa antes de reemplazarla.
-- Por ahora, desplegar reinicia Tomcat entero: todas las apps de la instancia dejan de responder por un momento. Desplegar sin reiniciar está en la Fase 5.
 
 ## Reiniciar y quitar una app
 

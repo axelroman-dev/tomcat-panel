@@ -312,6 +312,7 @@ const loadApps = attempt(async (id) => {
   if (i.running) $('#apps-hint').textContent = sessionsHint;
   const http = i.server?.connectors.find((c) => c.kind === 'http');
   // Las apps quitadas no van en la lista principal: tienen su propio diálogo.
+  appsList = list;
   removedApps = list.filter((a) => a.removed);
   $('#removed-apps').hidden = !removedApps.length;
   $('#removed-apps').textContent = `Quitadas (${removedApps.length})`;
@@ -325,7 +326,7 @@ const loadApps = attempt(async (id) => {
       const pick = el('select', { ariaLabel: `Restaurar ${a.name}` },
         el('option', { value: '', textContent: 'Restaurar…' }),
         ...a.backups.map((b) => el('option', { value: b, textContent: stampDate(b) })));
-      pick.onchange = () => { const v = pick.value; pick.value = ''; if (v) restore(a.name, v); };
+      pick.onchange = () => { const v = pick.value; pick.value = ''; if (v) restore(a.name, v, a.restart); };
       actions.append(pick);
     }
     if (a.protected) actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
@@ -382,7 +383,7 @@ const removeApp = attempt(async (app, sessions) => {
   loadApps(i.id);
 });
 
-let removedApps = [];
+let removedApps = [], appsList = [];
 function renderRemoved() {
   const i = selected();
   if (!removedApps.length) { $('#removed-dialog').close(); return; }
@@ -392,7 +393,7 @@ function renderRemoved() {
       ...a.backups.map((b, n) => el('option', { value: b, textContent: n === 0 ? `${stampDate(b)} (la última)` : stampDate(b) })));
     const back = el('button', { className: 'primary', textContent: 'Restaurar', disabled: locked,
       title: i.running ? '' : 'Inicia Tomcat para restaurar.' });
-    back.onclick = () => { $('#removed-dialog').close(); restore(a.name, pick.value); };
+    back.onclick = () => { $('#removed-dialog').close(); restore(a.name, pick.value, a.restart); };
     const purge = el('button', { className: 'danger', textContent: 'Borrar para siempre', disabled: !!i.op?.running });
     purge.onclick = attempt(async () => {
       const yes = await ask(`¿Borrar ${a.name} para siempre?`,
@@ -457,7 +458,9 @@ $('#file').onchange = attempt(async () => {
   if (!warTarget && staged.current && !staged.current.removed) {
     lines.unshift(el('p', { className: 'notice warn', textContent: `Ya hay una app llamada ${staged.app} en esta instancia. Este WAR la reemplazará.` }));
   }
-  lines.push('Tomcat se reiniciará: todas las aplicaciones de esta instancia dejarán de responder por un momento.');
+  lines.push(staged.restart
+    ? `Tomcat se reiniciará, porque ${staged.restart}: todas las aplicaciones de esta instancia dejarán de responder por un momento.`
+    : 'Solo se recarga esta app: Tomcat y las demás apps siguen funcionando. Si la versión nueva no arranca, vuelve sola la anterior.');
   lines.push(...staged.warnings.map((w) => el('p', { className: 'notice warn', textContent: w })));
   const yes = await ask(`¿Desplegar ${staged.app} en ${i.config.name}?`, lines, 'Desplegar');
   await api(`/instances/${id}/upload/${staged.token}`, yes ? 'POST' : 'DELETE');
@@ -493,11 +496,14 @@ function uploadWar(id, app, file) {
   }).finally(() => { uploading = false; box.hidden = true; box.dataset.key = ''; if (selected()) render(); });
 }
 
-const restore = attempt(async (app, stamp) => {
+const restore = attempt(async (app, stamp, restart) => {
   const i = selected();
+  if (restart === undefined) restart = appsList.find((a) => a.name === app)?.restart ?? null;
   const lines = [`Volverá la versión que se guardó el ${stampDate(stamp)}. La actual también se respaldará.`];
-  if (i.running) lines.push('Tomcat se reiniciará: todas las aplicaciones de esta instancia dejarán de responder por un momento.');
-  if (!(await ask(`¿Restaurar ${app} en ${i.config.name}?`, lines, 'Restaurar', i.running ? 'warning solid' : 'primary'))) return;
+  if (i.running && restart) lines.push(`Tomcat se reiniciará, porque ${restart}: todas las aplicaciones de esta instancia dejarán de responder por un momento.`);
+  else if (i.running) lines.push('Solo se recarga esta app: Tomcat y las demás apps siguen funcionando. Si el respaldo no tiene WAR, Tomcat se reinicia.');
+  const solid = i.running && restart ? 'warning solid' : 'primary';
+  if (!(await ask(`¿Restaurar ${app} en ${i.config.name}?`, lines, 'Restaurar', solid))) return;
   await api(`/instances/${i.id}/restore`, 'POST', { app, backup: stamp });
   await refresh();
 });

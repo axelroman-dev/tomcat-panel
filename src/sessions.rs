@@ -129,6 +129,23 @@ fn returned(body: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+/// Estado de una app según Tomcat: cuándo inició su contexto (ms) y su estado
+/// (STARTED, FAILED...). None si Tomcat no la tiene cargada.
+pub async fn web_module(inst: &Instance, engine: &str, host: &str, app: &str) -> Result<Option<(u64, String)>, String> {
+    let mut name = format!("//{host}{}", context_of(app));
+    if let Some((_, version)) = app.split_once("##") {
+        name.push_str(&format!("##{version}"));
+    }
+    let body = jmx(inst, &[("qry", &format!("{engine}:j2eeType=WebModule,name={name},*"))]).await?;
+    Ok(parse_module(&body))
+}
+
+fn parse_module(body: &str) -> Option<(u64, String)> {
+    let value = |key: &str| body.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string());
+    let start = value("startTime: ")?.parse().ok()?;
+    Some((start, value("stateName: ").unwrap_or_default()))
+}
+
 /// Sesiones activas por contexto ("/tienda" -> 12), en una sola consulta.
 pub async fn counts(inst: &Instance) -> Result<HashMap<String, u64>, String> {
     let body = jmx(inst, &[("qry", "*:type=Manager,*")]).await?;
@@ -195,6 +212,13 @@ pub async fn detail(inst: &Instance, app: &str) -> Result<Detail, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estado_de_la_app() {
+        let body = "OK - Number of results: 1\n\nName: Catalina:j2eeType=WebModule,name=//localhost/tienda,J2EEApplication=none,J2EEServer=none\nmodelerType: org.apache.catalina.core.StandardContext\nstartTime: 1766721000123\nstateName: STARTED\n";
+        assert_eq!(parse_module(body), Some((1766721000123, "STARTED".into())));
+        assert_eq!(parse_module("OK - Number of results: 0\n"), None);
+    }
 
     #[test]
     fn base64_basico() {

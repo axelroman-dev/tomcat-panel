@@ -1,7 +1,8 @@
 //! Revisión de WAR, despliegue con respaldo y restauración.
 
 use crate::{
-    tomcat::{self, Health, Instance},
+    sessions,
+    tomcat::{self, Health, Instance, ServerXml},
     Reporter,
 };
 use serde::Serialize;
@@ -25,6 +26,8 @@ pub struct App {
     pub protected: bool,
     /// Quitada desde el panel: solo quedan sus respaldos.
     pub removed: bool,
+    /// Por qué cambiarla obliga a reiniciar Tomcat. None: se recarga sola.
+    pub restart: Option<String>,
 }
 
 /// El Manager lo usa el panel para leer sesiones; reemplazarlo lo dejaría sin acceso.
@@ -69,7 +72,8 @@ fn list_backups(inst: &Instance, app: &str) -> Vec<String> {
 }
 
 pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
-    let app_base = inst.server_xml()?.app_base;
+    let xml = inst.server_xml()?;
+    let app_base = xml.app_base.clone();
     let entries = fs::read_dir(&app_base).map_err(|e| format!("No pude leer {}: {e}", app_base.display()))?;
     let mut names = std::collections::BTreeSet::new();
     for e in entries.flatten() {
@@ -103,6 +107,7 @@ pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
                 backups: list_backups(inst, &name),
                 protected: PROTECTED.contains(&name.as_str()),
                 removed: !present.contains(&name),
+                restart: hot_blocker(inst, &xml, &name, &Source::War(PathBuf::new())),
                 name,
             }
         })
@@ -239,8 +244,173 @@ pub fn purge(inst: &Instance, app: &str) -> Result<(), String> {
     fs::remove_dir_all(&dir).map_err(|e| format!("No pude borrar los respaldos: {e}"))
 }
 
+/// Por qué una app no se puede cambiar sin reiniciar Tomcat. None: sí se puede.
+/// Lo que solo se sabe al intentarlo (Tomcat no responde por JMX, archivos en uso)
+/// cae igual al reinicio completo.
+pub fn hot_blocker(inst: &Instance, xml: &ServerXml, app: &str, source: &Source) -> Option<String> {
+    if !sessions::configured(inst) {
+        return Some("el panel no tiene acceso al Manager para seguir la carga de la app".into());
+    }
+    if !xml.auto_deploy {
+        return Some("el Host de server.xml tiene autoDeploy=\"false\"".into());
+    }
+    if !xml.app_base.join(format!("{app}.war")).exists() && xml.app_base.join(app).exists() {
+        return Some("la app está desplegada como carpeta, sin WAR".into());
+    }
+    if let Source::Backup(stamp) = source {
+        if !backups_dir(inst, app).join(stamp).join(format!("{app}.war")).exists() {
+            return Some("ese respaldo no tiene WAR".into());
+        }
+    }
+    None
+}
+
+enum Hot {
+    /// No se cambió nada: se puede reiniciar Tomcat como siempre.
+    Skip(String),
+    /// Se intentó y falló; el mensaje dice si se volvió a la versión anterior.
+    Failed(String),
+}
+
+/// Espera a que Tomcat cargue la app de nuevo: otro startTime y estado STARTED.
+async fn wait_module(inst: &Instance, xml: &ServerXml, app: &str, before: Option<u64>) -> Result<(), String> {
+    // Tomcat revisa los WAR cada 10 s; cargar una app grande puede tardar más.
+    let begin = std::time::Instant::now();
+    while begin.elapsed() < Duration::from_secs(150) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        match sessions::web_module(inst, &xml.engine, &xml.host, app).await {
+            Ok(Some((start, state))) if Some(start) != before => {
+                if state == "STARTED" {
+                    return Ok(());
+                }
+                if state == "FAILED" || state == "STOPPED" {
+                    return Err(format!("Tomcat no pudo iniciar la app {app}. Revisa la consola."));
+                }
+            }
+            Ok(_) => {}
+            Err(e) => return Err(format!("No pude seguir la carga por JMX: {e}")),
+        }
+    }
+    Err(format!("Tomcat no cargó la app {app} en 2 minutos y medio. Revisa la consola."))
+}
+
+/// Comprueba la app por HTTP, como después de iniciar Tomcat.
+async fn check_http(xml: &ServerXml, app: &str) -> Result<Health, String> {
+    let path = tomcat::context_url(app);
+    let Some(http) = xml.connectors.iter().find(|c| c.kind == "http") else {
+        return Ok(Health::Ok(format!("Tomcat cargó la app {app} sin reiniciar.")));
+    };
+    match tomcat::http_status(&http.address, http.port, &path).await {
+        Some(404) => Ok(Health::Warn(format!(
+            "Cargada sin reiniciar Tomcat, pero {path} devolvió 404. Es normal si la app no tiene página de inicio; compruébala."
+        ))),
+        Some(code @ 500..) => Err(format!("La app respondió con error {code} en {path}.")),
+        Some(code) => Ok(Health::Ok(format!("Cargada sin reiniciar Tomcat. La app responde en {path} (HTTP {code})."))),
+        None => Err(format!("La app no responde en {path}.")),
+    }
+}
+
+/// Cambia el WAR con Tomcat encendido. El WAR se reemplaza de una vez, sin borrarlo antes:
+/// si por un momento no estuviera, Tomcat lo tomaría como quitado y borraría también
+/// el contexto de la app en conf/.
+async fn hot(inst: &Instance, rep: &Reporter, app: &str, source: &Source, xml: &ServerXml, temp: &Path) -> Result<Health, Hot> {
+    let war = xml.app_base.join(format!("{app}.war"));
+    let root = backups_dir(inst, app);
+    let before = match sessions::web_module(inst, &xml.engine, &xml.host, app).await {
+        Ok(state) => state.map(|(start, _)| start),
+        Err(e) => return Err(Hot::Skip(format!("el Manager no respondió: {e}"))),
+    };
+    if let Source::Backup(stamp) = source {
+        if let Err(e) = tokio::fs::copy(root.join(stamp).join(format!("{app}.war")), temp).await {
+            return Err(Hot::Skip(format!("no pude leer el respaldo: {e}")));
+        }
+    }
+
+    rep.step("Respaldando la versión actual");
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let backup = root.join(&stamp);
+    let had_previous = war.exists();
+    let context_xml = inst.base_dir().join("conf").join(&xml.engine).join(&xml.host).join(format!("{app}.xml"));
+    if had_previous {
+        let copied = async {
+            fs::create_dir_all(&backup)?;
+            tokio::fs::copy(&war, backup.join(format!("{app}.war"))).await?;
+            if context_xml.exists() {
+                tokio::fs::copy(&context_xml, backup.join(format!("{app}.xml"))).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        if let Err(e) = copied.await {
+            let _ = fs::remove_dir_all(&backup);
+            return Err(Hot::Skip(format!("no pude respaldar la versión actual: {e}")));
+        }
+    }
+
+    rep.step("Colocando el WAR nuevo: Tomcat carga solo esta app");
+    if let Err(e) = rename(temp, &war).await {
+        let _ = fs::remove_dir_all(&backup);
+        return Err(Hot::Skip(e));
+    }
+    rep.step("Esperando que Tomcat cargue la app");
+    let loaded = match wait_module(inst, xml, app, before).await {
+        Ok(()) => {
+            rep.step("Comprobando que la app responda");
+            check_http(xml, app).await
+        }
+        Err(e) => Err(e),
+    };
+    let restore_context = || {
+        if had_previous && !context_xml.exists() && backup.join(format!("{app}.xml")).exists() {
+            let _ = fs::copy(backup.join(format!("{app}.xml")), &context_xml);
+        }
+    };
+    restore_context();
+    match loaded {
+        Ok(health) => {
+            if had_previous {
+                rep.rollback(app, &stamp);
+            }
+            if let Source::Backup(old) = source {
+                let _ = fs::remove_dir_all(root.join(old));
+            }
+            for old in list_backups(inst, app).into_iter().skip(KEEP_BACKUPS) {
+                let _ = fs::remove_dir_all(root.join(old));
+            }
+            Ok(health)
+        }
+        Err(e) if !had_previous => {
+            // App nueva que no arrancó: se quita, como si no se hubiera desplegado.
+            let _ = fs::remove_file(&war);
+            Err(Hot::Failed(format!("{e} La app nueva se quitó.")))
+        }
+        Err(e) => {
+            rep.step("Volviendo a la versión anterior, sin reiniciar Tomcat");
+            let now = sessions::web_module(inst, &xml.engine, &xml.host, app).await.ok().flatten().map(|(s, _)| s);
+            let back = async {
+                tokio::fs::copy(backup.join(format!("{app}.war")), temp).await.map_err(|e| e.to_string())?;
+                rename(temp, &war).await?;
+                wait_module(inst, xml, app, now).await
+            };
+            let result = back.await;
+            restore_context();
+            match result {
+                Ok(()) => {
+                    // Es la misma versión que vuelve a correr: no hace falta guardarla dos veces.
+                    let _ = fs::remove_dir_all(&backup);
+                    Err(Hot::Failed(format!("{e} Se volvió a la versión anterior sin reiniciar Tomcat.")))
+                }
+                Err(e2) => {
+                    rep.rollback(app, &stamp);
+                    Err(Hot::Failed(format!("{e} Al volver a la versión anterior también falló: {e2} La versión anterior quedó en los respaldos.")))
+                }
+            }
+        }
+    }
+}
+
 pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source) -> Result<Health, String> {
-    let app_base = inst.server_xml()?.app_base;
+    let xml = inst.server_xml()?;
+    let app_base = xml.app_base.clone();
     if !tomcat::is_running(inst).await {
         if let Some(problem) = tomcat::unknown_owner(inst).await {
             return Err(format!("{problem} No se cambió nada."));
@@ -267,6 +437,23 @@ pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source)
 
     let was_running = tomcat::is_running(inst).await;
     if was_running {
+        match hot_blocker(inst, &xml, app, &source) {
+            None => match hot(inst, rep, app, &source, &xml, &temp).await {
+                Ok(health) => {
+                    let _ = fs::remove_file(&temp);
+                    return Ok(health);
+                }
+                Err(Hot::Failed(e)) => {
+                    let _ = fs::remove_file(&temp);
+                    return Err(e);
+                }
+                Err(Hot::Skip(why)) => rep.step(&format!("No se pudo sin reiniciar: {why}. Se reiniciará Tomcat")),
+            },
+            Some(why) => rep.step(&format!("Sin reiniciar no se puede: {why}. Se reiniciará Tomcat")),
+        }
+        if matches!(source, Source::Backup(_)) {
+            let _ = fs::remove_file(&temp);
+        }
         rep.step("Deteniendo Tomcat");
         if let Err(e) = tomcat::stop(inst).await {
             let _ = fs::remove_file(&temp);

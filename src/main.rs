@@ -541,9 +541,10 @@ async fn upload(
         }
     };
     let current = deploy::list_apps(&inst)?.into_iter().find(|a| a.name == q.app);
+    let restart = inst.server_xml().ok().and_then(|x| deploy::hot_blocker(&inst, &x, &q.app, &deploy::Source::War(path.clone())));
     let staged = Staged { instance: id, app: q.app.clone(), path, at: Instant::now() };
     app.staged.lock().unwrap().insert(token.clone(), staged);
-    Ok(Json(json!({ "token": token, "app": q.app, "size": size, "warnings": warnings, "current": current })))
+    Ok(Json(json!({ "token": token, "app": q.app, "size": size, "warnings": warnings, "current": current, "restart": restart })))
 }
 
 /// Con Tomcat detenido no se despliega ni se restaura: no se podría comprobar que la app responda.

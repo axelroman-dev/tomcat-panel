@@ -68,6 +68,11 @@ pub struct ServerXml {
     pub shutdown_disabled: bool,
     pub connectors: Vec<Connector>,
     pub app_base: PathBuf,
+    /// Host autoDeploy: Tomcat vuelve a cargar una app cuando cambia su WAR.
+    pub auto_deploy: bool,
+    /// Nombres del Engine y del Host, para las rutas de JMX y de conf/Engine/Host.
+    pub engine: String,
+    pub host: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -192,17 +197,23 @@ pub fn parse_server_xml(text: &str, base: &Path) -> Result<ServerXml, String> {
             })
         })
         .collect();
-    let app_base = doc
+    let engine = doc.descendants().find(|n| n.has_tag_name("Engine"));
+    let default_host = engine.and_then(|e| e.attribute("defaultHost")).unwrap_or("localhost");
+    let host = doc
         .descendants()
-        .find(|n| n.has_tag_name("Host"))
-        .and_then(|n| n.attribute("appBase"))
-        .filter(|a| !a.contains("${"))
-        .unwrap_or("webapps");
+        .filter(|n| n.has_tag_name("Host"))
+        .find(|n| n.attribute("name") == Some(default_host))
+        .or_else(|| doc.descendants().find(|n| n.has_tag_name("Host")));
+    let app_base = host.and_then(|n| n.attribute("appBase")).filter(|a| !a.contains("${")).unwrap_or("webapps");
+    let auto_deploy = host.and_then(|n| n.attribute("autoDeploy")).map_or(true, |v| v.trim().eq_ignore_ascii_case("true"));
     Ok(ServerXml {
         shutdown: port(doc.root_element().attribute("port")),
         shutdown_disabled: doc.root_element().attribute("port").is_some_and(|p| p.trim() == "-1"),
         connectors,
         app_base: base.join(app_base),
+        auto_deploy,
+        engine: engine.and_then(|e| e.attribute("name")).unwrap_or("Catalina").to_string(),
+        host: host.and_then(|h| h.attribute("name")).unwrap_or("localhost").to_string(),
     })
 }
 
@@ -463,7 +474,7 @@ pub fn context_url(app: &str) -> String {
     }
 }
 
-async fn http_status(address: &str, port: u16, path: &str) -> Option<u16> {
+pub async fn http_status(address: &str, port: u16, path: &str) -> Option<u16> {
     timeout(Duration::from_secs(10), async {
         let mut s = TcpStream::connect((address, port)).await.ok()?;
         let req = format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nUser-Agent: tomcat-panel\r\nConnection: close\r\n\r\n");
