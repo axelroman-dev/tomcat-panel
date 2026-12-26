@@ -162,6 +162,8 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
         ["audit", "retention"] => true,
         // Detener o reiniciar Tomcat deja sin servicio a todas sus apps.
         ["instances", _, "action", "stop" | "restart" | "kill"] => true,
+        // Cambia server.xml y tomcat-users.xml, y puede reiniciar Tomcat.
+        ["instances", _, "users", "hash"] => true,
         _ => false,
     }
 }
@@ -229,6 +231,8 @@ mod tests {
         assert!(sensitive(&del, "/instances/a/apps", "app=x&forever=true"));
         assert!(!sensitive(&del, "/instances/a/apps", "app=x"));
         assert!(sensitive(&del, "/instances/a/conf/file", "path=conf/x.properties"));
+        assert!(sensitive(&Method::POST, "/instances/a/users/hash", ""));
+        assert_eq!(required(&Method::POST, "/instances/a/users/hash", ""), Role::Admin);
         assert!(sensitive(&Method::PUT, "/instances/a/env", ""));
         assert!(sensitive(&Method::POST, "/panel-users", ""));
         assert!(sensitive(&Method::PUT, "/panel-users/ana/active", ""));

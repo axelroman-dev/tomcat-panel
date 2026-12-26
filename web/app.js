@@ -1361,10 +1361,16 @@ const loadUsers = attempt(async () => {
   users = data;
   const l = data.list;
   const note = $('#users-note');
-  note.hidden = l.writable && !l.hashed;
-  note.textContent = !l.writable ? 'El usuario con el que corre el panel no puede escribir conf/tomcat-users.xml.'
-    : l.hashed ? 'Este Tomcat guarda las claves con hash. Puedes cambiar roles, pero las claves por ahora se cambian en la pestaña Archivos.' : '';
-  $('#user-add').disabled = !l.writable || l.hashed;
+  note.hidden = l.writable && !l.unsupported && !l.can_enable;
+  note.className = `notice ${!l.writable || l.unsupported ? 'warn' : 'info'}`;
+  if (!l.writable) note.textContent = 'El usuario con el que corre el panel no puede escribir conf/tomcat-users.xml.';
+  else if (l.unsupported) note.textContent = `Este Tomcat guarda las claves con hash (${l.unsupported}) y el panel no sabe generarlas. Puedes cambiar roles; las claves se cambian en la pestaña Archivos.`;
+  else if (l.can_enable) note.replaceChildren(
+    el('span', { textContent: 'Las claves están en texto plano: cualquiera que pueda leer tomcat-users.xml las ve. ' }),
+    el('button', { className: 'link', textContent: 'Guardar las claves con hash', onclick: enableHashing }));
+  $('#users-hint').textContent = 'Usuarios de conf/tomcat-users.xml. Tomcat los vuelve a leer en unos segundos, sin reiniciar.'
+    + (l.hashed && !l.unsupported ? ' Las claves se guardan con hash.' : '');
+  $('#user-add').disabled = !l.writable || !!l.unsupported;
   $('#users-rows').replaceChildren(...(l.users.length ? l.users.map((u) => {
     const actions = el('td', { className: 'row-actions' });
     if (u.protected) actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
@@ -1377,6 +1383,27 @@ const loadUsers = attempt(async () => {
         : el('span', { className: 'muted', textContent: 'Sin roles' })),
       actions);
   }) : [el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'No hay usuarios.' }))]));
+});
+
+const enableHashing = attempt(async () => {
+  const i = selected(), n = users?.list.users.length ?? 0;
+  const yes = await ask('¿Guardar las claves con hash?', [
+    `Las claves de ${n === 1 ? 'el usuario' : `los ${n} usuarios`} de tomcat-users.xml se guardan con PBKDF2 (SHA-512), y server.xml recibe el CredentialHandler para que Tomcat las compare así. Las claves no cambian: cada quien entra con la misma.`,
+    'Desde ahí el panel guarda cada clave nueva con hash. Para verlas en texto plano ya no habrá forma: si alguien olvida la suya, se le pone otra.',
+    i.running ? 'Tomcat está encendido: se reiniciará para leer el cambio. Antes, el panel comprueba que la configuración nueva funcione; si no, deja todo como estaba.'
+      : 'Tomcat está detenido: lo usará al iniciar.',
+  ], 'Guardar con hash', i.running ? 'warning solid' : 'primary');
+  if (!yes) return;
+  await api(`/instances/${i.id}/users/hash`, 'POST');
+  await refresh();
+  // Cuando termine, la lista vuelve a leer el estado de las claves.
+  const id = i.id;
+  const wait = setInterval(() => {
+    const now = instances.find((x) => x.id === id);
+    if (now?.op?.running) return;
+    clearInterval(wait);
+    if (current === id) loadUsers();
+  }, 1000);
 });
 
 const userForm = $('#user-form');

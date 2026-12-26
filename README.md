@@ -48,6 +48,7 @@ Con *Agregar instancia → Crear una nueva* eliges el nombre, la versión y, si 
 2. Crea la carpeta de la instancia (`CATALINA_BASE`) en `panel-data/instances/ID`, con su `conf`, `logs` y `webapps`. Solo copia la app `manager`, que el panel usa para las sesiones y que Tomcat solo deja abrir desde este equipo. No copia `ROOT` ni los ejemplos: las apps se administran desde el panel.
 3. Elige puertos libres desde el 8080 (HTTP) y el 8005 (apagado), sin repetir los de otras instancias. El puerto de apagado escucha solo en `127.0.0.1` y con una palabra aleatoria.
 4. Crea en `tomcat-users.xml` el usuario `tomcat-panel`, con una clave aleatoria y los roles `manager-script` y `manager-jmx`, para que las sesiones funcionen sin configurar nada.
+5. Deja las claves de `tomcat-users.xml` guardadas con hash desde el principio (ver [Claves con hash](#claves-con-hash)).
 
 Una instancia encendida no se puede quitar: hay que detenerla antes, para que no quede un Tomcat corriendo que el panel ya no ve. Al quitar una instancia creada por el panel, puedes borrar también su carpeta. Las instancias registradas nunca se borran del disco. Si quitas una instancia creada por el panel sin borrar su carpeta, puedes volver a agregarla desde *Agregar instancia → Recuperar una instancia del panel*: vuelve con sus apps, su configuración, sus logs y el acceso al Manager. La versión de Tomcat no se elige: el panel la lee de `panel-instance.json`, una ficha que guarda en la carpeta al crear la instancia. Si la carpeta no la tiene, busca la versión en los logs (`Apache Tomcat/X.Y.Z`). Si tampoco hay logs, compara los archivos de `conf/` con los de cada versión descargada. Si no logra identificarla, o la versión no está descargada, no deja agregar la instancia.
 
@@ -71,7 +72,25 @@ En la pestaña *Usuarios* están los usuarios de `conf/tomcat-users.xml` y sus r
 - Tomcat vuelve a leer los usuarios en unos segundos, sin reiniciar.
 - El usuario con el que el panel lee las sesiones (`tomcat-panel` o el que configuraste) aparece protegido.
 - Si un usuario tiene `manager-gui` junto con `manager-script` o `manager-jmx`, el panel avisa: Tomcat recomienda separarlos.
-- Si el `Realm` de `server.xml` guarda las claves con hash (`CredentialHandler`), por ahora solo se pueden cambiar los roles. Las claves se cambian en la pestaña *Archivos*.
+
+### Claves con hash
+
+Tomcat trae las claves de `tomcat-users.xml` en texto plano: cualquiera que pueda leer el archivo las ve. Con un `CredentialHandler` en el `UserDatabaseRealm` de `server.xml`, las guarda con hash y las compara así.
+
+- **Instancias nuevas:** el panel las crea ya con hash.
+- **Un Tomcat que tenía las claves en texto plano:** la pestaña *Usuarios* lo avisa, con el botón **Guardar las claves con hash**. El panel:
+    1. agrega a `server.xml` un `SecretKeyCredentialHandler` con PBKDF2 (SHA-512, 100 000 iteraciones);
+    2. pasa a hash las claves de todos los usuarios, que siguen entrando con la misma;
+    3. guarda los dos archivos con respaldo en el historial;
+    4. ejecuta `configtest`; si Tomcat no acepta la configuración, vuelve atrás los dos archivos;
+    5. si Tomcat estaba encendido, lo reinicia y comprueba que el panel siga entrando al Manager.
+
+    Pide otra vez tu contraseña. Un valor que ya tenía forma de hash se deja como estaba.
+- **Después,** cada clave que agregues o cambies en *Usuarios* se guarda con el hash que use ese Tomcat. El panel sabe generar PBKDF2 con SHA-1, SHA-256 o SHA-512 (`SecretKeyCredentialHandler`), y SHA-256 o SHA-512 (`MessageDigestCredentialHandler`). Con otro tipo, como MD5, solo se pueden cambiar los roles, y las claves se cambian en la pestaña *Archivos*.
+
+Una clave con hash ya no se puede leer: si alguien olvida la suya, se le pone otra. La del usuario `tomcat-panel` va con una sola iteración, porque es aleatoria y larga, y el panel entra al Manager a cada rato: así no le cuesta CPU a Tomcat en cada consulta. Al recuperar una instancia con hash, el panel le genera una clave nueva a su usuario.
+
+Con autenticación BASIC, como la del Manager, Tomcat lee la clave en ISO-8859-1: una clave con tildes o ñ puede no funcionar desde `curl` o un script. Esto pasa igual con texto plano.
 
 ## Ajustes de una instancia
 
@@ -352,6 +371,9 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/sessions.rs`: leer sesiones con el proxy JMX del Manager
 - `src/confedit.rs`: editor de archivos de configuración
 - `src/users.rs`: usuarios y roles de `tomcat-users.xml`
+- `src/credentials.rs`: claves con hash en el formato de Tomcat
 - `src/settings.rs`: formulario de puertos y memoria
 - `src/envvars.rs`: variables de entorno y secretos
+- `src/tls.rs`: HTTPS propio
+- `src/audit.rs`: historial del panel por mes
 - `web/`: interfaz

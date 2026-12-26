@@ -112,7 +112,7 @@ pub fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// tomcat-users.xml con solo el usuario del panel.
+/// tomcat-users.xml con solo el usuario del panel. `password` va tal como se guarda.
 fn users_xml(password: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Creado por tomcat-panel. -->\n<tomcat-users xmlns=\"http://tomcat.apache.org/xml\"\n              xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n              xsi:schemaLocation=\"http://tomcat.apache.org/xml tomcat-users.xsd\"\n              version=\"1.0\">\n  <role rolename=\"manager-script\"/>\n  <role rolename=\"manager-jmx\"/>\n  <user username=\"{PANEL_USER}\" password=\"{}\" roles=\"{PANEL_ROLES}\"/>\n</tomcat-users>\n",
@@ -139,7 +139,11 @@ pub async fn create_base(home: &Path, base: &Path, taken: &HashSet<u16>) -> Resu
 
     let template = fs::read_to_string(home.join("conf").join("server.xml")).map_err(|e| format!("No pude leer server.xml: {e}"))?;
     let server_xml = adapt_server_xml(&template, http, shutdown)?;
+    // Las instancias nuevas guardan las claves con hash desde el principio. Si la plantilla
+    // no tiene el Realm de siempre, quedan como las trae Tomcat.
+    let server_xml = crate::credentials::enable(&server_xml).unwrap_or(server_xml);
     let password = random(32);
+    let stored = stored_panel_password(&server_xml, &password);
 
     let build = || -> std::io::Result<()> {
         copy_dir(&home.join("conf"), &base.join("conf"))?;
@@ -155,7 +159,7 @@ pub async fn create_base(home: &Path, base: &Path, taken: &HashSet<u16>) -> Resu
             }
         }
         fs::write(base.join("conf").join("server.xml"), &server_xml)?;
-        write_private(&base.join("conf").join("tomcat-users.xml"), &users_xml(&password))
+        write_private(&base.join("conf").join("tomcat-users.xml"), &users_xml(&stored))
     };
     if let Err(e) = build() {
         let _ = fs::remove_dir_all(base);
@@ -187,7 +191,11 @@ pub fn add_panel_user(inst: &Instance) -> Result<(String, PathBuf), String> {
     let path = inst.base_dir().join("conf").join("tomcat-users.xml");
     let text = fs::read_to_string(&path).map_err(|e| format!("No pude leer {}: {e}", path.display()))?;
     let password = random(32);
-    let updated = with_panel_user(&text, &password)?;
+    let server = fs::read_to_string(inst.base_dir().join("conf").join("server.xml")).unwrap_or_default();
+    if let crate::credentials::Realm::Unsupported(why) = crate::credentials::realm_of(&server) {
+        return Err(format!("Este Tomcat guarda las claves con hash ({why}) y el panel no sabe generarlas. Agrega el usuario {PANEL_USER} a mano o cambia el CredentialHandler."));
+    }
+    let updated = with_panel_user(&text, &stored_panel_password(&server, &password))?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let backup = path.with_file_name(format!("tomcat-users.xml.panel-{stamp}.bak"));
     fs::copy(&path, &backup).map_err(|e| format!("No pude respaldar tomcat-users.xml: {e}"))?;
@@ -303,8 +311,22 @@ pub fn identify_version(base: &Path, data: &Path) -> Option<(String, &'static st
     version_from_conf(base, data).map(|v| (v, "conf"))
 }
 
-/// La clave del usuario del panel, leída de conf/tomcat-users.xml.
+/// La clave del usuario del panel como se guarda en tomcat-users.xml: con hash si el Realm
+/// lo usa. Una sola iteración: es aleatoria y larga, y el panel entra al Manager a cada rato.
+fn stored_panel_password(server_xml: &str, password: &str) -> String {
+    match crate::credentials::realm_of(server_xml) {
+        crate::credentials::Realm::Hashed(h) => h.hash_with(password, 1),
+        _ => password.to_string(),
+    }
+}
+
+/// La clave del usuario del panel, leída de conf/tomcat-users.xml. Con hash no se puede
+/// leer: None, y quien la pide genera otra.
 pub fn panel_password(base: &Path) -> Option<String> {
+    let server = fs::read_to_string(base.join("conf").join("server.xml")).unwrap_or_default();
+    if !matches!(crate::credentials::realm_of(&server), crate::credentials::Realm::Plain | crate::credentials::Realm::Missing) {
+        return None;
+    }
     let text = fs::read_to_string(base.join("conf").join("tomcat-users.xml")).ok()?;
     let doc = roxmltree::Document::parse(&text).ok()?;
     doc.descendants()

@@ -49,7 +49,7 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 34 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS y el resumen del configtest.
+Hay 36 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest y las claves con hash comparadas con las de Tomcat.
 
 ## Pendiente
 
@@ -103,7 +103,7 @@ MVP:
 Después del MVP:
 
 - [x] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
-- [ ] Guardar las claves de Tomcat con hash (`CredentialHandler`) y poder cambiarlas también en ese caso
+- [x] Guardar las claves de Tomcat con hash (`CredentialHandler`) y poder cambiarlas también en ese caso: instancias nuevas con hash y un botón para pasar las existentes
 - [x] Editar puertos y memoria de una instancia con un formulario
 - [x] Juntar en *Ajustes* todo lo configurable de una instancia (general, puertos, opciones de Java, acceso al Manager, quitar) y dejar *Archivos* como visor, con edición avanzada a propósito y las mismas reglas que los formularios
 - [x] Variables de entorno y secretos por instancia, sin editar archivos a mano

@@ -19,6 +19,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "http1", "http2", "tokio", "service"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+# PBKDF2 para las claves de tomcat-users.xml; ya viene con rustls, no agrega código.
+ring = "0.17"
 sha2 = "0.10"
 sysinfo = { version = "0.36", default-features = false, features = ["system", "network"] }
 tokio = { version = "1", features = ["full"] }

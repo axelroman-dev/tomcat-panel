@@ -3,6 +3,7 @@
 //! misma validación, respaldo e historial.
 
 use crate::confedit;
+use crate::credentials::{self, Realm};
 use crate::provision::{insert_before_close, replace_ranges, xml_escape};
 use crate::tomcat::Instance;
 use std::collections::BTreeSet;
@@ -35,8 +36,12 @@ pub struct Listing {
     pub roles: Vec<String>,
     pub version: String,
     pub writable: bool,
-    /// Las claves van con hash (CredentialHandler en server.xml): el panel aún no sabe generarlas.
+    /// Las claves van con hash (CredentialHandler en server.xml).
     pub hashed: bool,
+    /// Con hash de un tipo que el panel no sabe generar: las claves se cambian a mano.
+    pub unsupported: Option<String>,
+    /// server.xml tiene un UserDatabaseRealm sin hash: se puede activar desde el panel.
+    pub can_enable: bool,
 }
 
 fn user_name<'a>(n: &roxmltree::Node<'a, '_>) -> Option<&'a str> {
@@ -55,20 +60,9 @@ fn parse(text: &str) -> Result<roxmltree::Document<'_>, String> {
     Ok(doc)
 }
 
-/// ¿El Realm de server.xml usa claves con hash?
-fn hashed(inst: &Instance) -> bool {
-    let Ok(text) = std::fs::read_to_string(inst.base_dir().join("conf").join("server.xml")) else { return false };
-    let Ok(doc) = roxmltree::Document::parse_with_options(&text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }) else {
-        return false;
-    };
-    doc.descendants()
-        .filter(|n| n.has_tag_name("Realm") && n.attribute("className").is_some_and(|c| c.ends_with("UserDatabaseRealm")))
-        .any(|realm| {
-            realm.children().any(|c| {
-                c.has_tag_name("CredentialHandler")
-                    && !c.attribute("algorithm").is_none_or(|a| a.is_empty())
-            }) || realm.attribute("digest").is_some_and(|d| !d.is_empty())
-        })
+/// Cómo compara las claves el Realm de server.xml de la instancia.
+pub fn realm(inst: &Instance) -> Realm {
+    std::fs::read_to_string(inst.base_dir().join("conf").join("server.xml")).map_or(Realm::Missing, |t| credentials::realm_of(&t))
 }
 
 fn protected_users(inst: &Instance) -> Vec<String> {
@@ -106,7 +100,12 @@ pub fn list(inst: &Instance) -> Result<Listing, String> {
         roles: known.iter().cloned().chain(extra).collect(),
         version: opened.version,
         writable: opened.writable,
-        hashed: hashed(inst),
+        hashed: !matches!(realm(inst), Realm::Plain | Realm::Missing),
+        unsupported: match realm(inst) {
+            Realm::Unsupported(why) => Some(why),
+            _ => None,
+        },
+        can_enable: realm(inst) == Realm::Plain,
     })
 }
 
@@ -163,15 +162,24 @@ pub fn apply(inst: &Instance, text: &str, c: &Change) -> Result<String, String> 
     }
     let declared: Vec<&str> = root.children().filter(|n| n.has_tag_name("role")).filter_map(|n| n.attribute("rolename")).collect();
 
+    // La clave como la guarda este Tomcat: en texto plano o con hash.
+    let stored = match (c.password.is_empty(), realm(inst)) {
+        (true, _) => String::new(),
+        (false, Realm::Hashed(h)) => h.hash(&c.password),
+        (false, Realm::Unsupported(why)) => {
+            return Err(format!("Este Tomcat guarda las claves con hash ({why}) y el panel no sabe generarlas. Cambia la clave en la pestaña Archivos."))
+        }
+        (false, _) => c.password.clone(),
+    };
     let mut out = if c.original.is_empty() {
         if c.password.is_empty() {
             return Err("Escribe una clave para el usuario nuevo.".into());
         }
-        let line = format!("  {}\n", element(username, &c.password, &roles, &[]));
+        let line = format!("  {}\n", element(username, &stored, &roles, &[]));
         insert_before_close(text, &line)?
     } else {
         let node = users.iter().find(|n| user_name(n) == Some(c.original.as_str())).ok_or("Ese usuario ya no existe. Recarga la lista.")?;
-        let password = if c.password.is_empty() { node.attribute("password").unwrap_or("").to_string() } else { c.password.clone() };
+        let password = if c.password.is_empty() { node.attribute("password").unwrap_or("").to_string() } else { stored };
         // Se conservan los demás atributos, como fullName.
         let others: Vec<(String, String)> = node
             .attributes()
@@ -265,16 +273,26 @@ mod tests {
     }
 
     #[test]
-    fn detecta_claves_con_hash() {
+    fn claves_con_hash_al_agregar() {
         let dir = std::env::temp_dir().join(format!("tp-hash-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("conf")).unwrap();
         let i = Instance { home: dir.display().to_string(), ..Default::default() };
         let plain = r#"<Server><Service><Engine><Realm className="org.apache.catalina.realm.LockOutRealm"><Realm className="org.apache.catalina.realm.UserDatabaseRealm" resourceName="UserDatabase"/></Realm></Engine></Service></Server>"#;
         std::fs::write(dir.join("conf/server.xml"), plain).unwrap();
-        assert!(!hashed(&i));
-        let digest = plain.replace(r#"resourceName="UserDatabase"/>"#, r#"resourceName="UserDatabase"><CredentialHandler className="org.apache.catalina.realm.MessageDigestCredentialHandler" algorithm="sha-256"/></Realm>"#);
-        std::fs::write(dir.join("conf/server.xml"), digest).unwrap();
-        assert!(hashed(&i));
+        assert_eq!(realm(&i), Realm::Plain);
+        assert!(apply(&i, T, &change("", "luis", "clave", &[])).unwrap().contains("password=\"clave\""));
+        std::fs::write(dir.join("conf/server.xml"), credentials::enable(plain).unwrap()).unwrap();
+        let Realm::Hashed(h) = realm(&i) else { panic!() };
+        let out = apply(&i, T, &change("", "luis", "clave", &[])).unwrap();
+        let doc = roxmltree::Document::parse(&out).unwrap();
+        let stored = doc.descendants().find(|n| n.attribute("username") == Some("luis")).unwrap().attribute("password").unwrap();
+        assert!(stored.contains("$100000$") && h.verify("clave", stored));
+        // Editar sin clave conserva la guardada.
+        assert!(apply(&i, T, &change("ana", "ana", "", &["x"])).unwrap().contains("password=\"a&amp;1\""));
+        let md5 = plain.replace(r#"resourceName="UserDatabase"/>"#, r#"resourceName="UserDatabase"><CredentialHandler className="org.apache.catalina.realm.MessageDigestCredentialHandler" algorithm="MD5"/></Realm>"#);
+        std::fs::write(dir.join("conf/server.xml"), md5).unwrap();
+        assert!(apply(&i, T, &change("", "luis", "clave", &[])).unwrap_err().contains("no sabe generarlas"));
+        assert!(apply(&i, T, &change("ana", "ana", "", &["x"])).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

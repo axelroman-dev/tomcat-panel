@@ -1,6 +1,7 @@
 mod accounts;
 mod audit;
 mod confedit;
+mod credentials;
 mod deploy;
 mod envvars;
 mod provision;
@@ -1468,6 +1469,14 @@ async fn recover_instance(State(app): State<Shared>, Json(b): Json<Recover>) -> 
         env: Vec::new(),
     };
     inst.validate()?;
+    let mut inst = inst;
+    // Con claves con hash la del panel no se puede leer: se le genera otra.
+    if inst.manager_user.is_empty() && !matches!(users::realm(&inst), credentials::Realm::Plain | credentials::Realm::Missing) {
+        if let Ok((password, _)) = provision::add_panel_user(&inst) {
+            inst.manager_user = provision::PANEL_USER.into();
+            inst.manager_password = password;
+        }
+    }
     {
         let mut config = app.config.lock().unwrap();
         config.instances.push(inst.clone());
@@ -1678,9 +1687,6 @@ struct UserChange {
 /// Agrega, edita o quita un usuario. Se guarda con el editor: valida, respalda y no pisa cambios.
 async fn change_user(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<UserChange>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
-    if !b.password.is_empty() && users::list(&inst).is_ok_and(|l| l.hashed) {
-        return Err("Este Tomcat guarda las claves con hash (CredentialHandler en server.xml) y el panel todavía no sabe generarlas. Cambia la clave en la pestaña Archivos.".to_string().into());
-    }
     let text = confedit::open(&inst, users::FILE)?.text;
     let (action, new_text) = if b.remove {
         (format!("Quitar usuario de Tomcat {}", b.original), users::remove(&inst, &text, &b.original)?)
@@ -1704,6 +1710,72 @@ async fn change_user(State(app): State<Shared>, Path(id): Path<String>, Json(b):
             Err(e.into())
         }
     }
+}
+
+/// Pasa las claves de tomcat-users.xml a hash y agrega el CredentialHandler en server.xml.
+/// Los dos archivos se guardan con respaldo; si Tomcat no acepta la configuración, se vuelven
+/// atrás. Con Tomcat encendido, lo reinicia para que lea el Realm nuevo.
+async fn enable_hashing(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if users::realm(&inst) != credentials::Realm::Plain {
+        return Err("Solo se puede activar en un Tomcat que guarda las claves en texto plano, con el UserDatabaseRealm de siempre.".to_string().into());
+    }
+    let server = confedit::open(&inst, "conf/server.xml")?;
+    let people = confedit::open(&inst, users::FILE)?;
+    if !server.writable || !people.writable {
+        return Err("El usuario del panel no puede escribir server.xml o tomcat-users.xml.".to_string().into());
+    }
+    let server_new = credentials::enable(&server.text)?;
+    let credentials::Realm::Hashed(handler) = credentials::realm_of(&server_new) else {
+        return Err("No pude preparar el CredentialHandler.".to_string().into());
+    };
+    // La clave del usuario del panel sale de su configuración: es la que sabe que funciona.
+    let known: Vec<(String, String)> = if inst.manager_user.is_empty() { vec![] } else { vec![(inst.manager_user.clone(), inst.manager_password.clone())] };
+    let result = credentials::hash_all(&people.text, &handler, &known)?;
+    let (people_new, count) = (result.text, result.hashed);
+    run_op(&app, inst, "Guardar claves con hash".into(), move |inst, rep| async move {
+        rep.step(&format!("Pasando a hash {count} {}", if count == 1 { "clave" } else { "claves" }));
+        if !result.kept.is_empty() {
+            rep.step(&format!("Ya tenían forma de hash y se dejaron como estaban: {}", result.kept.join(", ")));
+        }
+        let conflict = |e: String| if e == "CONFLICT" { "El archivo cambió en disco mientras tanto. Vuelve a intentarlo.".to_string() } else { e };
+        let saved_server = confedit::save(&inst, "conf/server.xml", &server_new, &server.version).map_err(conflict)?;
+        let saved_people = match confedit::save(&inst, users::FILE, &people_new, &people.version) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = confedit::save(&inst, "conf/server.xml", &server.text, &saved_server.version);
+                return Err(conflict(e));
+            }
+        };
+        let undo = || {
+            let _ = confedit::save(&inst, users::FILE, &people.text, &saved_people.version);
+            let _ = confedit::save(&inst, "conf/server.xml", &server.text, &saved_server.version);
+        };
+        rep.step("Comprobando la configuración");
+        if let tomcat::Check::Failed(lines) = tomcat::configtest(&inst).await {
+            undo();
+            rep.config_errors(lines);
+            return Err("Tomcat no aceptó la configuración nueva. Se volvieron atrás los dos archivos.".into());
+        }
+        if !tomcat::is_running(&inst).await {
+            return Ok(Health::Ok(format!("Listo: {count} {} con hash. Tomcat las usará al iniciar.", if count == 1 { "clave quedó" } else { "claves quedaron" })));
+        }
+        rep.step("Deteniendo Tomcat");
+        tomcat::stop(&inst).await?;
+        rep.step("Iniciando Tomcat");
+        let started = tomcat::start(&inst).await?;
+        let health = tomcat::wait_ready(&inst, &started, None).await?;
+        if sessions::configured(&inst) {
+            rep.step("Comprobando el acceso al Manager");
+            if let Err(e) = sessions::states(&inst).await {
+                return Ok(Health::Warn(format!("Las claves quedaron con hash, pero el panel no pudo entrar al Manager: {e}. Los archivos anteriores están en el historial de la pestaña Archivos.")));
+            }
+        }
+        Ok(match health {
+            Health::Ok(_) => Health::Ok(format!("Listo: {count} {} con hash y Tomcat reiniciado.", if count == 1 { "clave quedó" } else { "claves quedaron" })),
+            warn => warn,
+        })
+    })
 }
 
 // ---------- Puertos y memoria ----------
@@ -2261,6 +2333,7 @@ async fn main() {
         .route("/instances/{id}/apps", get(apps).delete(remove_app))
         .route("/instances/{id}/apps/reload", post(reload_app))
         .route("/instances/{id}/configtest", post(configtest))
+        .route("/instances/{id}/users/hash", post(enable_hashing))
         .route("/instances/{id}/apps/power/{command}", post(app_power))
         .route("/instances/{id}/apps/history", get(app_history))
         .route("/instances/{id}/sessions/expire", post(expire_sessions))
