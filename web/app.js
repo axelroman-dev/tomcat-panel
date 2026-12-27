@@ -547,8 +547,9 @@ const loadAlerts = attempt(async () => {
   alertsPasswordSet = a.smtp.password_set;
   f.password.placeholder = alertsPasswordSet ? 'Guardada; escribe otra para cambiarla' : '';
   f.recipients.value = a.recipients.join('\n');
-  for (const k of ['down', 'start', 'deploy', 'disk']) f[k].checked = a.events[k];
+  for (const k of ['down', 'start', 'deploy', 'disk', 'cert']) f[k].checked = a.events[k];
   f.disk_percent.value = a.disk_percent;
+  f.cert_days.value = a.cert_days;
   $('#alerts-enabled').checked = a.enabled;
   f.querySelector('.form-error').textContent = '';
   syncAlerts();
@@ -559,6 +560,7 @@ function syncAlerts() {
   $('#alerts-plain').hidden = f.security.value !== 'none';
   f.password.disabled = !f.username.value.trim();
   f.disk_percent.disabled = !f.disk.checked;
+  f.cert_days.disabled = !f.cert.checked;
 }
 
 // Al cambiar el cifrado, el puerto de siempre para ese tipo (si no se había cambiado a mano).
@@ -569,6 +571,7 @@ alertsForm.security.onchange = () => {
 };
 alertsForm.username.oninput = syncAlerts;
 alertsForm.disk.onchange = syncAlerts;
+alertsForm.cert.onchange = syncAlerts;
 
 function alertsBody() {
   const f = alertsForm;
@@ -576,8 +579,9 @@ function alertsBody() {
     enabled: $('#alerts-enabled').checked,
     smtp: { host: f.host.value, port: Number(f.port.value) || 0, security: f.security.value, username: f.username.value, password: f.password.value, from: f.from.value },
     recipients: f.recipients.value.split(/[\n,;]/).map((r) => r.trim()).filter(Boolean),
-    events: { down: f.down.checked, start: f.start.checked, deploy: f.deploy.checked, disk: f.disk.checked },
+    events: { down: f.down.checked, start: f.start.checked, deploy: f.deploy.checked, disk: f.disk.checked, cert: f.cert.checked },
     disk_percent: Number(f.disk_percent.value) || 0,
+    cert_days: Number(f.cert_days.value) || 0,
   };
 }
 
@@ -788,6 +792,8 @@ function select(id, draw = true) {
   if (tabNow() === 'conf' && current) loadConfFiles();
   if (tabNow() === 'users' && current) loadUsers();
   if (tabNow() === 'settings' && current) loadSettings();
+  metricsData = null;
+  if (tabNow() === 'metrics' && current) loadMetrics();
 }
 
 const act = attempt(async (what) => {
@@ -1386,7 +1392,7 @@ createForm.addEventListener('submit', async (e) => {
 
 // ---------- Pestañas ----------
 
-const TABS = ['apps', 'console', 'users', 'settings', 'conf'];
+const TABS = ['apps', 'console', 'metrics', 'users', 'settings', 'conf'];
 const tabNow = () => TABS.find((t) => $(`#tab-${t}`).getAttribute('aria-selected') === 'true');
 
 function showTab(name) {
@@ -1400,6 +1406,7 @@ function showTab(name) {
   if (name === 'conf' && confFor !== current) loadConfFiles();
   if (name === 'users' && usersFor !== current) loadUsers();
   if (name === 'settings' && settingsFor !== current) loadSettings();
+  if (name === 'metrics') loadMetrics(); else clearTimeout(metricsTimer);
 }
 for (const t of TABS) $(`#tab-${t}`).onclick = () => showTab(t);
 $('.tabs').addEventListener('keydown', (e) => {
@@ -1409,6 +1416,150 @@ $('.tabs').addEventListener('keydown', (e) => {
   showTab(next);
   $(`#tab-${next}`).focus();
 });
+
+// ---------- Métricas ----------
+
+let metricsData = null, metricsTimer = null;
+const SVG = 'http://www.w3.org/2000/svg';
+const svg = (tag, attrs = {}) => {
+  const n = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+};
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
+const pct = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)} %`;
+
+async function loadMetrics() {
+  clearTimeout(metricsTimer);
+  const id = current;
+  if (!id) return;
+  const hours = document.querySelector('[name=metrics-range]:checked').value;
+  try {
+    const d = await api(`/instances/${id}/metrics?hours=${hours}`);
+    if (id !== current) return;
+    metricsData = d;
+    drawMetrics();
+  } catch (err) {
+    $('#metrics-empty').hidden = false;
+    $('#metrics-empty').textContent = err.message;
+  }
+  // Mientras la pestaña está abierta, se actualiza con cada muestra nueva.
+  if (tabNow() === 'metrics' && view === 'instances') metricsTimer = setTimeout(loadMetrics, 15000);
+}
+document.querySelectorAll('[name=metrics-range]').forEach((r) => (r.onchange = loadMetrics));
+
+function drawMetrics() {
+  const d = metricsData;
+  if (!d) return;
+  const pts = d.points;
+  const since = Math.max(d.since, d.now - d.hours * 3600);
+  const fresh = pts.length && d.now - pts[pts.length - 1][0] <= d.interval * 3;
+  $('#metrics-hint').textContent = `Una muestra cada ${d.interval} segundos mientras Tomcat está encendido. ${d.cpus} ${d.cpus === 1 ? 'núcleo' : 'núcleos'} y ${size(d.total_mem)} en el servidor.`
+    + (d.since > d.now - d.hours * 3600 ? ` El historial empieza cuando arrancó el panel, a las ${hhmm(d.since)}.` : '');
+  const empty = !pts.length;
+  $('#metrics-empty').hidden = !empty;
+  $('#metrics-empty').textContent = empty ? (selected()?.running ? 'Juntando las primeras muestras: en unos segundos aparece la gráfica.' : 'Sin datos en este rango: Tomcat estuvo apagado. Las muestras se toman solo mientras está encendido.') : '';
+  document.querySelector('.chart-grid').hidden = empty;
+  $('#metrics-table').hidden = empty;
+  if (empty) return;
+
+  const cpu = pts.map((p) => p[1]), mem = pts.map((p) => p[2]);
+  const avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+  const stats = (box, now, average, peak) => box.replaceChildren(
+    ...[['Ahora', now], ['Promedio', average], ['Máximo', peak]].map(([k, v]) => el('span', {}, el('small', { textContent: k }), el('strong', { textContent: v }))),
+  );
+  stats($('#chart-cpu .chart-stats'), fresh ? pct(cpu[cpu.length - 1]) : 'Apagado', pct(avg(cpu)), pct(Math.max(...cpu)));
+  stats($('#chart-mem .chart-stats'), fresh ? size(mem[mem.length - 1]) : 'Apagado', size(avg(mem)), size(Math.max(...mem)));
+
+  const cpuTop = Math.min(100, niceTop(Math.max(10, Math.max(...cpu) * 1.2)));
+  drawChart($('#chart-cpu .chart'), pts, 1, { from: since, to: d.now, top: cpuTop, label: pct, axis: (v) => `${+v.toFixed(1)} %`, step: d.hours * 3600 / 360, name: 'CPU' });
+  const memPeak = Math.max(...mem);
+  const heapShown = d.heap && d.heap <= memPeak * 2.5;
+  // Tope redondo en MB o GB, no en bytes, para que el eje diga 250 MB y no 238.4 MB.
+  const MB = 1048576, wantMb = Math.max(memPeak * 1.2, heapShown ? d.heap * 1.08 : 0) / MB;
+  const memTop = (wantMb >= 1024 ? niceTop(wantMb / 1024) * 1024 : niceTop(wantMb)) * MB;
+  const memAxis = (v) => v >= 1024 * MB ? `${+(v / 1024 / MB).toFixed(2)} GB` : `${+(v / MB).toFixed(0)} MB`;
+  drawChart($('#chart-mem .chart'), pts, 2, {
+    from: since, to: d.now, top: memTop, label: size, axis: memAxis, step: d.hours * 3600 / 360, name: 'Memoria',
+    ref: heapShown ? { value: d.heap, text: `Máximo de Java (-Xmx): ${size(d.heap)}` } : null,
+  });
+  $('#chart-mem figcaption h3').title = 'Memoria que usa el proceso de Java en el sistema: el heap más lo que Java necesita aparte.';
+  if ($('#metrics-table').open) fillMetricsTable();
+}
+
+// Un tope redondo para el eje: 1, 2 o 5 por una potencia de 10.
+function niceTop(v) {
+  if (v <= 0) return 1;
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 2.5, 5, 10].map((m) => m * p).find((x) => x >= v);
+}
+
+function drawChart(box, pts, col, o) {
+  const W = Math.max(280, box.clientWidth), H = 190, L = 58, R = 12, T = 12, B = 24;
+  const x = (t) => L + ((t - o.from) / Math.max(1, o.to - o.from)) * (W - L - R);
+  const y = (v) => T + (1 - v / o.top) * (H - T - B);
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'chart-svg' });
+  // Rejilla y eje: tres líneas suaves con su valor.
+  for (const f of [0, 0.5, 1]) {
+    const v = o.top * f, yy = y(v);
+    s.append(svg('line', { x1: L, x2: W - R, y1: yy, y2: yy, class: f === 0 ? 'chart-base' : 'chart-grid-line' }));
+    const t = svg('text', { x: L - 8, y: yy + 4, class: 'chart-axis', 'text-anchor': 'end' }); t.textContent = o.axis(v); s.append(t);
+  }
+  // Marcas de hora redondas según el rango.
+  const span = o.to - o.from, every = span <= 3600 ? 900 : span <= 6 * 3600 ? 3600 : 4 * 3600;
+  for (let t = Math.ceil(o.from / every) * every; t <= o.to; t += every) {
+    const tx = svg('text', { x: x(t), y: H - 6, class: 'chart-axis', 'text-anchor': 'middle' }); tx.textContent = hhmm(t); s.append(tx);
+  }
+  // Línea y área, cortadas donde no hay muestras (Tomcat apagado).
+  const gap = Math.max(o.step, 15) * 2.5;
+  const runs = [];
+  pts.forEach((p, i) => { if (!i || p[0] - pts[i - 1][0] > gap) runs.push([]); runs[runs.length - 1].push(p); });
+  for (const run of runs) {
+    const line = run.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[col]).toFixed(1)}`).join('');
+    if (run.length > 1) s.append(svg('path', { d: `${line}L${x(run[run.length - 1][0]).toFixed(1)},${y(0)}L${x(run[0][0]).toFixed(1)},${y(0)}Z`, class: 'chart-area' }));
+    s.append(svg('path', { d: line, class: 'chart-line' }));
+    if (run.length === 1) s.append(svg('circle', { cx: x(run[0][0]), cy: y(run[0][col]), r: 3, class: 'chart-dot' }));
+  }
+  if (o.ref) {
+    const ry = y(o.ref.value);
+    s.append(svg('line', { x1: L, x2: W - R, y1: ry, y2: ry, class: 'chart-ref' }));
+    const t = svg('text', { x: W - R, y: ry - 6, class: 'chart-axis', 'text-anchor': 'end' }); t.textContent = o.ref.text; s.append(t);
+  }
+  // Cruz y globo al pasar el mouse.
+  const cross = svg('line', { y1: T, y2: H - B, class: 'chart-cross', visibility: 'hidden' });
+  const dot = svg('circle', { r: 4.5, class: 'chart-hover', visibility: 'hidden' });
+  s.append(cross, dot);
+  const tip = el('div', { className: 'chart-tip', hidden: true });
+  const hit = svg('rect', { x: L, y: T, width: W - L - R, height: H - T - B, fill: 'transparent' });
+  s.append(hit);
+  hit.addEventListener('pointermove', (e) => {
+    const r = s.getBoundingClientRect(), px = (e.clientX - r.left) * (W / r.width);
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(x(p[0]) - px) < Math.abs(x(best[0]) - px)) best = p;
+    const bx = x(best[0]), by = y(best[col]);
+    for (const [n, a] of [[cross, { x1: bx, x2: bx }], [dot, { cx: bx, cy: by }]]) { for (const [k, v] of Object.entries(a)) n.setAttribute(k, v); n.setAttribute('visibility', 'visible'); }
+    tip.replaceChildren(el('small', { textContent: hhmm(best[0]) }), el('strong', { textContent: o.label(best[col]) }));
+    tip.hidden = false;
+    const left = (bx / W) * r.width;
+    tip.style.left = `${Math.min(Math.max(left, 50), r.width - 50)}px`;
+    tip.style.top = `${(by / H) * r.height}px`;
+  });
+  hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hidden = true; });
+  const values = pts.map((p) => p[col]);
+  box.setAttribute('aria-label', `${o.name} de ${hhmm(o.from)} a ${hhmm(o.to)}: entre ${o.label(Math.min(...values))} y ${o.label(Math.max(...values))}.`);
+  box.replaceChildren(s, tip);
+}
+
+function fillMetricsTable() {
+  const pts = metricsData?.points ?? [];
+  $('#metrics-table tbody').replaceChildren(...pts.slice().reverse().map((p) => el('tr', {},
+    el('td', { textContent: new Date(p[0] * 1000).toLocaleString('es', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) }),
+    el('td', { className: 'num', textContent: pct(p[1]) }),
+    el('td', { className: 'num', textContent: size(p[2]) }),
+  )));
+}
+$('#metrics-table').addEventListener('toggle', () => { if ($('#metrics-table').open) fillMetricsTable(); });
+new ResizeObserver(() => { if (tabNow() === 'metrics' && metricsData) drawMetrics(); }).observe($('#metrics-panel'));
 
 // ---------- Consola ----------
 
@@ -1685,6 +1836,8 @@ const loadSettings = attempt(async () => {
     if (r.key === 'shutdown' && r.port == null && !r.fixed) { input.placeholder = 'Desactivado'; help = 'Desactivado: Tomcat solo se puede detener forzando el cierre. Escribe un puerto para activarlo.'; }
     if (r.fixed) help = 'Usa una variable: cámbialo en la pestaña Archivos.';
     else if (r.key === 'shutdown' && d.running) { input.disabled = true; help = 'Detén Tomcat para cambiarlo: encendido escucha en este puerto.'; }
+    const cert = d.certs.find((c) => c.port === r.port);
+    if (cert) help = `Certificado${cert.subject ? ` de ${cert.subject}` : ''}${cert.self_signed ? ', autofirmado,' : ''} ${cert.days_left < 0 ? 'vencido el' : 'vence el'} ${cert.expires}${cert.days_left >= 0 ? ` (en ${cert.days_left} ${cert.days_left === 1 ? 'día' : 'días'})` : ''}.`.trim();
     return el('label', { className: 'port-row' }, el('span', { textContent: r.kind }), input, el('small', { textContent: help }));
   }));
   portsForm.querySelector('.primary').disabled = !d.writable;

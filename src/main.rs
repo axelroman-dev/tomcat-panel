@@ -1,5 +1,7 @@
 mod accounts;
 mod alerts;
+mod certs;
+mod metrics;
 mod audit;
 mod confedit;
 mod credentials;
@@ -138,6 +140,8 @@ struct App {
     dir: PathBuf,
     /// Lo que recuerda el monitoreo de alertas entre vueltas.
     watch: Mutex<alerts::Watch>,
+    /// Historial de CPU y memoria de cada Tomcat, para las gráficas.
+    sampler: Mutex<metrics::Sampler>,
     /// Cifra los secretos de config.json al guardarlo.
     vault: secrets::Vault,
     /// Puerto del propio panel, para no dárselo a una instancia nueva.
@@ -361,6 +365,10 @@ async fn monitor(app: Shared) {
         for inst in &instances {
             let running = tomcat::is_running(inst).await;
             let before = app.watch.lock().unwrap().running.insert(inst.id.clone(), running);
+            if before == Some(false) && running {
+                // Recién encendido: puede tener otro certificado.
+                app.watch.lock().unwrap().cert_due.remove(&inst.id);
+            }
             match (before, running) {
                 (Some(true), false) => {
                     // No es una caída si el panel lo está deteniendo o reiniciando, si lo acaba de
@@ -409,14 +417,116 @@ async fn monitor(app: Shared) {
             watch.down.retain(|id| ids.contains(id.as_str()));
             watch.restarts.retain(|id, _| ids.contains(id.as_str()));
             watch.gave_up.retain(|id| ids.contains(id.as_str()));
+            watch.certs.retain(|id, _| ids.contains(id.as_str()));
+            watch.cert_due.retain(|id, _| ids.contains(id.as_str()));
         }
         restart_fallen(&app, &instances);
+        check_certs(&app, &instances).await;
         // El disco cambia despacio: basta con mirarlo cada 5 minutos.
         if disk_check.elapsed() >= Duration::from_secs(300) {
             disk_check = Instant::now();
             check_disks(&app, &instances);
         }
     }
+}
+
+/// Los certificados HTTPS de los Tomcat encendidos: cada 6 horas, o a los 10 minutos si no
+/// se pudo leer. Avisa una vez al día cuando falta poco para que venzan.
+async fn check_certs(app: &Shared, instances: &[Instance]) {
+    for inst in instances {
+        let due = {
+            let watch = app.watch.lock().unwrap();
+            watch.running.get(&inst.id) == Some(&true) && watch.cert_due.get(&inst.id).is_none_or(|t| Instant::now() >= *t)
+        };
+        if !due {
+            continue;
+        }
+        let Ok(server) = inst.server_xml() else { continue };
+        let mut found = Vec::new();
+        let mut failed = false;
+        for c in server.connectors.iter().filter(|c| c.kind == "https") {
+            match certs::fetch(&c.address, c.port).await {
+                Ok(cert) => found.push(cert),
+                Err(_) => failed = true,
+            }
+        }
+        let wait = if failed { Duration::from_secs(600) } else { Duration::from_secs(6 * 3600) };
+        {
+            let mut watch = app.watch.lock().unwrap();
+            watch.cert_due.insert(inst.id.clone(), Instant::now() + wait);
+            // Si no se pudo leer, queda lo de la revisión anterior.
+            if !(failed && found.is_empty()) {
+                watch.certs.insert(inst.id.clone(), found.clone());
+            }
+        }
+        let limit = app.config.lock().unwrap().alerts.cert_days as i64;
+        for cert in found.iter().filter(|c| c.days_left <= limit) {
+            let key = format!("{}:cert:{}", inst.id, cert.port);
+            if app.watch.lock().unwrap().sent.get(&key).is_some_and(|t| t.elapsed() < alerts::DISK_REMIND) {
+                continue;
+            }
+            let when = cert_when(cert);
+            let body = format!(
+                "El certificado HTTPS de la instancia {} (puerto {}{}) {when}: el {}.\n\nCuando vence, los navegadores muestran un aviso de seguridad y otros sistemas dejan de conectarse. Renuévalo y cambia el archivo que indica el conector en conf/server.xml; después reinicia Tomcat.",
+                inst.name,
+                cert.port,
+                if cert.subject.is_empty() { String::new() } else { format!(", {}", cert.subject) },
+                cert.expires
+            );
+            notify(app, alerts::Event::Cert, &key, &inst.name, &format!("{}: el certificado HTTPS {when}", inst.name), &body);
+        }
+    }
+}
+
+/// "vence en 12 días", "vence mañana", "vence hoy" o "venció hace 3 días".
+fn cert_when(c: &certs::Cert) -> String {
+    match c.days_left {
+        d if d < -1 => format!("venció hace {} días", -d),
+        -1 => "ya venció".into(),
+        0 => "vence hoy".into(),
+        1 => "vence mañana".into(),
+        d => format!("vence en {d} días"),
+    }
+}
+
+/// Cada 15 segundos, una muestra de CPU y memoria de cada Tomcat encendido.
+async fn sample_loop(app: Shared) {
+    let mut tick = tokio::time::interval(Duration::from_secs(metrics::INTERVAL));
+    loop {
+        tick.tick().await;
+        let instances = app.config.lock().unwrap().instances.clone();
+        let app = app.clone();
+        let _ = tokio::task::spawn_blocking(move || app.sampler.lock().unwrap().sample(&instances)).await;
+    }
+}
+
+#[derive(Deserialize)]
+struct MetricsQuery {
+    #[serde(default = "one_hour")]
+    hours: i64,
+}
+
+fn one_hour() -> i64 {
+    1
+}
+
+async fn instance_metrics(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<MetricsQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if ![1, 6, 24].contains(&q.hours) {
+        return Err("El rango va de 1, 6 o 24 horas.".to_string().into());
+    }
+    let sampler = app.sampler.lock().unwrap();
+    let points: Vec<Value> = sampler.series(&inst.id, q.hours).iter().map(|s| json!([s.t, (s.cpu as f64 * 10.0).round() / 10.0, s.mem])).collect();
+    Ok(Json(json!({
+        "interval": metrics::INTERVAL,
+        "hours": q.hours,
+        "since": sampler.started,
+        "now": chrono::Utc::now().timestamp(),
+        "cpus": sampler.cpus(),
+        "total_mem": total_memory_mb() * 1024 * 1024,
+        "heap": sampler.heap(&inst.id),
+        "points": points,
+    })))
 }
 
 const AUTO_RESTART: &str = "Reinicio automático";
@@ -1021,6 +1131,8 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
     }
     let ops = app.ops.lock().unwrap().clone();
     let owned: Vec<bool> = instances.iter().map(|i| owned_base(&app, i).is_some()).collect();
+    let cert_days = app.config.lock().unwrap().alerts.cert_days as i64;
+    let certs = app.watch.lock().unwrap().certs.clone();
     let rows = tokio::task::spawn_blocking(move || {
         let procs = tomcat::scan();
         let xmls: Vec<_> = instances.iter().map(|i| i.server_xml()).collect();
@@ -1066,6 +1178,9 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
                             }
                         }
                     }
+                }
+                for c in certs.get(&i.id).into_iter().flatten().filter(|c| c.days_left <= cert_days) {
+                    warnings.push(format!("El certificado HTTPS del puerto {} {} ({}). Renuévalo antes de que los navegadores lo rechacen.", c.port, cert_when(c), c.expires));
                 }
                 let mut shown = i.clone();
                 let has_password = !shown.manager_password.is_empty();
@@ -2122,6 +2237,7 @@ async fn get_settings(State(app): State<Shared>, Path(id): Path<String>) -> Res<
         },
         "running": proc.is_some() || tomcat::is_running(&inst).await,
         "recovery": { "auto_restart": inst.auto_restart, "start_with_panel": inst.start_with_panel },
+        "certs": app.watch.lock().unwrap().certs.get(&inst.id).cloned().unwrap_or_default(),
     })))
 }
 
@@ -2635,6 +2751,7 @@ async fn main() {
     let app = Arc::new(App {
         dir,
         watch: Default::default(),
+        sampler: Default::default(),
         vault,
         port: bind.port(),
         config: Mutex::new(config),
@@ -2660,6 +2777,7 @@ async fn main() {
         return println!("Si el panel está abierto, reinícialo para usarla.");
     }
     tokio::spawn(monitor(app.clone()));
+    tokio::spawn(sample_loop(app.clone()));
     tokio::spawn(start_marked(app.clone()));
 
     let api = Router::new()
@@ -2713,6 +2831,7 @@ async fn main() {
         .route("/instances/{id}/settings/ports", put(save_ports))
         .route("/instances/{id}/settings/memory", put(save_memory))
         .route("/instances/{id}/settings/recovery", put(save_recovery))
+        .route("/instances/{id}/metrics", get(instance_metrics))
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()

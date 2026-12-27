@@ -71,6 +71,9 @@ pub struct Events {
     /// Un disco de las instancias o del panel pasó del límite.
     #[serde(default = "yes")]
     pub disk: bool,
+    /// El certificado HTTPS de un Tomcat vence pronto.
+    #[serde(default = "yes")]
+    pub cert: bool,
 }
 
 fn yes() -> bool {
@@ -79,7 +82,7 @@ fn yes() -> bool {
 
 impl Default for Events {
     fn default() -> Self {
-        Events { down: true, start: true, deploy: true, disk: true }
+        Events { down: true, start: true, deploy: true, disk: true, cert: true }
     }
 }
 
@@ -96,6 +99,13 @@ pub struct Alerts {
     /// Porcentaje de uso del disco desde el que se avisa.
     #[serde(default = "default_disk")]
     pub disk_percent: u8,
+    /// Días antes del vencimiento de un certificado desde los que se avisa.
+    #[serde(default = "default_cert_days")]
+    pub cert_days: u16,
+}
+
+fn default_cert_days() -> u16 {
+    21
 }
 
 fn default_disk() -> u8 {
@@ -104,7 +114,7 @@ fn default_disk() -> u8 {
 
 impl Default for Alerts {
     fn default() -> Self {
-        Alerts { enabled: false, smtp: Smtp::default(), recipients: Vec::new(), events: Events::default(), disk_percent: 90 }
+        Alerts { enabled: false, smtp: Smtp::default(), recipients: Vec::new(), events: Events::default(), disk_percent: 90, cert_days: 21 }
     }
 }
 
@@ -114,6 +124,7 @@ pub enum Event {
     Start,
     Deploy,
     Disk,
+    Cert,
 }
 
 impl Alerts {
@@ -125,6 +136,7 @@ impl Alerts {
                 Event::Start => self.events.start,
                 Event::Deploy => self.events.deploy,
                 Event::Disk => self.events.disk,
+                Event::Cert => self.events.cert,
             }
     }
 
@@ -159,6 +171,9 @@ impl Alerts {
         self.recipients = clean;
         if !(50..=99).contains(&self.disk_percent) {
             return Err("El límite del disco va entre 50 % y 99 %.".into());
+        }
+        if !(1..=90).contains(&self.cert_days) {
+            return Err("El aviso del certificado va entre 1 y 90 días antes.".into());
         }
         if self.enabled && (s.host.is_empty() || s.from.is_empty() || self.recipients.is_empty()) {
             return Err("Para enviar alertas faltan el servidor SMTP, el remitente o algún destinatario.".into());
@@ -228,6 +243,10 @@ pub struct Watch {
     pub restarts: HashMap<String, Vec<Instant>>,
     /// Instancias en las que el reinicio automático ya se rindió, hasta que vuelvan.
     pub gave_up: HashSet<String>,
+    /// Certificados HTTPS de cada instancia, de la última revisión.
+    pub certs: HashMap<String, Vec<crate::certs::Cert>>,
+    /// Cuándo toca revisar otra vez los certificados de cada instancia.
+    pub cert_due: HashMap<String, Instant>,
 }
 
 /// Reinicio automático: cuántos intentos en cuánto tiempo, y cuánto esperar entre uno y otro.

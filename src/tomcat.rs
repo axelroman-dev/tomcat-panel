@@ -236,6 +236,18 @@ pub fn scan() -> HashMap<PathBuf, Proc> {
     let mut sys = System::new();
     let what = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always).with_memory().without_tasks();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+    tomcats_in(&sys).into_iter().map(|(base, p)| (base, p.proc)).collect()
+}
+
+/// Un Tomcat encontrado en la lista de procesos, con su uso de CPU desde la lectura anterior.
+pub struct Found {
+    pub proc: Proc,
+    /// Por ciento de un núcleo (puede pasar de 100 con varios núcleos).
+    pub cpu: f32,
+}
+
+/// Los Tomcat de una lista de procesos ya leída, por su carpeta base.
+pub fn tomcats_in(sys: &System) -> HashMap<PathBuf, Found> {
     let mut found = HashMap::new();
     for (pid, p) in sys.processes() {
         let cmd: Vec<_> = p.cmd().iter().map(|a| a.to_string_lossy()).collect();
@@ -247,14 +259,33 @@ pub fn scan() -> HashMap<PathBuf, Proc> {
         }
         if let Some(base) = cmd.iter().find_map(|a| a.strip_prefix("-Dcatalina.base=")) {
             let heap = cmd.iter().rev().find_map(|a| a.strip_prefix("-Xmx").map(String::from));
-            found.insert(normalize(base), Proc { pid: pid.as_u32(), memory: p.memory(), uptime: p.run_time(), heap });
+            let proc = Proc { pid: pid.as_u32(), memory: p.memory(), uptime: p.run_time(), heap };
+            found.insert(normalize(base), Found { proc, cpu: p.cpu_usage() });
         }
     }
     found
 }
 
+/// La carpeta base de una instancia tal como la guarda `tomcats_in`.
+pub fn base_key(inst: &Instance) -> PathBuf {
+    normalize(&inst.base_dir().to_string_lossy())
+}
+
+/// "512m", "2g", "1024k" o bytes, como en -Xmx. Devuelve bytes.
+pub fn heap_bytes(v: &str) -> Option<u64> {
+    let v = v.trim();
+    let (num, mult) = match v.chars().last()?.to_ascii_lowercase() {
+        'k' => (&v[..v.len() - 1], 1u64 << 10),
+        'm' => (&v[..v.len() - 1], 1 << 20),
+        'g' => (&v[..v.len() - 1], 1 << 30),
+        't' => (&v[..v.len() - 1], 1 << 40),
+        _ => (v, 1),
+    };
+    num.parse::<u64>().ok()?.checked_mul(mult)
+}
+
 pub fn find_in(procs: &HashMap<PathBuf, Proc>, inst: &Instance) -> Option<Proc> {
-    procs.get(&normalize(&inst.base_dir().to_string_lossy())).cloned()
+    procs.get(&base_key(inst)).cloned()
 }
 
 pub async fn find(inst: &Instance) -> Option<Proc> {

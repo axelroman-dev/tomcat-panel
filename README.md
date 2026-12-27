@@ -244,10 +244,30 @@ En *Configuración → Alertas* (solo admins) se configura el servidor de correo
     - un Tomcat encendido se detuvo sin que nadie lo pidiera desde el panel, y otro aviso cuando vuelve;
     - iniciar o reiniciar desde el panel falló;
     - un despliegue o una restauración falló;
-    - el disco de una instancia o de `panel-data` pasa del límite (90 % por defecto).
+    - el disco de una instancia o de `panel-data` pasa del límite (90 % por defecto);
+    - el certificado HTTPS de un Tomcat vence en menos de 21 días (se puede cambiar), con un recordatorio diario.
 - **Enviar correo de prueba** usa lo que está en el formulario, sin guardarlo, y muestra el error del servidor con una pista si falla.
 
-El panel revisa las instancias cada 20 segundos y el disco cada 5 minutos. Detener, reiniciar o desplegar desde el panel no cuenta como caída. El mismo aviso no se repite en 10 minutos, y un disco que sigue lleno se recuerda una vez al día. Cada envío queda en el historial como usuario `sistema`, con su resultado. Cambiar la configuración o enviar el correo de prueba pide la contraseña otra vez.
+El panel revisa las instancias cada 20 segundos, el disco cada 5 minutos y los certificados HTTPS cada 6 horas. Detener, reiniciar o desplegar desde el panel no cuenta como caída. El mismo aviso no se repite en 10 minutos, y un disco que sigue lleno se recuerda una vez al día. Cada envío queda en el historial como usuario `sistema`, con su resultado. Cambiar la configuración o enviar el correo de prueba pide la contraseña otra vez.
+
+## Métricas
+
+La pestaña *Métricas* de cada instancia muestra dos gráficas, CPU y memoria, de la última hora, las últimas 6 o las últimas 24 horas. Las ven todos los roles.
+
+- El panel toma una muestra cada 15 segundos mientras Tomcat está encendido. Los tramos en que estuvo apagado quedan como un hueco.
+- **CPU** es el porcentaje de todo el servidor: 100 % es todos los núcleos ocupados.
+- **Memoria** es la que usa el proceso de Java en el sistema (RSS): el heap más lo que Java necesita aparte, así que puede pasar del `-Xmx`. La línea punteada marca ese `-Xmx`.
+- Arriba de cada gráfica están el valor actual, el promedio y el máximo del rango. Pasando el mouse se ve cada muestra, y *Ver los datos como tabla* las lista todas.
+- El historial se guarda en memoria: empieza de cero cuando se reinicia el panel.
+- Un Tomcat de Windows instalado como servicio no corre como `java.exe` con `catalina.base`, así que el panel no lo encuentra y no muestra sus métricas.
+
+## Certificados HTTPS de Tomcat
+
+Cada 6 horas, y cada vez que una instancia se enciende, el panel se conecta a los conectores HTTPS de los Tomcat encendidos y lee el certificado que presentan, como haría un navegador. Así funciona con certificados en PEM, JKS o PKCS12 sin conocer la clave del almacén. Solo lee el certificado: no lo valida ni manda nada.
+
+- En *Ajustes → Puertos*, junto al puerto HTTPS, aparecen el nombre del certificado, si es autofirmado y cuándo vence.
+- Cuando falta menos de lo configurado en las alertas (21 días por defecto), la instancia muestra un aviso arriba y, con las alertas activadas, llega un correo una vez al día.
+- Si el puerto no responde, el panel conserva lo de la revisión anterior y lo intenta otra vez a los 10 minutos.
 
 ## Consola
 
@@ -414,6 +434,8 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/credentials.rs`: claves con hash en el formato de Tomcat
 - `src/secrets.rs`: secretos cifrados en `config.json`
 - `src/alerts.rs`: alertas por correo y monitoreo
+- `src/metrics.rs`: muestras de CPU y memoria para las gráficas
+- `src/certs.rs`: lectura del vencimiento de los certificados HTTPS de Tomcat
 - `src/settings.rs`: formulario de puertos y memoria
 - `src/envvars.rs`: variables de entorno y secretos
 - `src/tls.rs`: HTTPS propio

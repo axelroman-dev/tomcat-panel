@@ -135,7 +135,7 @@
             <h3 id="cfg-alerts-title">Alertas</h3>
             <label class="check switch"><input id="alerts-enabled" type="checkbox" form="alerts-form"> Enviar alertas</label>
           </div>
-          <p class="hint">Un correo cuando algo necesita atención. El panel revisa las instancias cada 20 segundos y el disco cada 5 minutos, y no repite el mismo aviso en 10 minutos. Cada envío queda en el historial.</p>
+          <p class="hint">Un correo cuando algo necesita atención. El panel revisa las instancias cada 20 segundos, el disco cada 5 minutos y los certificados HTTPS cada 6 horas, y no repite el mismo aviso en 10 minutos. Cada envío queda en el historial.</p>
         </div>
         <form id="alerts-form" class="cards" novalidate>
           <div class="card">
@@ -168,6 +168,7 @@
               <label class="check"><input type="checkbox" name="start"> Iniciar o reiniciar desde el panel falló</label>
               <label class="check"><input type="checkbox" name="deploy"> Un despliegue o una restauración falló</label>
               <label class="check"><input type="checkbox" name="disk"> El disco pasa del <input name="disk_percent" type="number" min="50" max="99" class="inline-num" aria-label="Porcentaje del disco"> %</label>
+              <label class="check"><input type="checkbox" name="cert"> El certificado HTTPS de un Tomcat vence en menos de <input name="cert_days" type="number" min="1" max="90" class="inline-num" aria-label="Días antes del vencimiento"> días</label>
             </fieldset>
           </div>
           <div class="card wide-card">
@@ -288,6 +289,7 @@
     <div class="tabs" role="tablist" aria-label="Secciones de la instancia">
       <button role="tab" id="tab-apps" aria-controls="apps-panel" aria-selected="true">Aplicaciones</button>
       <button role="tab" id="tab-console" aria-controls="console-panel" aria-selected="false" tabindex="-1">Consola</button>
+      <button role="tab" id="tab-metrics" aria-controls="metrics-panel" aria-selected="false" tabindex="-1">Métricas</button>
       <button role="tab" data-need="admin" id="tab-users" aria-controls="users-panel" aria-selected="false" tabindex="-1">Usuarios</button>
       <button role="tab" data-need="admin" id="tab-settings" aria-controls="settings-panel" aria-selected="false" tabindex="-1">Ajustes</button>
       <button role="tab" data-need="operator" id="tab-conf" aria-controls="conf-panel" aria-selected="false" tabindex="-1">Archivos</button>
@@ -316,6 +318,35 @@
       </div>
       <div id="log" class="log" tabindex="0" aria-label="Salida del log"></div>
       <button id="log-bottom" class="log-bottom" hidden>Ir a lo más reciente</button>
+    </section>
+
+    <section id="metrics-panel" class="metrics" role="tabpanel" aria-labelledby="tab-metrics" hidden>
+      <div class="section-head">
+        <p id="metrics-hint" class="muted grow"></p>
+        <div class="segmented" role="radiogroup" aria-label="Rango de tiempo">
+          <label><input type="radio" name="metrics-range" value="1" checked>1 hora</label>
+          <label><input type="radio" name="metrics-range" value="6">6 horas</label>
+          <label><input type="radio" name="metrics-range" value="24">24 horas</label>
+        </div>
+      </div>
+      <p id="metrics-empty" class="notice" hidden></p>
+      <div class="chart-grid">
+        <figure class="card chart-card" id="chart-cpu">
+          <figcaption><h3>CPU</h3><div class="chart-stats"></div></figcaption>
+          <div class="chart" role="img"></div>
+        </figure>
+        <figure class="card chart-card" id="chart-mem">
+          <figcaption><h3>Memoria</h3><div class="chart-stats"></div></figcaption>
+          <div class="chart" role="img"></div>
+        </figure>
+      </div>
+      <details id="metrics-table" class="metrics-table">
+        <summary>Ver los datos como tabla</summary>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Hora</th><th class="num">CPU</th><th class="num">Memoria</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </details>
     </section>
 
     <section id="users-panel" class="users" role="tabpanel" aria-labelledby="tab-users" hidden>
