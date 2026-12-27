@@ -13,6 +13,12 @@ Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o W
 
 Es de uso libre, también en empresas, pero no se puede vender: mira [Licencia](#licencia).
 
+![Inicio: las instancias con su estado y la actividad reciente](docs/inicio.png)
+
+![Consola: una excepción con su traza, solo errores y saltar al siguiente](docs/consola.png)
+
+![Desplegar un WAR: el panel dice antes si Tomcat se reinicia o solo se recarga la app](docs/desplegar.png)
+
 ## Instalar
 
 Descarga el ejecutable de la última versión en [Releases](https://github.com/axelroman-dev/tomcat-panel/releases):
@@ -34,7 +40,7 @@ sudo mv tomcat-panel-0.1.0-linux-x86_64-musl /usr/local/bin/tomcat-panel
 tomcat-panel --data /opt/tomcat-panel
 ```
 
-En Windows, copia el `.exe` a una carpeta, por ejemplo `C:\tomcat-panel`, y ejecútalo desde una terminal en esa carpeta.
+En Windows, copia el `.exe` a una carpeta, por ejemplo `C:\tomcat-panel`, y ejecútalo desde una terminal en esa carpeta. El ejecutable no tiene firma digital, así que la primera vez Windows puede mostrar «Windows protegió su PC»: elige *Más información → Ejecutar de todas formas*. Si quieres comprobar que es el original, compara su SHA-256 (`Get-FileHash .\tomcat-panel-0.1.0-windows-x86_64.exe`) con el de `SHA256SUMS.txt`. Si lo descargaste con el navegador, también puedes quitarle la marca de descarga con `Unblock-File` en PowerShell.
 
 La primera vez muestra en la terminal la contraseña del usuario `admin`. Abre http://127.0.0.1:9090 en el mismo servidor, o por un túnel SSH desde tu equipo (ver [Acceso desde otro equipo](#acceso-desde-otro-equipo)). Ejecútalo con el mismo usuario que ejecuta Tomcat, y para que arranque con el equipo, mira [Dejarlo como servicio](#dejarlo-como-servicio).
 
