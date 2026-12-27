@@ -541,3 +541,8 @@ pre.curl { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--line); bo
 .batch-item.skipped { opacity: .7; }
 @keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
 .config-head .actions { gap: 8px; }
+
+/* Casillas más grandes en todo el panel, con el color del tema. Al final y con !important en el
+   tamaño para ganarles a las reglas de ancho de los inputs (label input, .console input…). */
+input[type="checkbox"] { width: 18px !important; height: 18px !important; min-height: 0; padding: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
+input[type="checkbox"]:disabled { cursor: not-allowed; }
