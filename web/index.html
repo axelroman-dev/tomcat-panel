@@ -30,6 +30,7 @@
   <aside>
     <h1>Tomcat Panel</h1>
     <button id="home-link" class="item home-link"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v11h5v-6h4v6h5V9"/></svg>Inicio</button>
+    <button id="resources-link" class="item home-link"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/></svg>Recursos</button>
     <h2 id="list-title" class="aside-label">Instancias</h2>
     <nav id="list" aria-labelledby="list-title"></nav>
     <button id="add" data-need="admin">Agregar instancia</button>
@@ -65,6 +66,44 @@
         <tbody id="home-activity"></tbody>
       </table></div>
     </section>
+  </main>
+
+  <main id="resources" class="home" hidden>
+    <header class="config-head">
+      <div>
+        <h2>Recursos</h2>
+        <p class="facts">CPU y memoria de todas las instancias, para compararlas. Se guardan las últimas 24 horas.</p>
+      </div>
+    </header>
+    <section id="home-usage" class="home-usage" aria-label="Consumo">
+      <div class="section-head">
+        <p id="home-usage-hint" class="muted grow"></p>
+        <div class="segmented" role="radiogroup" aria-label="Rango de tiempo">
+          <label><input type="radio" name="home-range" value="1" checked>1 hora</label>
+          <label><input type="radio" name="home-range" value="6">6 horas</label>
+          <label><input type="radio" name="home-range" value="24">24 horas</label>
+        </div>
+      </div>
+      <ul id="usage-legend" class="usage-legend" aria-label="Instancias"></ul>
+      <div class="chart-grid">
+        <figure class="card chart-card" id="usage-mem">
+          <figcaption><h3>Memoria</h3><div class="chart-stats"></div></figcaption>
+          <div class="chart" role="img"></div>
+        </figure>
+        <figure class="card chart-card" id="usage-cpu">
+          <figcaption><h3>CPU</h3><div class="chart-stats"></div></figcaption>
+          <div class="chart" role="img"></div>
+        </figure>
+      </div>
+      <details id="usage-table" class="metrics-table">
+        <summary>Ver los datos como tabla</summary>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Instancia</th><th class="num">CPU ahora</th><th class="num">CPU máxima</th><th class="num">Memoria ahora</th><th class="num">Memoria máxima</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </details>
+    </section>
+    <p id="resources-empty" class="notice" hidden>Todavía no hay datos: el panel toma una muestra cada 15 segundos de cada Tomcat encendido.</p>
   </main>
 
   <main id="config" class="config" hidden>

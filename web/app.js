@@ -231,6 +231,7 @@ function tourSteps() {
   return [
     { title: `Te damos la bienvenida, ${me.username}`, text: 'Tomcat Panel administra tus Tomcat desde el navegador: iniciarlos y detenerlos, desplegar WAR sin reiniciar, ver la consola y cambiar su configuración. Te mostramos dónde está cada cosa; son unos pocos pasos.' },
     { at: '#home-link', title: 'Inicio', text: 'Todas las instancias de un vistazo: su estado, sus puertos, la memoria y lo último que pasó.' },
+    { at: '#resources-link', title: 'Recursos', text: 'La CPU y la memoria de todas las instancias en gráficas, para compararlas. Cada instancia tiene además su pestaña Métricas.' },
     any
       ? { at: '#list', title: 'Tus instancias', text: 'Elige una para entrar. Adentro están sus pestañas: Aplicaciones para desplegar y restaurar WAR, Consola para ver los logs en vivo, Usuarios de Tomcat, Ajustes (puertos, memoria, variables) y Archivos de configuración.' }
       : { at: '#list', title: 'Tus instancias', text: admin ? 'Todavía no hay ninguna. Cuando agregues una, aparecerá aquí.' : 'Todavía no hay ninguna que puedas ver. Un administrador puede darte acceso.' },
@@ -493,9 +494,10 @@ function setView(next) {
     // Con el inicio de sesión a la vista se conserva, para volver ahí después de entrar.
     if (location.hash.startsWith('#config') && !$('#panel').hidden) history.replaceState(null, '', location.pathname + location.search);
   }
-  if (next === 'home') { homeAuditAt = 0; }
+  if (next === 'home') homeAuditAt = 0;
+  if (next === 'resources') { if (!$('#panel').hidden) setTimeout(loadUsage); } else clearTimeout(usageTimer);
   $('#config').hidden = next !== 'config';
-  for (const [b, v] of [[$('#settings'), 'config'], [$('#home-link'), 'home']]) {
+  for (const [b, v] of [[$('#settings'), 'config'], [$('#home-link'), 'home'], [$('#resources-link'), 'resources']]) {
     if (v === next) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   if (!$('#panel').hidden) render();
@@ -511,6 +513,152 @@ async function openHome() {
   if (view === 'instances' && !(await leaveConf())) return;
   setView('home');
 }
+
+async function openResources() {
+  if (view === 'instances' && !(await leaveConf())) return;
+  setView('resources');
+}
+
+// ---------- Recursos: consumo de todas las instancias ----------
+
+let usage = null, usageTimer = null;
+// Paleta categórica validada (claro y oscuro); el color sigue a la instancia por su lugar en
+// la lista, no por cuánto consume. Desde la séptima van juntas en «Otras».
+const SERIES = 6;
+
+async function loadUsage() {
+  clearTimeout(usageTimer);
+  // Solo con la sesión iniciada y en Recursos: si no, una respuesta 401 volvería a pedirlo sin fin.
+  if (view !== 'resources' || $('#panel').hidden) return;
+  try {
+    usage = await api(`/metrics/overview?hours=${document.querySelector('[name=home-range]:checked').value}`);
+    drawUsage();
+  } catch { /* Se reintenta en la próxima vuelta. */ }
+  if (view === 'resources' && !$('#panel').hidden) usageTimer = setTimeout(loadUsage, 15000);
+}
+document.querySelectorAll('[name=home-range]').forEach((r) => (r.onchange = loadUsage));
+
+// Las series: una por instancia hasta SERIES, y el resto sumado en «Otras».
+function usageSeries() {
+  const list = usage.instances.map((s, n) => ({ ...s, slot: n }));
+  if (list.length <= SERIES) return list.map((s) => ({ name: s.name, ids: [s.id], cls: `s${s.slot + 1}`, points: s.points }));
+  const head = list.slice(0, SERIES - 1).map((s) => ({ name: s.name, ids: [s.id], cls: `s${s.slot + 1}`, points: s.points }));
+  const rest = list.slice(SERIES - 1), sum = new Map();
+  for (const s of rest) for (const [t, c, m] of s.points) { const v = sum.get(t) ?? [t, 0, 0]; v[1] += c; v[2] += m; sum.set(t, v); }
+  head.push({ name: `Otras (${rest.length})`, ids: rest.map((s) => s.id), cls: 'other', points: [...sum.values()].sort((a, b) => a[0] - b[0]) });
+  return head;
+}
+
+function drawUsage() {
+  const d = usage, box = $('#home-usage');
+  const any = d.instances.some((s) => s.points.length);
+  $('#resources-empty').hidden = any;
+  box.hidden = !any;
+  const since = Math.max(d.since, d.now - d.hours * 3600);
+  $('#home-usage-hint').textContent = `${d.cpus} ${d.cpus === 1 ? 'núcleo' : 'núcleos'} y ${size(d.total_mem)} en el servidor.`
+    + (d.since > d.now - d.hours * 3600 ? ` El historial empieza a las ${hhmm(d.since)}.` : '');
+  const series = usageSeries();
+  $('#usage-legend').replaceChildren(...series.map((s) => el('li', {}, el('span', { className: `swatch ${s.cls}`, ariaHidden: 'true' }), s.name)));
+  if (!any) return;
+  const times = [...new Set(series.flatMap((s) => s.points.map((p) => p[0])))].sort((a, b) => a - b);
+  const at = series.map((s) => new Map(s.points.map((p) => [p[0], p])));
+  const fresh = (t) => d.now - t <= Math.max(d.step, 15) * 3;
+  const last = times.at(-1);
+  // Memoria apilada: el total del grupo en cada momento.
+  const totals = times.map((t) => at.reduce((sum, m) => sum + (m.get(t)?.[2] ?? 0), 0));
+  const stat = (box, items) => box.replaceChildren(...items.map(([k, v]) => el('span', {}, el('small', { textContent: k }), el('strong', { textContent: v }))));
+  stat($('#usage-mem .chart-stats'), [['Ahora', fresh(last) ? size(totals.at(-1)) : '—'], ['Máximo', size(Math.max(...totals))], ['Servidor', size(d.total_mem)]]);
+  const cpuNow = at.reduce((sum, m) => sum + (m.get(last)?.[1] ?? 0), 0);
+  const cpuPeak = Math.max(...times.map((t) => at.reduce((sum, m) => sum + (m.get(t)?.[1] ?? 0), 0)));
+  stat($('#usage-cpu .chart-stats'), [['Ahora', fresh(last) ? pct(cpuNow) : '—'], ['Máximo', pct(cpuPeak)]]);
+  const MB = 1048576, wantMb = Math.max(...totals) * 1.2 / MB;
+  const memTop = (wantMb >= 1024 ? niceTop(wantMb / 1024) * 1024 : niceTop(Math.max(wantMb, 1))) * MB;
+  const memAxis = (v) => v >= 1024 * MB ? `${+(v / 1024 / MB).toFixed(2)} GB` : `${+(v / MB).toFixed(0)} MB`;
+  drawMulti($('#usage-mem .chart'), series, times, at, 2, { stack: true, from: since, to: d.now, top: memTop, label: size, axis: memAxis, step: d.step, name: 'Memoria por instancia' });
+  const cpuMax = Math.max(...series.flatMap((s) => s.points.map((p) => p[1])), 0);
+  drawMulti($('#usage-cpu .chart'), series, times, at, 1, { from: since, to: d.now, top: Math.min(100, niceTop(Math.max(10, cpuMax * 1.2))), label: pct, axis: (v) => `${+v.toFixed(1)} %`, step: d.step, name: 'CPU por instancia' });
+  if ($('#usage-table').open) fillUsageTable();
+}
+
+function drawMulti(box, series, times, at, col, o) {
+  const W = Math.max(280, box.clientWidth), H = 200, L = 62, R = 12, T = 12, B = 24;
+  // Los tiempos vienen redondeados al tramo: el primero puede caer antes del inicio.
+  const x = (t) => L + Math.max(0, (t - o.from) / Math.max(1, o.to - o.from)) * (W - L - R);
+  const y = (v) => T + (1 - Math.min(v, o.top) / o.top) * (H - T - B);
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'chart-svg' });
+  for (const f of [0, 0.5, 1]) {
+    const yy = y(o.top * f);
+    s.append(svg('line', { x1: L, x2: W - R, y1: yy, y2: yy, class: f === 0 ? 'chart-base' : 'chart-grid-line' }));
+    const t = svg('text', { x: L - 8, y: yy + 4, class: 'chart-axis', 'text-anchor': 'end' }); t.textContent = o.axis(o.top * f); s.append(t);
+  }
+  const span = o.to - o.from, every = span <= 3600 ? 900 : span <= 6 * 3600 ? 3600 : 4 * 3600;
+  for (let t = Math.ceil(o.from / every) * every; t <= o.to; t += every) {
+    const tx = svg('text', { x: x(t), y: H - 6, class: 'chart-axis', 'text-anchor': 'middle' }); tx.textContent = hhmm(t); s.append(tx);
+  }
+  // Tramos seguidos sin huecos (todas apagadas = hueco).
+  const gap = Math.max(o.step, 15) * 2.5, runs = [];
+  times.forEach((t, i) => { if (!i || t - times[i - 1] > gap) runs.push([]); runs.at(-1).push(t); });
+  const val = (n, t) => at[n].get(t)?.[col] ?? 0;
+  if (o.stack) {
+    for (const run of runs) {
+      let below = run.map(() => 0);
+      series.forEach((ser, n) => {
+        const top = run.map((t, i) => below[i] + val(n, t));
+        if (top.every((v, i) => v === below[i])) { below = top; return; }
+        const up = run.map((t, i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(top[i]).toFixed(1)}`).join('');
+        const down = run.map((t, i) => `L${x(t).toFixed(1)},${y(below[i]).toFixed(1)}`).reverse().join('');
+        s.append(svg('path', { d: `${up}${down}Z`, class: `stack-area ${ser.cls}` }));
+        below = top;
+      });
+    }
+  } else {
+    series.forEach((ser, n) => {
+      for (const run of runs) {
+        const has = run.filter((t) => at[n].has(t));
+        if (!has.length) continue;
+        let d = '', prev = null;
+        for (const t of has) { d += `${prev != null && t - prev <= gap ? 'L' : 'M'}${x(t).toFixed(1)},${y(val(n, t)).toFixed(1)}`; prev = t; }
+        s.append(svg('path', { d, class: `multi-line ${ser.cls}` }));
+      }
+    });
+  }
+  const cross = svg('line', { y1: T, y2: H - B, class: 'chart-cross', visibility: 'hidden' });
+  const tip = el('div', { className: 'chart-tip multi', hidden: true });
+  const hit = svg('rect', { x: L, y: T, width: W - L - R, height: H - T - B, fill: 'transparent' });
+  s.append(cross, hit);
+  hit.addEventListener('pointermove', (e) => {
+    const r = s.getBoundingClientRect(), px = (e.clientX - r.left) * (W / r.width);
+    let best = times[0];
+    for (const t of times) if (Math.abs(x(t) - px) < Math.abs(x(best) - px)) best = t;
+    const bx = x(best);
+    cross.setAttribute('x1', bx); cross.setAttribute('x2', bx); cross.setAttribute('visibility', 'visible');
+    const rows = series.map((ser, n) => [ser, at[n].get(best)]).filter(([, p]) => p);
+    const total = rows.reduce((sum, [, p]) => sum + p[col], 0);
+    tip.replaceChildren(el('small', { textContent: hhmm(best) }),
+      ...(o.stack ? [el('strong', { textContent: `Total ${o.label(total)}` })] : []),
+      ...rows.slice().reverse().map(([ser, p]) => el('span', { className: 'tip-row' }, el('span', { className: `swatch ${ser.cls}`, ariaHidden: 'true' }), `${ser.name}: ${o.label(p[col])}`)));
+    tip.hidden = false;
+    tip.style.left = `${Math.min(Math.max((bx / W) * r.width, 90), r.width - 90)}px`;
+    tip.style.top = `${(T / H) * r.height}px`;
+  });
+  hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); tip.hidden = true; });
+  box.setAttribute('aria-label', `${o.name} de ${hhmm(o.from)} a ${hhmm(o.to)}. Los valores de cada instancia están en la tabla de abajo.`);
+  box.replaceChildren(s, tip);
+}
+
+function fillUsageTable() {
+  const d = usage;
+  $('#usage-table tbody').replaceChildren(...d.instances.map((s) => {
+    const last = s.points.at(-1), on = last && d.now - last[0] <= Math.max(d.step, 15) * 3;
+    const max = (c) => s.points.length ? Math.max(...s.points.map((p) => p[c])) : null;
+    return el('tr', {}, el('td', { textContent: s.name }),
+      el('td', { className: 'num', textContent: on ? pct(last[1]) : '—' }), el('td', { className: 'num', textContent: max(1) != null ? pct(max(1)) : '—' }),
+      el('td', { className: 'num', textContent: on ? size(last[2]) : '—' }), el('td', { className: 'num', textContent: max(2) != null ? size(max(2)) : '—' }));
+  }));
+}
+$('#usage-table').addEventListener('toggle', () => { if ($('#usage-table').open) fillUsageTable(); });
+new ResizeObserver(() => { if (view === 'resources' && usage) drawUsage(); }).observe($('#resources'));
+
 
 function closeConfig() {
   if (view === 'config') setView(before);
@@ -618,6 +766,7 @@ $('#alerts-test').onclick = async () => {
 $('#settings').onclick = () => openConfig();
 $('#config-close').onclick = closeConfig;
 $('#home-link').onclick = openHome;
+$('#resources-link').onclick = openResources;
 $('#home-add').onclick = () => $('#add').click();
 $('#home-audit').onclick = () => openConfig('audit');
 document.querySelectorAll('[data-section]').forEach((b) => (b.onclick = () => showSection(b.dataset.section)));
@@ -667,6 +816,7 @@ function render() {
   }
   $('#detail').hidden = instances.length === 0 || !onDetail;
   $('#home').hidden = instances.length === 0 || view !== 'home';
+  $('#resources').hidden = instances.length === 0 || view !== 'resources';
   if (view === 'home' && instances.length) renderHome();
   const i = selected();
   if (i && onDetail) renderDetail(i);

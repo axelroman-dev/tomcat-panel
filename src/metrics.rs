@@ -1,8 +1,9 @@
-//! Uso de CPU y memoria de cada Tomcat, para las gráficas. Se guarda en memoria: el
-//! historial empieza cuando arranca el panel.
+//! Uso de CPU, memoria y sesiones de cada Tomcat, para las gráficas. Se guarda en
+//! panel-data/metrics.json cada minuto, así sobrevive a un reinicio del panel; nunca más de
+//! 24 horas.
 
 use crate::tomcat::{self, Instance};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -16,13 +17,13 @@ const MAX_POINTS: usize = 360;
 pub const SESSIONS_EVERY: u64 = 60;
 
 /// Sesiones abiertas de cada app en un momento.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SessionSample {
     pub t: i64,
     pub apps: Vec<(String, u64)>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Sample {
     /// Segundos Unix.
     pub t: i64,
@@ -55,7 +56,52 @@ impl Default for Sampler {
     }
 }
 
+/// Lo que se guarda en el archivo.
+#[derive(Serialize, Deserialize, Default)]
+struct Saved {
+    #[serde(default)]
+    samples: HashMap<String, Vec<Sample>>,
+    #[serde(default)]
+    sessions: HashMap<String, Vec<SessionSample>>,
+    #[serde(default)]
+    heap: HashMap<String, u64>,
+}
+
 impl Sampler {
+    /// El historial, para guardarlo en el archivo.
+    pub fn snapshot(&self) -> String {
+        let saved = Saved {
+            samples: self.history.iter().map(|(k, v)| (k.clone(), v.iter().copied().collect())).collect(),
+            sessions: self.sessions.iter().map(|(k, v)| (k.clone(), v.iter().cloned().collect())).collect(),
+            heap: self.heap.clone(),
+        };
+        serde_json::to_string(&saved).unwrap_or_default()
+    }
+
+    /// Carga lo guardado, sin lo de hace más de 24 horas. Un archivo dañado se ignora.
+    pub fn restore(&mut self, text: &str) {
+        let Ok(saved) = serde_json::from_str::<Saved>(text) else { return };
+        let oldest = chrono::Utc::now().timestamp() - KEEP;
+        for (id, list) in saved.samples {
+            let list: VecDeque<Sample> = list.into_iter().filter(|s| s.t >= oldest).collect();
+            if !list.is_empty() {
+                self.history.insert(id, list);
+            }
+        }
+        for (id, list) in saved.sessions {
+            let list: VecDeque<SessionSample> = list.into_iter().filter(|s| s.t >= oldest).collect();
+            if !list.is_empty() {
+                self.sessions.insert(id, list);
+            }
+        }
+        self.heap = saved.heap;
+        // El historial empieza con la muestra más vieja que quedó, no al arrancar el panel.
+        let first = self.history.values().filter_map(|l| l.front().map(|s| s.t)).chain(self.sessions.values().filter_map(|l| l.front().map(|s| s.t))).min();
+        if let Some(t) = first {
+            self.started = self.started.min(t);
+        }
+    }
+
     /// Lee los procesos y anota una muestra por cada Tomcat encendido.
     pub fn sample(&mut self, instances: &[Instance]) {
         let what = ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet).with_memory().with_cpu().without_tasks();
@@ -204,6 +250,23 @@ mod tests {
         let mut m = Sampler::default();
         m.record_sessions("i", HashMap::from([("/tienda".into(), 4), ("/manager".into(), 1)]));
         assert_eq!(m.session_series("i", 1)[0].apps, vec![("/tienda".to_string(), 4)]);
+    }
+
+    #[test]
+    fn guarda_y_recupera_el_historial() {
+        let now = chrono::Utc::now().timestamp();
+        let mut a = Sampler::default();
+        a.history.insert("i".into(), VecDeque::from([Sample { t: now - KEEP - 60, cpu: 1.0, mem: 1 }, Sample { t: now - 30, cpu: 2.5, mem: 2048 }]));
+        a.record_sessions("i", HashMap::from([("/tienda".into(), 3)]));
+        let mut b = Sampler::default();
+        b.restore(&a.snapshot());
+        // Lo de hace más de 24 horas no vuelve.
+        let got: Vec<(f32, u64)> = b.history["i"].iter().map(|s| (s.cpu, s.mem)).collect();
+        assert_eq!(got, vec![(2.5, 2048)]);
+        assert_eq!(b.session_series("i", 1)[0].apps, vec![("/tienda".to_string(), 3)]);
+        assert_eq!(b.started, now - 30);
+        b.restore("basura");
+        assert_eq!(b.history["i"].len(), 1);
     }
 
     #[test]

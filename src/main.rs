@@ -501,6 +501,11 @@ async fn sample_loop(app: Shared) {
         let _ = tokio::task::spawn_blocking(move || shared.sampler.lock().unwrap().sample(&list)).await;
         // Las sesiones, cada minuto y solo de los Tomcat encendidos con acceso al Manager.
         if n.is_multiple_of(metrics::SESSIONS_EVERY / metrics::INTERVAL) {
+            // El historial al archivo, cada minuto: así un reinicio del panel no lo borra.
+            if n > 0 {
+                let shared = app.clone();
+                let _ = tokio::task::spawn_blocking(move || save_metrics(&shared)).await;
+            }
             for inst in &instances {
                 if !tomcat::is_running(inst).await {
                     continue;
@@ -519,6 +524,31 @@ async fn sample_loop(app: Shared) {
         }
         n += 1;
     }
+}
+
+/// Escribe el historial de métricas en panel-data/metrics.json, sin dejarlo a medias.
+fn save_metrics(app: &App) {
+    let text = app.sampler.lock().unwrap().snapshot();
+    let (path, tmp) = (app.dir.join("metrics.json"), app.dir.join("metrics.json.tmp"));
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+/// Al cerrar el panel con Ctrl+C o al detenerlo el sistema, guarda el historial antes de salir.
+async fn save_on_exit(app: Shared) {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("señal TERM");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+    save_metrics(&app);
+    std::process::exit(0);
 }
 
 #[derive(Deserialize)]
@@ -562,6 +592,38 @@ async fn instance_metrics(State(app): State<Shared>, Path(id): Path<String>, Que
             "points": session_points,
             "note": if sessions::configured(&inst) { sampler.session_note.get(&inst.id).cloned() } else { Some("Configura el acceso al Manager en Ajustes para ver las sesiones.".into()) },
         },
+    })))
+}
+
+/// CPU y memoria de todas las instancias que ve la persona, para compararlas en Inicio.
+/// Los tiempos van redondeados al tramo, así las capas de memoria se pueden apilar.
+async fn metrics_overview(State(app): State<Shared>, Query(q): Query<MetricsQuery>) -> Res<Json<Value>> {
+    if ![1, 6, 24].contains(&q.hours) {
+        return Err("El rango va de 1, 6 o 24 horas.".to_string().into());
+    }
+    let account = app.account(&current_user());
+    let instances: Vec<Instance> = app.config.lock().unwrap().instances.iter().filter(|i| account.as_ref().is_some_and(|a| a.sees(&i.id))).cloned().collect();
+    let sampler = app.sampler.lock().unwrap();
+    let step = ((q.hours * 3600) / 360).max(metrics::INTERVAL as i64);
+    let list: Vec<Value> = instances
+        .iter()
+        .map(|i| {
+            let points: Vec<Value> = sampler
+                .series(&i.id, q.hours)
+                .iter()
+                .map(|s| json!([s.t.div_euclid(step) * step, (s.cpu as f64 * 10.0).round() / 10.0, s.mem]))
+                .collect();
+            json!({ "id": i.id, "name": i.name, "points": points })
+        })
+        .collect();
+    Ok(Json(json!({
+        "hours": q.hours,
+        "step": step,
+        "since": sampler.started,
+        "now": chrono::Utc::now().timestamp(),
+        "cpus": sampler.cpus(),
+        "total_mem": total_memory_mb() * 1024 * 1024,
+        "instances": list,
     })))
 }
 
@@ -2817,7 +2879,11 @@ async fn main() {
         return println!("Si el panel está abierto, reinícialo para usarla.");
     }
     tokio::spawn(monitor(app.clone()));
+    if let Ok(text) = fs::read_to_string(app.dir.join("metrics.json")) {
+        app.sampler.lock().unwrap().restore(&text);
+    }
     tokio::spawn(sample_loop(app.clone()));
+    tokio::spawn(save_on_exit(app.clone()));
     tokio::spawn(start_marked(app.clone()));
 
     let api = Router::new()
@@ -2872,6 +2938,7 @@ async fn main() {
         .route("/instances/{id}/settings/memory", put(save_memory))
         .route("/instances/{id}/settings/recovery", put(save_recovery))
         .route("/instances/{id}/metrics", get(instance_metrics))
+        .route("/metrics/overview", get(metrics_overview))
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()

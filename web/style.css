@@ -480,3 +480,17 @@ label.check.top small { font-weight: 400; color: var(--muted); }
 .session-apps { margin-top: 6px; max-height: 260px; overflow-y: auto; }
 .session-apps td.num, .session-apps th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .session-note[hidden] { display: none; }
+/* Consumo de todas las instancias (Inicio). Paleta categórica validada para claro y oscuro. */
+:root { --s1: light-dark(#257de0, #338ced); --s2: light-dark(#f47230, #e76624); --s3: light-dark(#00b894, #00a888);
+  --s4: light-dark(#f2a600, #d28e05); --s5: light-dark(#ee7fac, #e24d8b); --s6: light-dark(#008a17, #0aac23); --s-other: light-dark(#9a9a9a, #6f6f6f); }
+.s1 { --c: var(--s1); } .s2 { --c: var(--s2); } .s3 { --c: var(--s3); } .s4 { --c: var(--s4); } .s5 { --c: var(--s5); } .s6 { --c: var(--s6); } .other { --c: var(--s-other); }
+.home-usage { display: flex; flex-direction: column; gap: 12px; }
+.home-usage[hidden] { display: none; }
+.home-usage .section-head h3 { margin: 0; }
+.usage-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 0; list-style: none; font-size: 14px; }
+.usage-legend li { display: flex; align-items: center; gap: 7px; }
+.swatch { flex: none; display: inline-block; width: 11px; height: 11px; border-radius: 3px; background: var(--c); }
+.stack-area { fill: var(--c); stroke: var(--surface); stroke-width: 1.5; stroke-linejoin: round; }
+.multi-line { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-tip.multi { text-align: left; transform: translate(-50%, 0); gap: 3px; }
+.chart-tip .tip-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
