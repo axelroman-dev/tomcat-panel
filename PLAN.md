@@ -181,7 +181,7 @@ Después del MVP:
 - [ ] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`
 - [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
-- [ ] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`)
+- [x] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`), con `scripts/build.sh` que compila Linux y Windows desde Linux
 - [ ] Avisar cuando hay una versión nueva del panel
 
 ## Riesgos y decisiones

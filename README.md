@@ -14,6 +14,30 @@ cargo build --release
 
 El resultado queda en `target/release/tomcat-panel` (`tomcat-panel.exe` en Windows).
 
+### Ejecutables para Linux y Windows desde Linux
+
+`scripts/build.sh` compila los ejecutables y los deja en `dist/`, con su versión en el nombre y un `SHA256SUMS.txt` para comprobar la copia:
+
+| Opción | Qué compila |
+|---|---|
+| (ninguna) | Linux y Windows |
+| `-l`, `--linux` | Linux, enlazado a la glibc del equipo donde compilas: solo corre en distribuciones con esa glibc o más nueva |
+| `-m`, `--musl` | Linux estático: corre en cualquier distribución, también las antiguas. El recomendado para servidores |
+| `-w`, `--windows` | Windows de 64 bits. Solo usa DLL que vienen con Windows: se copia y se ejecuta |
+| `-a`, `--all` | Los tres |
+
+Otras opciones: `-t` corre las pruebas antes y no compila si fallan; `-c` borra lo compilado para empezar de cero; `-s` no compila si hay cambios sin commit; `-o CARPETA` cambia la carpeta de salida. Por ejemplo, `scripts/build.sh -m -w -t -s` para publicar una versión.
+
+Antes de compilar revisa que esté todo lo necesario y dice cómo instalar lo que falte. Después revisa cada ejecutable: que sea del sistema correcto, qué glibc pide el de Linux, que el estático no dependa de bibliotecas del servidor y que el de Windows no pida DLL que Windows no trae.
+
+Lo necesario, una sola vez:
+
+```
+rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-musl
+sudo dnf install mingw64-gcc mingw64-winpthreads-static musl-gcc musl-devel   # Fedora
+sudo apt install gcc-mingw-w64-x86-64 musl-tools                             # Debian o Ubuntu
+```
+
 ## Usar
 
 ```
