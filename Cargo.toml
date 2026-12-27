@@ -5,6 +5,7 @@ edition = "2021"
 description = "Panel web para administrar instancias locales de Apache Tomcat"
 authors = ["axelroman-dev"]
 repository = "https://github.com/axelroman-dev/tomcat-panel"
+license-file = "LICENSE"
 
 [dependencies]
 argon2 = { version = "0.5", features = ["std"] }

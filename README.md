@@ -1,6 +1,17 @@
 # Tomcat Panel
 
-Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o Windows. Es un solo ejecutable: la interfaz va incluida.
+Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o Windows. Es un solo ejecutable de unos 6 MB: la interfaz va incluida y no necesita base de datos ni internet.
+
+- **Instancias:** registra los Tomcat que ya tienes o crea instancias nuevas desde Tomcat 9, 10.1 y 11, con puertos libres. Inicia, detiene y reinicia, y cambia una instancia de versión conservando su configuración.
+- **Apps:** despliega un WAR sin reiniciar Tomcat, con respaldo y vuelta atrás automática si no arranca. Recarga, detiene o quita una sola app y mira sus sesiones.
+- **Consola:** los logs en vivo, cada excepción con su traza, solo errores, saltar al siguiente error y pausa.
+- **Configuración:** edita `conf/` con validación, diferencias y respaldo, y con formularios para puertos, memoria, usuarios de Tomcat y variables de entorno con secretos cifrados.
+- **Monitoreo:** gráficas de CPU, memoria y sesiones, alertas por correo o webhook (Slack, Teams) y reinicio automático si un Tomcat se cae.
+- **Equipo y CI/CD:** usuarios con roles, historial de cada acción, HTTPS propio y un token para desplegar desde GitHub Actions o Jenkins.
+
+> **Estado:** versión 0.1, en beta. Está probado en Linux con Tomcat 9, 10.1 y 11 reales. En Windows solo se probó en un emulador, y el control de un Tomcat instalado como servicio del sistema todavía no se probó en un servidor real. Úsalo primero en un servidor de pruebas.
+
+Es de uso libre, también en empresas, pero no se puede vender: mira [Licencia](#licencia).
 
 Los scripts de [Compilar](#ejecutables-para-linux-y-windows-desde-linux) dejan los ejecutables en `dist/`. Para un servidor Linux usa el estático (`tomcat-panel-VERSIÓN-linux-x86_64-musl`), que corre en cualquier distribución, también las antiguas. El normal (`…-linux-x86_64`) solo corre con la glibc del equipo donde se compiló o una más nueva.
 
@@ -81,6 +92,22 @@ Con *Agregar instancia → Crear una nueva* eliges el nombre, la versión y, si 
 Una instancia encendida no se puede quitar: hay que detenerla antes, para que no quede un Tomcat corriendo que el panel ya no ve. Al quitar una instancia creada por el panel, puedes borrar también su carpeta. Las instancias registradas nunca se borran del disco. Si quitas una instancia creada por el panel sin borrar su carpeta, puedes volver a agregarla desde *Agregar instancia → Recuperar una instancia del panel*: vuelve con sus apps, su configuración, sus logs y el acceso al Manager. La versión de Tomcat no se elige: el panel la lee de `panel-instance.json`, una ficha que guarda en la carpeta al crear la instancia. Si la carpeta no la tiene, busca la versión en los logs (`Apache Tomcat/X.Y.Z`). Si tampoco hay logs, compara los archivos de `conf/` con los de cada versión descargada. Si no logra identificarla, o la versión no está descargada, no deja agregar la instancia.
 
 El panel no deja reemplazar ni restaurar `manager` ni `host-manager`.
+
+### Java descargada por el panel
+
+Si el servidor no tiene Java, o tiene una que no sirve para la versión de Tomcat, *Configuración → Versiones de Tomcat y Java → Descargar Java* ofrece las versiones LTS de Eclipse Temurin (el JRE de Adoptium). El panel verifica su SHA-256 y la guarda en `panel-data/java/`. Después aparece como sugerencia en cada campo `JAVA_HOME`, al crear una instancia y en sus *Ajustes*. Una Java descargada se puede borrar cuando ninguna instancia la usa.
+
+### Cambiar la versión de Tomcat de una instancia
+
+En *Ajustes → Versión de Tomcat* se elige otra versión descargada, por ejemplo para pasar de 9.0.112 a 9.0.123 por un parche de seguridad, o de 9 a 10.1. Antes de aplicar, el panel muestra qué va a pasar:
+
+- Los archivos de `conf/` que nunca se cambiaron pasan a los de la versión nueva; los que editaste se conservan como están.
+- Las apps `manager` y `host-manager` se reemplazan por las de la versión nueva, conservando su `META-INF/context.xml` si lo cambiaste.
+- Al pasar de Tomcat 9 a 10 o superior avisa qué apps usan `javax`, porque desde Tomcat 10 hace falta `jakarta` y esas apps dejan de funcionar.
+
+Al aplicar guarda un respaldo de lo que cambia en `.panel-upgrade/FECHA-DE-a-A/` dentro de la instancia, vacía `work/` y ejecuta `configtest`. Si algo falla, deja todo como estaba.
+
+No se puede con Tomcat encendido, ni si la Java de la instancia no alcanza para la versión nueva (Tomcat 10.1 pide Java 11 y Tomcat 11 pide Java 17), ni en un Tomcat que corre como servicio o que tiene Tomcat y su configuración en la misma carpeta, sin un `CATALINA_BASE` aparte.
 
 ## Acceso al Manager en una instancia existente
 
@@ -306,7 +333,16 @@ La página *Recursos*, debajo de *Inicio* en el menú, compara todas las instanc
 
 ## Consola
 
-La pestaña *Consola* muestra los logs de la instancia en vivo. Primero se elige el tipo de log: la consola de Tomcat, `catalina`, los errores de las apps (`localhost`), los accesos, el Manager… Si ese tipo rota por día, aparece una segunda lista con las fechas, con la más reciente primero. El filtro deja ver solo las líneas que contienen un texto, y los errores y avisos se marcan en color.
+La pestaña *Consola* muestra los logs de la instancia en vivo. Primero se elige el tipo de log: la consola de Tomcat, `catalina`, los errores de las apps (`localhost`), los accesos, el Manager… Si ese tipo rota por día, aparece una segunda lista con las fechas, con la más reciente primero.
+
+Cada mensaje del log se muestra como un bloque, junto con las líneas que le siguen. Así una excepción se ve entera, con su traza:
+
+- Los errores se marcan en rojo y los avisos en amarillo. Una excepción lleva además un borde a la izquierda, y sus `Caused by:` van en negrita.
+- De cada parte de la traza se ven las primeras 4 líneas `at …`; el resto se abre con *Ver la traza completa*.
+- **Solo errores** deja a la vista solo los errores y las excepciones, y al lado dice cuántos hay.
+- **Siguiente error** y **Anterior** saltan de un error al otro. Con el foco en la consola, también con las teclas `N` y `Mayús + N`.
+- **Pausar** deja quieta la consola para leer: las líneas nuevas se guardan y el botón dice cuántas llegaron. Al reanudar se agregan.
+- El filtro de texto busca en el mensaje entero: filtrar por `SQLException` muestra la excepción completa, no solo la línea del `Caused by`.
 
 *Descargar* baja el archivo completo que está abierto, no solo las líneas que se ven. *Todos los archivos* lista lo que hay en `logs/`, con su fecha y tamaño, también los logs viejos comprimidos (`.gz` o `.zip`), que no se pueden ver en la consola pero sí descargar. Cada descarga queda en el historial. Lo que Tomcat escriba mientras se descarga queda para la próxima.
 
@@ -579,6 +615,8 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/tomcat.rs`: detectar, iniciar y detener Tomcat
 - `src/deploy.rs`: revisar, desplegar y restaurar WAR
 - `src/versions.rs`: descargar e instalar versiones de Tomcat
+- `src/upgrade.rs`: cambiar una instancia de versión de Tomcat
+- `src/java.rs`: descargar Java Temurin de Adoptium
 - `src/provision.rs`: crear instancias y el usuario del panel en `tomcat-users.xml`
 - `src/sessions.rs`: leer sesiones con el proxy JMX del Manager
 - `src/confedit.rs`: editor de archivos de configuración
@@ -593,5 +631,16 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/settings.rs`: formulario de puertos y memoria
 - `src/envvars.rs`: variables de entorno y secretos
 - `src/tls.rs`: HTTPS propio
+- `src/accounts.rs`: usuarios del panel, roles, contraseñas y bloqueo por intentos fallidos
 - `src/audit.rs`: historial del panel por mes
 - `web/`: interfaz
+
+## Licencia
+
+Tomcat Panel es de uso libre, con la licencia MIT más la cláusula [Commons Clause](https://commonsclause.com). El texto completo está en [LICENSE](LICENSE). En resumen:
+
+- **Puedes** usarlo gratis, también en tu empresa para administrar sus servidores, modificarlo y compartirlo.
+- **No puedes** venderlo, ni cobrar por un producto o servicio cuyo valor venga principalmente de él, como venderlo con otro nombre o cobrar por alojarlo para otros.
+- Al compartirlo, o compartir una versión modificada, tienes que conservar el aviso de la licencia.
+
+Por esa restricción no es «open source» en el sentido estricto de la OSI: es de código disponible.
