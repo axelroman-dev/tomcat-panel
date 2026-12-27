@@ -231,6 +231,7 @@ mod tests {
         assert_eq!(required(&Method::PUT, "/instances/a/upload", "app=x"), Role::Operator);
         assert_eq!(required(&post, "/instances/a/upload/tok", ""), Role::Operator);
         assert_eq!(required(&Method::DELETE, "/instances/a/apps", "app=x"), Role::Operator);
+        assert_eq!(required(&post, "/instances/a/apps/protect", ""), Role::Admin);
         assert_eq!(required(&Method::DELETE, "/instances/a/apps", "app=x&forever=true"), Role::Admin);
         assert_eq!(required(&Method::PUT, "/instances/a/conf/file", ""), Role::Admin);
         assert_eq!(required(&Method::PUT, "/instances/a/env", ""), Role::Admin);

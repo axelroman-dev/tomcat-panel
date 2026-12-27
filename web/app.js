@@ -1223,7 +1223,10 @@ const loadApps = attempt(async (id) => {
     const actions = el('td', { className: 'row-actions' });
     const locked = !i.running || !!i.op?.running;
     const lockedTitle = i.running ? '' : 'Inicia Tomcat para reiniciar o desplegar.';
-    if (a.protected) {
+    if (a.user_protected) {
+      nameCell.append(el('span', { className: 'app-tag', textContent: 'Protegida', title: 'Nadie la reemplaza, restaura, reinicia, detiene ni quita hasta que un admin le quite la protección.' }));
+      actions.append(appMenu(a, n, i, locked));
+    } else if (a.protected) {
       actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
     } else {
       actions.append(
@@ -1267,6 +1270,8 @@ function dropMenu(text, label, fill) {
 function appMenu(a, sessions, i, locked) {
   return dropMenu('Más ▾', `Más acciones de ${a.name}`, (item) => {
     const list = [];
+    const protect = need('admin', item(a.user_protected ? 'Quitar la protección' : 'Proteger…', () => protectApp(a.name, !a.user_protected)));
+    if (a.user_protected) return [item('Historial y versiones', () => openHistory(a.name)), protect];
     const managed = i.running && i.config.manager_user;
     if (a.state === 'stopped') list.push(need('operator', item('Iniciar', () => powerApp(a.name, 'start', sessions), { disabled: locked || !managed })));
     else list.push(need('operator', item('Detener', () => powerApp(a.name, 'stop', sessions), { disabled: locked || !managed || a.state === 'missing',
@@ -1274,6 +1279,7 @@ function appMenu(a, sessions, i, locked) {
     list.push(item('Historial y versiones', () => openHistory(a.name)));
     if (instances.length > 1 && !a.removed) list.push(need('operator', item('Desplegar en varias instancias…', () => openBatch(a.name))));
     // Quitar no necesita Tomcat encendido.
+    if (!a.removed) list.push(protect);
     list.push(need('operator', item('Quitar…', () => removeApp(a.name, sessions), { className: 'danger', disabled: !!i.op?.running })));
     return list;
   });
@@ -1285,6 +1291,17 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; });
 });
 window.addEventListener('scroll', () => document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; }), true);
+
+const protectApp = attempt(async (app, on) => {
+  const i = selected();
+  if (on && !(await ask(`¿Proteger ${app} en ${i.config.name}?`, [
+    'Mientras esté protegida, nadie la reemplaza, restaura, reinicia, detiene ni quita desde el panel, ni con un token de CI/CD ni en un despliegue en varias instancias.',
+    'Sigue funcionando igual: solo se bloquean los cambios. Un admin le puede quitar la protección cuando haga falta.',
+  ], 'Proteger'))) return;
+  await api(`/instances/${i.id}/apps/protect`, 'POST', { app, protected: on });
+  toast(on ? `${app} quedó protegida.` : `${app} ya no está protegida.`);
+  loadApps(i.id);
+});
 
 const powerApp = attempt(async (app, command, sessions) => {
   const i = selected();
@@ -1320,7 +1337,7 @@ const openHistory = attempt(async (app) => {
   now.title = a?.removed ? 'La app está quitada: no hay versión instalada que respaldar.' : 'Guarda una copia de la versión instalada sin desplegar nada.';
   $('#history-versions').replaceChildren(...(a?.backups.length ? a.backups.map((b) => {
     const w = a.versions?.[b];
-    const back = need('operator', el('button', { textContent: 'Restaurar', disabled: locked, title: i.running ? 'Vuelve a esta versión; la actual también se guarda.' : 'Inicia Tomcat para restaurar.' }));
+    const back = need('operator', el('button', { textContent: 'Restaurar', disabled: locked || !!a?.user_protected, title: a?.user_protected ? 'Está protegida: quítale la protección para restaurar.' : i.running ? 'Vuelve a esta versión; la actual también se guarda.' : 'Inicia Tomcat para restaurar.' }));
     back.onclick = () => { $('#history-dialog').close(); restore(app, b, a.restart); };
     const get = need('operator', el('a', { className: 'button', textContent: 'Descargar', download: '',
       href: `/api/instances/${i.id}/apps/backups/download?app=${encodeURIComponent(app)}&stamp=${encodeURIComponent(b)}` }));
@@ -1416,7 +1433,7 @@ batchForm.addEventListener('submit', async (e) => {
     batchTargets = data.instances;
     $('#batch-war').textContent = `${data.app}: ${versionText(data.war)}, ${data.war.file} (${size(data.war.size)}). Marca dónde desplegarlo y ordénalas: va de arriba abajo.`;
     // Por defecto, las encendidas que ya tienen la app.
-    batchTargets.forEach((t) => { t.pick = t.installed && t.running; });
+    batchTargets.forEach((t) => { t.pick = t.installed && t.running && !t.protected; });
     renderBatchTargets();
     batchStep('pick');
   } catch (err) {
@@ -1432,12 +1449,12 @@ function renderBatchTargets() {
   $('#batch-go').textContent = n ? `Desplegar en ${n} ${n === 1 ? 'instancia' : 'instancias'}` : 'Desplegar';
   $('#batch-go').disabled = n < 2;
   $('#batch-targets').replaceChildren(...batchTargets.map((t, i) => {
-    const pick = el('input', { type: 'checkbox', checked: t.pick, disabled: !t.running, ariaLabel: `Desplegar en ${t.name}` });
+    const pick = el('input', { type: 'checkbox', checked: t.pick, disabled: !t.running || t.protected, ariaLabel: `Desplegar en ${t.name}` });
     pick.onchange = () => { t.pick = pick.checked; renderBatchTargets(); };
     const move = (d) => { const j = i + d; [batchTargets[i], batchTargets[j]] = [batchTargets[j], batchTargets[i]]; renderBatchTargets(); };
     const up = el('button', { type: 'button', className: 'link', textContent: '↑', ariaLabel: `Subir ${t.name}`, disabled: i === 0, onclick: () => move(-1) });
     const down = el('button', { type: 'button', className: 'link', textContent: '↓', ariaLabel: `Bajar ${t.name}`, disabled: i === batchTargets.length - 1, onclick: () => move(1) });
-    const now = !t.running ? 'Tomcat detenido: inícialo para desplegar aquí.' : t.installed ? (t.current ? `Instalada: ${versionText(t.current)}` : 'Instalada, con una versión que el panel no registró.') : 'No tiene la app: se crea.';
+    const now = t.protected ? 'Protegida aquí: quítale la protección para desplegar.' : !t.running ? 'Tomcat detenido: inícialo para desplegar aquí.' : t.installed ? (t.current ? `Instalada: ${versionText(t.current)}` : 'Instalada, con una versión que el panel no registró.') : 'No tiene la app: se crea.';
     return el('tr', { className: t.pick ? '' : 'muted' },
       el('td', {}, pick),
       el('td', {}, el('span', { textContent: t.name }), ...t.warnings.map((w) => el('small', { className: 'warn', textContent: w }))),

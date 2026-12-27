@@ -110,8 +110,10 @@ pub struct App {
     pub size: Option<u64>,
     pub modified: Option<u64>,
     pub backups: Vec<String>,
-    /// Apps de Tomcat que el panel no reemplaza ni restaura.
+    /// No se reemplaza, restaura, reinicia, detiene ni quita: es de Tomcat o la protegieron.
     pub protected: bool,
+    /// Protegida a pedido (no es de Tomcat): un admin le puede quitar la protección.
+    pub user_protected: bool,
     /// Quitada desde el panel: solo quedan sus respaldos.
     pub removed: bool,
     /// Por qué cambiarla obliga a reiniciar Tomcat. None: se recarga sola.
@@ -127,14 +129,32 @@ pub struct App {
 }
 
 /// El Manager lo usa el panel para leer sesiones; reemplazarlo lo dejaría sin acceso.
-const PROTECTED: &[&str] = &["manager", "host-manager"];
+const BUILTIN: &[&str] = &["manager", "host-manager"];
 
-pub fn check_not_protected(app: &str) -> Result<(), String> {
-    if PROTECTED.contains(&app) {
-        Err(format!("{app} es una app de Tomcat que usa el panel: no se puede reemplazar desde aquí."))
-    } else {
-        Ok(())
+pub fn builtin(app: &str) -> bool {
+    BUILTIN.contains(&app)
+}
+
+/// Las apps de Tomcat que usa el panel: no se tocan en ninguna instancia.
+pub fn check_builtin(app: &str) -> Result<(), String> {
+    if builtin(app) {
+        return Err(format!("{app} es una app de Tomcat que usa el panel: no se puede reemplazar desde aquí."));
     }
+    Ok(())
+}
+
+/// Protegida a pedido en esta instancia: nadie la reemplaza, restaura, reinicia, detiene ni
+/// quita hasta que un admin le quite la protección. Tampoco un token de CI/CD.
+pub fn user_protected(inst: &Instance, app: &str) -> bool {
+    inst.protected_apps.iter().any(|a| a == app)
+}
+
+pub fn check_not_protected(inst: &Instance, app: &str) -> Result<(), String> {
+    check_builtin(app)?;
+    if user_protected(inst, app) {
+        return Err(format!("{app} está protegida en {}: un admin tiene que quitarle la protección (menú Más de la app) para cambiarla.", inst.name));
+    }
+    Ok(())
 }
 
 pub fn valid_app(name: &str) -> bool {
@@ -361,7 +381,8 @@ pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs()),
                 backups: list_backups(inst, &name),
-                protected: PROTECTED.contains(&name.as_str()),
+                protected: builtin(&name) || user_protected(inst, &name),
+                user_protected: user_protected(inst, &name),
                 removed: !present.contains(&name),
                 restart: hot_blocker(inst, &xml, &name, &Source::War(PathBuf::new())),
                 current: present.contains(&name).then(|| current(inst, &name).map(|e| e.war)).flatten(),
@@ -494,7 +515,7 @@ async fn move_app(app: &str, from: &Path, to: &Path) -> Result<bool, String> {
 /// Con `forever`, borra la app y todos sus respaldos. Con Tomcat encendido, Tomcat la
 /// descarga solo al ver que ya no está.
 pub async fn remove(inst: &Instance, app: &str, forever: bool) -> Result<Option<String>, String> {
-    check_not_protected(app)?;
+    check_not_protected(inst, app)?;
     let app_base = inst.server_xml()?.app_base;
     if forever {
         let (war, dir) = (app_base.join(format!("{app}.war")), app_base.join(app));
@@ -735,6 +756,8 @@ pub async fn install(inst: &Instance, rep: &Reporter, app: &str, source: Source,
 }
 
 async fn install_inner(inst: &Instance, rep: &Reporter, app: &str, source: Source, mode: &mut &'static str) -> Result<Health, String> {
+    // Aquí pasan todos los despliegues y restauraciones: el panel, un token y varias instancias.
+    check_not_protected(inst, app)?;
     let xml = inst.server_xml()?;
     let app_base = xml.app_base.clone();
     if !tomcat::is_running(inst).await {
@@ -868,6 +891,15 @@ mod tests {
             assert!(!valid_app(bad), "{bad}");
         }
         assert!(!valid_stamp("../20260101"));
+    }
+
+    #[test]
+    fn apps_protegidas() {
+        let inst = Instance { name: "prod".into(), protected_apps: vec!["tienda".into()], ..Default::default() };
+        assert!(check_not_protected(&inst, "manager").is_err() && check_builtin("host-manager").is_err());
+        assert!(check_not_protected(&inst, "tienda").is_err() && check_builtin("tienda").is_ok());
+        assert!(check_not_protected(&inst, "otra").is_ok());
+        assert!(check_not_protected(&Instance::default(), "tienda").is_ok());
     }
 
     #[tokio::test]

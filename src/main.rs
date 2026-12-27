@@ -1642,7 +1642,7 @@ async fn upload(
     if !deploy::valid_app(&q.app) {
         return Err("El nombre de la app solo puede llevar letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
-    deploy::check_not_protected(&q.app)?;
+    deploy::check_not_protected(&inst, &q.app)?;
     app.clean_staged();
     let token = random(32);
     let path = app.dir.join("staging").join(format!("{token}.war"));
@@ -1701,7 +1701,7 @@ async fn deploy_with_token(State(app): State<Shared>, Path(id): Path<String>, Qu
     if !deploy::valid_app(&q.app) {
         return Err("Falta ?app=NOMBRE, o lleva caracteres no válidos: solo letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
-    deploy::check_not_protected(&q.app)?;
+    deploy::check_not_protected(&inst, &q.app)?;
     require_running(&inst).await?;
     if app.ops.lock().unwrap().get(&id).is_some_and(|o| o.running) {
         return Err(Fail(StatusCode::CONFLICT, "Hay otra operación en curso en esta instancia: vuelve a intentarlo en un momento.".into()));
@@ -1812,7 +1812,7 @@ async fn batch_upload(State(app): State<Shared>, Query(q): Query<Upload>, body: 
     if !deploy::valid_app(&q.app) {
         return Err("El nombre de la app solo puede llevar letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
-    deploy::check_not_protected(&q.app)?;
+    deploy::check_builtin(&q.app)?;
     app.clean_staged();
     let token = random(32);
     let path = app.dir.join("staging").join(format!("{token}.war"));
@@ -1843,7 +1843,7 @@ async fn batch_upload(State(app): State<Shared>, Query(q): Query<Upload>, body: 
         let current = deploy::list_apps(&inst).ok().and_then(|apps| apps.into_iter().find(|a| a.name == q.app && !a.removed));
         targets.push(json!({
             "id": inst.id, "name": inst.name, "running": tomcat::is_running(&inst).await,
-            "installed": current.is_some(), "current": current.and_then(|a| a.current), "warnings": warnings,
+            "installed": current.is_some(), "current": current.and_then(|a| a.current), "warnings": warnings, "protected": deploy::user_protected(&inst, &q.app),
         }));
     }
     app.staged.lock().unwrap().insert(token.clone(), Staged { instance: "*".into(), app: q.app.clone(), path, at: Instant::now(), war: war.clone() });
@@ -1893,6 +1893,9 @@ fn start_batch(app: &Shared, staged: Staged, ids: &[String], stop_on_error: bool
             let allowed = who.is_none_or(|a| a.sees(id)) && token.is_none_or(|t| t.allows(id));
             if !allowed {
                 return drop(format!("No puedes desplegar en {}.", inst.name));
+            }
+            if let Err(e) = deploy::check_not_protected(inst, &staged.app) {
+                return drop(e);
             }
             items.push(BatchItem { instance: id.clone(), name: inst.name.clone(), status: "pending".into(), message: String::new() });
         }
@@ -2020,7 +2023,7 @@ async fn deploy_many_with_token(State(app): State<Shared>, Query(q): Query<Token
     if !deploy::valid_app(&q.app) {
         return Err("Falta ?app=NOMBRE, o lleva caracteres no válidos: solo letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
-    deploy::check_not_protected(&q.app)?;
+    deploy::check_builtin(&q.app)?;
     let ids: Vec<String> = q.instances.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
     let me = current_user();
     let token = app.config.lock().unwrap().tokens.iter().find(|t| me == format!("token:{}", t.name)).cloned().ok_or(Fail(StatusCode::UNAUTHORIZED, "Token no válido.".into()))?;
@@ -2426,6 +2429,40 @@ async fn import_config(State(app): State<Shared>, headers: HeaderMap, Json(b): J
     Ok(Json(summary))
 }
 
+#[derive(Deserialize)]
+struct ProtectBody {
+    app: String,
+    protected: bool,
+}
+
+/// Protege una app de esta instancia: nadie la reemplaza, restaura, reinicia, detiene ni
+/// quita, ni desde el panel ni con un token, hasta que un admin le quite la protección.
+async fn protect_app(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<ProtectBody>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&b.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    deploy::check_builtin(&b.app)?;
+    let changed = {
+        let mut config = app.config.lock().unwrap();
+        let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or_else(|| "La instancia ya no existe.".to_string())?;
+        let had = slot.protected_apps.iter().any(|a| a == &b.app);
+        if b.protected && !had {
+            slot.protected_apps.push(b.app.clone());
+            slot.protected_apps.sort();
+        } else if !b.protected && had {
+            slot.protected_apps.retain(|a| a != &b.app);
+        }
+        app.save(&config)?;
+        had != b.protected
+    };
+    if changed {
+        let action = if b.protected { "Proteger app" } else { "Quitar protección de app" };
+        app.log_action(&inst.name, action, "ok", &b.app);
+    }
+    Ok(Json(json!({ "changed": changed })))
+}
+
 /// Detiene o inicia una sola app con el Manager, sin tocar Tomcat ni las demás apps.
 async fn app_power(State(app): State<Shared>, Path((id, command)): Path<(String, String)>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
@@ -2437,9 +2474,7 @@ async fn app_power(State(app): State<Shared>, Path((id, command)): Path<(String,
     if !deploy::valid_app(&q.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
-    if deploy::check_not_protected(&q.app).is_err() {
-        return Err(format!("{} es una app de Tomcat que usa el panel: no se detiene desde aquí.", q.app).into());
-    }
+    deploy::check_not_protected(&inst, &q.app)?;
     require_running(&inst).await?;
     if !sessions::configured(&inst) {
         return Err("Para detener o iniciar una app, el panel necesita el acceso al Manager: configúralo en Ajustes.".to_string().into());
@@ -2496,9 +2531,7 @@ async fn reload_app(State(app): State<Shared>, Path(id): Path<String>, Query(q):
     if !deploy::valid_app(&q.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
-    if deploy::check_not_protected(&q.app).is_err() {
-        return Err(format!("{} es una app de Tomcat que usa el panel: no se reinicia desde aquí.", q.app).into());
-    }
+    deploy::check_not_protected(&inst, &q.app)?;
     require_running(&inst).await?;
     if !sessions::configured(&inst) {
         return Err("Para reiniciar una app, el panel necesita el acceso al Manager: configúralo en Ajustes.".to_string().into());
@@ -2528,7 +2561,7 @@ async fn restore(State(app): State<Shared>, Path(id): Path<String>, Json(b): Jso
     if !deploy::valid_app(&b.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
-    deploy::check_not_protected(&b.app)?;
+    deploy::check_not_protected(&inst, &b.app)?;
     run_op(&app, inst, format!("Restaurar {}", b.app), move |inst, rep| async move {
         deploy::install(&inst, &rep, &b.app, deploy::Source::Backup(b.backup), None).await
     })
@@ -4168,6 +4201,7 @@ async fn main() {
         .route("/instances/{id}/configtest", post(configtest))
         .route("/instances/{id}/users/hash", post(enable_hashing))
         .route("/instances/{id}/apps/power/{command}", post(app_power))
+        .route("/instances/{id}/apps/protect", post(protect_app))
         .route("/instances/{id}/apps/history", get(app_history))
         .route("/instances/{id}/sessions/expire", post(expire_sessions))
         .route("/instances/{id}/apps/backups", delete(purge_app))

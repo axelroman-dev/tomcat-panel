@@ -54,6 +54,9 @@ pub struct Instance {
     /// Tomcat reemplaza ${NOMBRE} en server.xml y los context.xml por estas variables.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub env_in_conf: bool,
+    /// Apps protegidas a pedido en esta instancia (además de manager y host-manager).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_apps: Vec<String>,
     /// Si se cae sin que nadie lo pida, el panel lo vuelve a iniciar.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_restart: bool,
