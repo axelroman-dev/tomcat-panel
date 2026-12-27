@@ -128,7 +128,7 @@ pub fn allowed_while_temporary(path: &str) -> bool {
 pub const CONFIRM_FOR: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// Acciones delicadas: piden escribir otra vez la contraseña, aunque la sesión esté abierta.
-pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
+pub fn sensitive(method: &Method, path: &str) -> bool {
     if method == Method::GET || method == Method::HEAD {
         return false;
     }
@@ -136,7 +136,8 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
     match parts.as_slice() {
         ["panel-users", ..] => true,
         ["instances", id] if *method == Method::DELETE => !matches!(*id, "create" | "unregistered" | "recover"),
-        ["instances", _, "apps"] if *method == Method::DELETE => query.split('&').any(|p| p == "forever=true" || p == "forever"),
+        // Borrar una app para siempre: sin respaldo, no se deshace.
+        ["instances", _, "apps", "forever"] if *method == Method::DELETE => true,
         ["instances", _, "conf", "file"] if *method == Method::DELETE => true,
         // La configuración entera: usuarios, instancias y secretos.
         ["panel", "export" | "import"] => true,
@@ -161,7 +162,7 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
 }
 
 /// El rol mínimo para una petición (la ruta va sin el prefijo /api).
-pub fn required(method: &Method, path: &str, query: &str) -> Role {
+pub fn required(method: &Method, path: &str) -> Role {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     if matches!(parts.first(), Some(&"panel-users") | Some(&"tokens")) {
         return Role::Admin;
@@ -180,8 +181,8 @@ pub fn required(method: &Method, path: &str, query: &str) -> Role {
         ["action", _] | ["apps", "reload"] | ["apps", "power", _] | ["sessions", "expire"] | ["configtest"] => true,
         ["upload"] | ["upload", _] | ["restore"] | ["apps", "backups", "now"] => true,
         _ if matches!(parts.as_slice(), ["batch", "upload"] | ["batch", _]) => true,
-        // Quitar una app guarda un respaldo; borrarla para siempre es de admin.
-        ["apps"] if *method == Method::DELETE => !query.split('&').any(|p| p == "forever=true" || p == "forever"),
+        // Quitar una app guarda un respaldo; borrarla para siempre (apps/forever) es de admin.
+        ["apps"] if *method == Method::DELETE => true,
         _ => false,
     };
     if operator { Role::Operator } else { Role::Admin }
@@ -195,56 +196,55 @@ mod tests {
     fn permisos_por_rol() {
         let get = Method::GET;
         let post = Method::POST;
-        assert_eq!(required(&get, "/instances", ""), Role::Viewer);
-        assert_eq!(required(&get, "/instances/a/logs/stream", "file=x"), Role::Viewer);
-        assert_eq!(required(&get, "/instances/a/logs/files", ""), Role::Viewer);
-        assert_eq!(required(&get, "/instances/a/logs/download", "file=x"), Role::Viewer);
+        assert_eq!(required(&get, "/instances"), Role::Viewer);
+        assert_eq!(required(&get, "/instances/a/logs/stream"), Role::Viewer);
+        assert_eq!(required(&get, "/instances/a/logs/files"), Role::Viewer);
+        assert_eq!(required(&get, "/instances/a/logs/download"), Role::Viewer);
         // Borrar logs, vaciar work/ y temp/ y la limpieza automática: solo admin.
-        assert_eq!(required(&post, "/instances/a/logs/delete", ""), Role::Admin);
-        assert_eq!(required(&post, "/instances/a/clean", ""), Role::Admin);
-        assert_eq!(required(&Method::PUT, "/instances/a/settings/logs", ""), Role::Admin);
-        assert_eq!(required(&get, "/instances/a/conf/file", "path=conf/tomcat-users.xml"), Role::Operator);
-        assert_eq!(required(&get, "/panel-users", ""), Role::Admin);
-        assert_eq!(required(&post, "/me/password", ""), Role::Viewer);
-        assert_eq!(required(&post, "/logout", ""), Role::Viewer);
-        assert_eq!(required(&post, "/instances/a/action/restart", ""), Role::Operator);
-        assert_eq!(required(&post, "/instances/a/configtest", ""), Role::Operator);
-        assert_eq!(required(&Method::PUT, "/instances/a/upload", "app=x"), Role::Operator);
-        assert_eq!(required(&post, "/instances/a/upload/tok", ""), Role::Operator);
-        assert_eq!(required(&Method::DELETE, "/instances/a/apps", "app=x"), Role::Operator);
-        assert_eq!(required(&Method::DELETE, "/instances/a/apps", "app=x&forever=true"), Role::Admin);
-        assert_eq!(required(&Method::PUT, "/instances/a/conf/file", ""), Role::Admin);
-        assert_eq!(required(&Method::PUT, "/instances/a/env", ""), Role::Admin);
-        assert_eq!(required(&post, "/instances", ""), Role::Admin);
-        assert_eq!(required(&post, "/versions/11.0.30", ""), Role::Admin);
-        assert_eq!(required(&post, "/me/confirm", ""), Role::Viewer);
-        assert_eq!(required(&Method::GET, "/audit.csv", "from=2026-01-01"), Role::Viewer);
-        assert_eq!(required(&Method::PUT, "/audit/retention", ""), Role::Admin);
+        assert_eq!(required(&post, "/instances/a/logs/delete"), Role::Admin);
+        assert_eq!(required(&post, "/instances/a/clean"), Role::Admin);
+        assert_eq!(required(&Method::PUT, "/instances/a/settings/logs"), Role::Admin);
+        assert_eq!(required(&get, "/instances/a/conf/file"), Role::Operator);
+        assert_eq!(required(&get, "/panel-users"), Role::Admin);
+        assert_eq!(required(&post, "/me/password"), Role::Viewer);
+        assert_eq!(required(&post, "/logout"), Role::Viewer);
+        assert_eq!(required(&post, "/instances/a/action/restart"), Role::Operator);
+        assert_eq!(required(&post, "/instances/a/configtest"), Role::Operator);
+        assert_eq!(required(&Method::PUT, "/instances/a/upload"), Role::Operator);
+        assert_eq!(required(&post, "/instances/a/upload/tok"), Role::Operator);
+        assert_eq!(required(&Method::DELETE, "/instances/a/apps"), Role::Operator);
+        assert_eq!(required(&Method::DELETE, "/instances/a/apps/forever"), Role::Admin);
+        assert_eq!(required(&Method::PUT, "/instances/a/conf/file"), Role::Admin);
+        assert_eq!(required(&Method::PUT, "/instances/a/env"), Role::Admin);
+        assert_eq!(required(&post, "/instances"), Role::Admin);
+        assert_eq!(required(&post, "/versions/11.0.30"), Role::Admin);
+        assert_eq!(required(&post, "/me/confirm"), Role::Viewer);
+        assert_eq!(required(&Method::GET, "/audit.csv"), Role::Viewer);
+        assert_eq!(required(&Method::PUT, "/audit/retention"), Role::Admin);
         assert!(Role::Admin > Role::Operator && Role::Operator > Role::Viewer);
     }
 
     #[test]
     fn acciones_delicadas() {
         let del = Method::DELETE;
-        assert!(sensitive(&del, "/instances/a", ""));
-        assert!(sensitive(&Method::POST, "/instances/a/logs/delete", ""));
-        assert!(sensitive(&Method::POST, "/instances/a/clean", ""));
-        assert!(!sensitive(&Method::GET, "/instances/a/logs/files", ""));
-        assert!(sensitive(&del, "/instances/a", "files=true"));
-        assert!(sensitive(&del, "/instances/a/apps", "app=x&forever=true"));
-        assert!(!sensitive(&del, "/instances/a/apps", "app=x"));
-        assert!(sensitive(&del, "/instances/a/conf/file", "path=conf/x.properties"));
-        assert!(sensitive(&Method::PUT, "/instances/a/env", ""));
-        assert!(sensitive(&Method::POST, "/panel-users", ""));
-        assert!(sensitive(&Method::PUT, "/panel-users/ana/active", ""));
-        assert!(!sensitive(&Method::GET, "/panel-users", ""));
-        assert!(sensitive(&Method::POST, "/instances/a/action/stop", ""));
-        assert!(sensitive(&Method::PUT, "/audit/retention", ""));
-        assert!(!sensitive(&Method::GET, "/audit.csv", ""));
-        assert!(sensitive(&Method::POST, "/instances/a/action/restart", ""));
-        assert!(sensitive(&Method::POST, "/instances/a/action/kill", ""));
-        assert!(!sensitive(&Method::POST, "/instances/a/action/start", ""));
-        assert!(!sensitive(&Method::PUT, "/instances/a/conf/file", ""));
+        assert!(sensitive(&del, "/instances/a"));
+        assert!(sensitive(&Method::POST, "/instances/a/logs/delete"));
+        assert!(sensitive(&Method::POST, "/instances/a/clean"));
+        assert!(!sensitive(&Method::GET, "/instances/a/logs/files"));
+        assert!(sensitive(&del, "/instances/a/apps/forever"));
+        assert!(!sensitive(&del, "/instances/a/apps"));
+        assert!(sensitive(&del, "/instances/a/conf/file"));
+        assert!(sensitive(&Method::PUT, "/instances/a/env"));
+        assert!(sensitive(&Method::POST, "/panel-users"));
+        assert!(sensitive(&Method::PUT, "/panel-users/ana/active"));
+        assert!(!sensitive(&Method::GET, "/panel-users"));
+        assert!(sensitive(&Method::POST, "/instances/a/action/stop"));
+        assert!(sensitive(&Method::PUT, "/audit/retention"));
+        assert!(!sensitive(&Method::GET, "/audit.csv"));
+        assert!(sensitive(&Method::POST, "/instances/a/action/restart"));
+        assert!(sensitive(&Method::POST, "/instances/a/action/kill"));
+        assert!(!sensitive(&Method::POST, "/instances/a/action/start"));
+        assert!(!sensitive(&Method::PUT, "/instances/a/conf/file"));
     }
 
     #[test]

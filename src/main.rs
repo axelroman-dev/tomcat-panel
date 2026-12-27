@@ -820,7 +820,7 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
     }
     // Las consultas automáticas (GET sin x-active) no cuentan como actividad.
     let active = req.method() != Method::GET || req.headers().contains_key("x-active");
-    let sensitive = accounts::sensitive(req.method(), &path, req.uri().query().unwrap_or(""));
+    let sensitive = accounts::sensitive(req.method(), &path);
     let mut confirmed = false;
     let user = match session_of(req.headers()) {
         None => None,
@@ -854,7 +854,7 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
     if account.must_change && !accounts::allowed_while_temporary(&path) {
         return Fail(StatusCode::FORBIDDEN, "Cambia tu contraseña temporal para seguir.".into()).into_response();
     }
-    let need = accounts::required(req.method(), &path, req.uri().query().unwrap_or(""));
+    let need = accounts::required(req.method(), &path);
     if account.role < need {
         let msg = format!("Tu rol ({}) no permite esta acción: hace falta {}.", account.role.name(), need.name());
         return Fail(StatusCode::FORBIDDEN, msg).into_response();
@@ -2058,8 +2058,6 @@ async fn confirm(State(app): State<Shared>, Path((id, token)): Path<(String, Str
 #[derive(Deserialize)]
 struct AppQuery {
     app: String,
-    #[serde(default)]
-    forever: bool,
     /// Un respaldo en particular (marca de tiempo).
     #[serde(default)]
     stamp: String,
@@ -2067,15 +2065,25 @@ struct AppQuery {
 
 /// Quita una app: va a un respaldo y se puede restaurar desde la lista.
 async fn remove_app(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
-    let inst = app.instance(&id)?;
-    if !deploy::valid_app(&q.app) {
+    drop_app(&app, &id, &q.app, false).await
+}
+
+/// Borra una app para siempre, sin respaldo. Es otra ruta, no un parámetro, para que el permiso
+/// (admin y confirmar la contraseña) dependa solo de la ruta.
+async fn remove_app_forever(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
+    drop_app(&app, &id, &q.app, true).await
+}
+
+async fn drop_app(app: &Shared, id: &str, name: &str, forever: bool) -> Res<Json<Value>> {
+    let inst = app.instance(id)?;
+    if !deploy::valid_app(name) {
         return Err("Nombre de app no válido.".to_string().into());
     }
-    if app.ops.lock().unwrap().get(&id).is_some_and(|o| o.running) {
+    if app.ops.lock().unwrap().get(id).is_some_and(|o| o.running) {
         return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
     }
-    let action = format!("{} {}", if q.forever { "Borrar para siempre" } else { "Quitar" }, q.app);
-    match deploy::remove(&inst, &q.app, q.forever).await {
+    let action = format!("{} {name}", if forever { "Borrar para siempre" } else { "Quitar" });
+    match deploy::remove(&inst, name, forever).await {
         Ok(stamp) => {
             let detail = stamp.as_ref().map(|s| format!("Respaldo {s}")).unwrap_or_else(|| "Sin respaldo".into());
             app.log_action(&inst.name, &action, "ok", &detail);
@@ -3848,6 +3856,7 @@ async fn main() {
         .route("/instances/{id}", put(edit_instance).delete(remove_instance))
         .route("/instances/{id}/action/{what}", post(action))
         .route("/instances/{id}/apps", get(apps).delete(remove_app))
+        .route("/instances/{id}/apps/forever", delete(remove_app_forever))
         .route("/instances/{id}/apps/reload", post(reload_app))
         .route("/instances/{id}/configtest", post(configtest))
         .route("/instances/{id}/apps/power/{command}", post(app_power))

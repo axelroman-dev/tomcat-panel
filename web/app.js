@@ -1632,7 +1632,7 @@ const removeApp = attempt(async (app, sessions) => {
   if (sessions > 0) lines.push(el('p', { className: 'notice warn', textContent: `Tiene ${sessions} ${sessions === 1 ? 'sesión activa' : 'sesiones activas'}: esos usuarios perderán lo que estaban haciendo.` }));
   if (can('admin')) lines.push(el('label', { className: 'check' }, forever, ' Borrar para siempre, sin guardar respaldo'));
   if (!(await ask(`¿Quitar ${app} de ${i.config.name}?`, lines, 'Quitar', 'danger solid', { text: app, when: forever }))) return;
-  await api(`/instances/${i.id}/apps?app=${encodeURIComponent(app)}${forever.checked ? '&forever=true' : ''}`, 'DELETE');
+  await api(`/instances/${i.id}/apps${forever.checked ? '/forever' : ''}?app=${encodeURIComponent(app)}`, 'DELETE');
   toast(forever.checked ? `${app} borrada.` : `${app} quitada. Puedes restaurarla desde Quitadas.`);
   loadApps(i.id);
 });

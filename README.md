@@ -294,7 +294,7 @@ Cada persona entra con su usuario. Hay tres roles:
 - El historial anota la IP de cada acción. Detrás de un proxy, arranca el panel con `--trust-proxy` para que tome la IP del cliente de `X-Forwarded-For`; sin proxy no lo uses, porque cualquiera podría escribir ese encabezado.
 - El servidor revisa el rol en cada petición. La interfaz oculta lo que el rol no puede usar, pero no es lo que protege.
 - El historial del panel y el de despliegues anotan quién hizo cada acción. Los intentos fallidos de inicio de sesión quedan con el nombre que se escribió.
-- El operador puede ver los archivos de configuración, incluido `tomcat-users.xml` con sus contraseñas, y puede desplegar un WAR, que ejecuta código en el servidor. Da ese rol solo a quien confíes el servidor.
+- El operador puede ver los archivos de configuración, incluido `tomcat-users.xml` con sus contraseñas, y puede desplegar un WAR, que ejecuta código en el servidor. Da ese rol solo a quien confíes el servidor. Lo mismo vale para un [token de despliegue](#desplegar-desde-cicd-con-un-token). Ese código corre con el usuario del sistema que ejecuta Tomcat. Cuando el panel inicia Tomcat, es el mismo usuario del panel, y ese código podría leer `panel-data/`, con la clave de los secretos y las cuentas del panel. Si los operadores o los tokens no tienen que llegar a eso, deja Tomcat como servicio del sistema con su propio usuario (por ejemplo `User=tomcat` en `systemd`), que el panel controla igual (ver [Tomcat que ya corre como servicio](#tomcat-que-ya-corre-como-servicio)), y deja `panel-data/` legible solo por el usuario del panel.
 
 Al actualizar desde una versión sin usuarios, la contraseña de siempre pasa al usuario `admin`.
 
