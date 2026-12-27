@@ -49,7 +49,7 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 43 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas el límite del reinicio automático, el promedio de las métricas y la lectura de certificados.
+Hay 44 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas el límite del reinicio automático, el promedio de las métricas y la lectura de certificados.
 
 ## Pendiente
 
@@ -168,7 +168,7 @@ Después del MVP:
 - [ ] Alertas por webhook (Slack o Teams), opcional
 - [x] Reinicio automático opcional si un Tomcat se cae, y encender las instancias al iniciar el panel
 - [x] Gráficas de CPU y memoria en el tiempo (1, 6 o 24 horas)
-- [ ] Gráfica de sesiones en el tiempo
+- [x] Gráfica de sesiones en el tiempo, con el detalle por app
 - [x] Avisar cuando el certificado de un conector HTTPS de Tomcat está por vencer
 
 ### Fase 9: otras mejoras

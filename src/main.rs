@@ -492,11 +492,32 @@ fn cert_when(c: &certs::Cert) -> String {
 /// Cada 15 segundos, una muestra de CPU y memoria de cada Tomcat encendido.
 async fn sample_loop(app: Shared) {
     let mut tick = tokio::time::interval(Duration::from_secs(metrics::INTERVAL));
+    let mut n: u64 = 0;
     loop {
         tick.tick().await;
         let instances = app.config.lock().unwrap().instances.clone();
-        let app = app.clone();
-        let _ = tokio::task::spawn_blocking(move || app.sampler.lock().unwrap().sample(&instances)).await;
+        let shared = app.clone();
+        let list = instances.clone();
+        let _ = tokio::task::spawn_blocking(move || shared.sampler.lock().unwrap().sample(&list)).await;
+        // Las sesiones, cada minuto y solo de los Tomcat encendidos con acceso al Manager.
+        if n.is_multiple_of(metrics::SESSIONS_EVERY / metrics::INTERVAL) {
+            for inst in &instances {
+                if !tomcat::is_running(inst).await {
+                    continue;
+                }
+                if !sessions::configured(inst) {
+                    app.sampler.lock().unwrap().session_note.insert(inst.id.clone(), "Configura el acceso al Manager en Ajustes para ver las sesiones.".into());
+                    continue;
+                }
+                match sessions::counts(inst).await {
+                    Ok(counts) => app.sampler.lock().unwrap().record_sessions(&inst.id, counts),
+                    Err(e) => {
+                        app.sampler.lock().unwrap().session_note.insert(inst.id.clone(), format!("No pude leer las sesiones del Manager: {e}"));
+                    }
+                }
+            }
+        }
+        n += 1;
     }
 }
 
@@ -517,6 +538,15 @@ async fn instance_metrics(State(app): State<Shared>, Path(id): Path<String>, Que
     }
     let sampler = app.sampler.lock().unwrap();
     let points: Vec<Value> = sampler.series(&inst.id, q.hours).iter().map(|s| json!([s.t, (s.cpu as f64 * 10.0).round() / 10.0, s.mem])).collect();
+    // Sesiones: la lista de apps y, por punto, cuántas tiene cada una en ese orden.
+    let session_list = sampler.session_series(&inst.id, q.hours);
+    let mut apps: Vec<String> = session_list.iter().flat_map(|s| s.apps.iter().map(|a| a.0.clone())).collect();
+    apps.sort();
+    apps.dedup();
+    let session_points: Vec<Value> = session_list
+        .iter()
+        .map(|s| json!([s.t, apps.iter().map(|a| s.apps.iter().find(|x| &x.0 == a).map_or(0, |x| x.1)).collect::<Vec<_>>()]))
+        .collect();
     Ok(Json(json!({
         "interval": metrics::INTERVAL,
         "hours": q.hours,
@@ -526,6 +556,12 @@ async fn instance_metrics(State(app): State<Shared>, Path(id): Path<String>, Que
         "total_mem": total_memory_mb() * 1024 * 1024,
         "heap": sampler.heap(&inst.id),
         "points": points,
+        "sessions": {
+            "every": metrics::SESSIONS_EVERY,
+            "apps": apps,
+            "points": session_points,
+            "note": if sessions::configured(&inst) { sampler.session_note.get(&inst.id).cloned() } else { Some("Configura el acceso al Manager en Ajustes para ver las sesiones.".into()) },
+        },
     })))
 }
 

@@ -475,3 +475,8 @@ label.check.top small { font-weight: 400; color: var(--muted); }
 .op.paused .op-timer { animation-play-state: paused; }
 @keyframes op-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 @media (prefers-reduced-motion: reduce) { .op-timer { display: none; } }
+.wide-chart { grid-column: 1 / -1; }
+.chart-tip .tip-line { font-size: 12px; color: var(--muted); }
+.session-apps { margin-top: 6px; max-height: 260px; overflow-y: auto; }
+.session-apps td.num, .session-apps th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.session-note[hidden] { display: none; }

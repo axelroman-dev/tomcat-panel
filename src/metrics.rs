@@ -12,6 +12,15 @@ pub const INTERVAL: u64 = 15;
 const KEEP: i64 = 24 * 3600;
 /// Puntos como máximo en una respuesta: más no se distinguen en la gráfica.
 const MAX_POINTS: usize = 360;
+/// Las sesiones se piden al Manager con menos frecuencia: cada minuto.
+pub const SESSIONS_EVERY: u64 = 60;
+
+/// Sesiones abiertas de cada app en un momento.
+#[derive(Clone)]
+pub struct SessionSample {
+    pub t: i64,
+    pub apps: Vec<(String, u64)>,
+}
 
 #[derive(Clone, Copy, Serialize)]
 pub struct Sample {
@@ -32,6 +41,9 @@ pub struct Sampler {
     heap: HashMap<String, u64>,
     /// PID de la última muestra: con un proceso nuevo, la primera lectura de CPU no sirve.
     pids: HashMap<String, u32>,
+    sessions: HashMap<String, VecDeque<SessionSample>>,
+    /// Por qué no hay sesiones de una instancia (sin acceso al Manager, error al leerlas).
+    pub session_note: HashMap<String, String>,
 }
 
 impl Default for Sampler {
@@ -39,7 +51,7 @@ impl Default for Sampler {
         let mut sys = System::new();
         sys.refresh_cpu_usage();
         let cpus = sys.cpus().len().max(1);
-        Sampler { sys, cpus, started: chrono::Utc::now().timestamp(), history: HashMap::new(), heap: HashMap::new(), pids: HashMap::new() }
+        Sampler { sys, cpus, started: chrono::Utc::now().timestamp(), history: HashMap::new(), heap: HashMap::new(), pids: HashMap::new(), sessions: HashMap::new(), session_note: HashMap::new() }
     }
 }
 
@@ -65,6 +77,12 @@ impl Sampler {
         }
         let ids: Vec<&str> = instances.iter().map(|i| i.id.as_str()).collect();
         self.history.retain(|id, _| ids.contains(&id.as_str()));
+        self.sessions.retain(|id, _| ids.contains(&id.as_str()));
+        for list in self.sessions.values_mut() {
+            while list.front().is_some_and(|s| now - s.t > KEEP) {
+                list.pop_front();
+            }
+        }
         // Un Tomcat apagado olvida su PID: al volver es un proceso nuevo.
         let alive: Vec<&str> = instances.iter().filter(|i| found.contains_key(&tomcat::base_key(i))).map(|i| i.id.as_str()).collect();
         self.pids.retain(|id, _| alive.contains(&id.as_str()));
@@ -73,6 +91,21 @@ impl Sampler {
                 list.pop_front();
             }
         }
+    }
+
+    /// Anota las sesiones de cada app. Las del Manager no cuentan: son del propio panel.
+    pub fn record_sessions(&mut self, id: &str, counts: HashMap<String, u64>) {
+        let mut apps: Vec<(String, u64)> = counts.into_iter().filter(|(ctx, _)| !matches!(ctx.as_str(), "/manager" | "/host-manager")).collect();
+        apps.sort();
+        self.session_note.remove(id);
+        self.sessions.entry(id.to_string()).or_default().push_back(SessionSample { t: chrono::Utc::now().timestamp(), apps });
+    }
+
+    /// Las sesiones de las últimas `hours` horas: por tramo, el máximo de cada app.
+    pub fn session_series(&self, id: &str, hours: i64) -> Vec<SessionSample> {
+        let since = chrono::Utc::now().timestamp() - hours * 3600;
+        let list: Vec<SessionSample> = self.sessions.get(id).map(|l| l.iter().filter(|s| s.t >= since).cloned().collect()).unwrap_or_default();
+        downsample_sessions(&list, (hours * 3600) / MAX_POINTS as i64)
     }
 
     pub fn cpus(&self) -> usize {
@@ -123,6 +156,31 @@ pub fn downsample(list: &[Sample], step: i64) -> Vec<Sample> {
     out
 }
 
+/// Agrupa en tramos de `step` segundos y se queda con el máximo de cada app: el pico es lo
+/// que importa de las sesiones.
+pub fn downsample_sessions(list: &[SessionSample], step: i64) -> Vec<SessionSample> {
+    if step <= SESSIONS_EVERY as i64 {
+        return list.to_vec();
+    }
+    let mut out: Vec<SessionSample> = Vec::new();
+    for s in list {
+        let b = s.t.div_euclid(step);
+        match out.last_mut() {
+            Some(last) if last.t.div_euclid(step) == b => {
+                for (app, n) in &s.apps {
+                    match last.apps.iter_mut().find(|(a, _)| a == app) {
+                        Some(slot) => slot.1 = slot.1.max(*n),
+                        None => last.apps.push((app.clone(), *n)),
+                    }
+                }
+                last.t = s.t;
+            }
+            _ => out.push(s.clone()),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +193,17 @@ mod tests {
         let got: Vec<(i64, f32, u64)> = out.iter().map(|x| (x.t, x.cpu, x.mem)).collect();
         assert_eq!(got, vec![(15, 15.0, 150), (45, 35.0, 350), (600, 50.0, 500)]);
         assert_eq!(downsample(&list, 15).len(), 5);
+    }
+
+    #[test]
+    fn sesiones_por_tramo_con_el_maximo() {
+        let s = |t, a: u64, b: u64| SessionSample { t, apps: vec![("/a".into(), a), ("/b".into(), b)] };
+        let out = downsample_sessions(&[s(0, 1, 9), s(60, 5, 2), s(120, 3, 3), s(400, 0, 0)], 180);
+        let got: Vec<(i64, Vec<u64>)> = out.iter().map(|x| (x.t, x.apps.iter().map(|a| a.1).collect())).collect();
+        assert_eq!(got, vec![(120, vec![5, 9]), (400, vec![0, 0])]);
+        let mut m = Sampler::default();
+        m.record_sessions("i", HashMap::from([("/tienda".into(), 4), ("/manager".into(), 1)]));
+        assert_eq!(m.session_series("i", 1)[0].apps, vec![("/tienda".to_string(), 4)]);
     }
 
     #[test]

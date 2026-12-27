@@ -1512,7 +1512,46 @@ function drawMetrics() {
     ref: heapShown ? { value: d.heap, text: `Máximo de Java (-Xmx): ${size(d.heap)}` } : null,
   });
   $('#chart-mem figcaption h3').title = 'Memoria que usa el proceso de Java en el sistema: el heap más lo que Java necesita aparte.';
+  drawSessions(d, since);
   if ($('#metrics-table').open) fillMetricsTable();
+}
+
+// Total de sesiones en el tiempo; el detalle por app va en el globo y en la tabla de abajo.
+function drawSessions(d, since) {
+  const card = $('#chart-sessions'), s = d.sessions, note = card.querySelector('.session-note');
+  const pts = s.points.map((p) => [p[0], p[1].reduce((a, b) => a + b, 0)]);
+  const byTime = new Map(s.points.map((p) => [p[0], p[1]]));
+  const has = pts.length > 0;
+  note.hidden = has && !s.note;
+  note.textContent = s.note ?? (has ? '' : 'Todavía no hay sesiones anotadas: el panel las pide al Manager una vez por minuto mientras Tomcat está encendido.');
+  card.querySelector('.chart').hidden = !has;
+  card.querySelector('.session-apps').hidden = !has || !s.apps.length;
+  const fresh = has && d.now - pts[pts.length - 1][0] <= s.every * 2.5;
+  const total = pts.map((p) => p[1]);
+  const whole = (v) => `${Math.round(v)}`;
+  const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  card.querySelector('.chart-stats').replaceChildren(...(has ? [['Ahora', fresh ? whole(total[total.length - 1]) : 'Sin dato'], ['Promedio', avg(total).toFixed(1)], ['Máximo', whole(Math.max(...total))]] : [])
+    .map(([k, v]) => el('span', {}, el('small', { textContent: k }), el('strong', { textContent: v }))));
+  if (!has) return;
+  const top = niceTop(Math.max(5, Math.max(...total) * 1.2));
+  drawChart(card.querySelector('.chart'), pts, 1, {
+    from: since, to: d.now, top, interval: s.every, step: d.hours * 3600 / 360, name: 'Sesiones',
+    label: (v) => `${Math.round(v)} ${Math.round(v) === 1 ? 'sesión' : 'sesiones'}`, axis: (v) => `${+v.toFixed(1)}`,
+    detail: (p) => {
+      const per = (byTime.get(p[0]) ?? []).map((n, i) => [s.apps[i], n]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+      const shown = per.slice(0, 4).map(([a, n]) => `${a}: ${n}`);
+      if (per.length > 4) shown.push(`y ${per.length - 4} más`);
+      return shown;
+    },
+  });
+  // Por app: ahora, promedio y máximo del rango, la de más sesiones primero.
+  const rows = s.apps.map((a, i) => {
+    const vals = s.points.map((p) => p[1][i]);
+    return { a, now: fresh ? vals[vals.length - 1] : null, avg: avg(vals), max: Math.max(...vals) };
+  }).sort((x, y) => y.max - x.max || x.a.localeCompare(y.a));
+  card.querySelector('.session-apps tbody').replaceChildren(...rows.map((r) => el('tr', {},
+    el('td', { textContent: r.a }), el('td', { className: 'num', textContent: r.now ?? '—' }),
+    el('td', { className: 'num', textContent: r.avg.toFixed(1) }), el('td', { className: 'num', textContent: r.max }))));
 }
 
 // Un tope redondo para el eje: 1, 2 o 5 por una potencia de 10.
@@ -1539,7 +1578,7 @@ function drawChart(box, pts, col, o) {
     const tx = svg('text', { x: x(t), y: H - 6, class: 'chart-axis', 'text-anchor': 'middle' }); tx.textContent = hhmm(t); s.append(tx);
   }
   // Línea y área, cortadas donde no hay muestras (Tomcat apagado).
-  const gap = Math.max(o.step, 15) * 2.5;
+  const gap = Math.max(o.step, o.interval ?? 15) * 2.5;
   const runs = [];
   pts.forEach((p, i) => { if (!i || p[0] - pts[i - 1][0] > gap) runs.push([]); runs[runs.length - 1].push(p); });
   for (const run of runs) {
@@ -1566,7 +1605,8 @@ function drawChart(box, pts, col, o) {
     for (const p of pts) if (Math.abs(x(p[0]) - px) < Math.abs(x(best[0]) - px)) best = p;
     const bx = x(best[0]), by = y(best[col]);
     for (const [n, a] of [[cross, { x1: bx, x2: bx }], [dot, { cx: bx, cy: by }]]) { for (const [k, v] of Object.entries(a)) n.setAttribute(k, v); n.setAttribute('visibility', 'visible'); }
-    tip.replaceChildren(el('small', { textContent: hhmm(best[0]) }), el('strong', { textContent: o.label(best[col]) }));
+    tip.replaceChildren(el('small', { textContent: hhmm(best[0]) }), el('strong', { textContent: o.label(best[col]) }),
+      ...(o.detail ? o.detail(best).map((t) => el('span', { className: 'tip-line', textContent: t })) : []));
     tip.hidden = false;
     const left = (bx / W) * r.width;
     tip.style.left = `${Math.min(Math.max(left, 50), r.width - 50)}px`;

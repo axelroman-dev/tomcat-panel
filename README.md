@@ -252,11 +252,12 @@ El panel revisa las instancias cada 20 segundos, el disco cada 5 minutos y los c
 
 ## Métricas
 
-La pestaña *Métricas* de cada instancia muestra dos gráficas, CPU y memoria, de la última hora, las últimas 6 o las últimas 24 horas. Las ven todos los roles.
+La pestaña *Métricas* de cada instancia muestra tres gráficas, CPU, memoria y sesiones, de la última hora, las últimas 6 o las últimas 24 horas. Las ven todos los roles.
 
 - El panel toma una muestra cada 15 segundos mientras Tomcat está encendido. Los tramos en que estuvo apagado quedan como un hueco.
 - **CPU** es el porcentaje de todo el servidor: 100 % es todos los núcleos ocupados.
 - **Memoria** es la que usa el proceso de Java en el sistema (RSS): el heap más lo que Java necesita aparte, así que puede pasar del `-Xmx`. La línea punteada marca ese `-Xmx`.
+- **Sesiones** es el total de sesiones abiertas en las apps. El panel las pide al Manager una vez por minuto, así que hace falta el acceso al Manager configurado. Pasando el mouse se ve cuántas tenía cada app en ese momento, y debajo hay una tabla con el valor actual, el promedio y el máximo de cada una. En rangos largos cada punto es el máximo de su tramo.
 - Arriba de cada gráfica están el valor actual, el promedio y el máximo del rango. Pasando el mouse se ve cada muestra, y *Ver los datos como tabla* las lista todas.
 - El historial se guarda en memoria: empieza de cero cuando se reinicia el panel.
 - Un Tomcat de Windows instalado como servicio no corre como `java.exe` con `catalina.base`, así que el panel no lo encuentra y no muestra sus métricas.
