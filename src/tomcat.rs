@@ -701,6 +701,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rutas_sin_prefijo_de_windows() {
+        assert_eq!(plain_path(r"\\?\C:\tomcat\9.0.125"), r"C:\tomcat\9.0.125");
+        assert_eq!(plain_path(r"\\?\UNC\servidor\tomcat"), r"\\servidor\tomcat");
+        assert_eq!(plain_path(r"C:\tomcat"), r"C:\tomcat");
+        assert_eq!(plain_path("/opt/tomcat"), "/opt/tomcat");
+        // Un \\?\ que no lleva a una unidad (un volumen GUID) no se puede acortar.
+        assert_eq!(plain_path(r"\\?\Volume{1234}\tomcat"), r"\\?\Volume{1234}\tomcat");
+    }
+
+    #[test]
     fn lineas_del_configtest() {
         let out = "Using CATALINA_BASE:   /opt/t\n26-Dec-2026 15:22:54.123 GRAVE [main] org.apache.tomcat.util.digester.Digester.fatalError Parse fatal error at line [12] column [5]\n\torg.xml.sax.SAXParseException; lineNumber: 12; columnNumber: 5; El tipo de elemento \"Host\" debe terminar\n\t\tat java.base/Foo.bar(Foo.java:1)\n26-Dec-2026 15:22:54.200 GRAVE [main] org.apache.catalina.core.StandardService.initInternal Failed to initialize connector [Connector[HTTP/1.1-8080]]\njava.net.BindException: Address already in use\nConfiguration error detected!\n";
         let lines = check_lines(out);

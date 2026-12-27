@@ -513,10 +513,11 @@ mod tests {
         assert_eq!(fs::read(dir.join("conf/kalte4.properties")).unwrap(), b"nombre=Jos\xe9\n");
         assert!(create(&inst, "conf/kalte4.properties", b"x=1").is_err());
         assert!(create(&inst, "conf/malo.xml", b"<a>").is_err());
-        // Uno nuevo y vacío se guarda en ISO-8859-1.
+        // Uno nuevo y vacío se guarda en ISO-8859-1, con el fin de línea del sistema.
         create(&inst, "conf/otro.properties", b"").unwrap();
         save(&inst, "conf/otro.properties", "clave=ñandú\n", &hash(b"")).unwrap();
-        assert_eq!(fs::read(dir.join("conf/otro.properties")).unwrap(), b"clave=\xf1and\xfa\n");
+        let expected: &[u8] = if cfg!(windows) { b"clave=\xf1and\xfa\r\n" } else { b"clave=\xf1and\xfa\n" };
+        assert_eq!(fs::read(dir.join("conf/otro.properties")).unwrap(), expected);
         assert!(effect("conf/kalte4.properties").contains("tu app"));
         // Se borra con respaldo; los de Tomcat, no.
         let v = open(&inst, "conf/kalte4.properties").unwrap().version;
