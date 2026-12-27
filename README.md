@@ -38,6 +38,10 @@ sudo dnf install mingw64-gcc mingw64-winpthreads-static musl-gcc musl-devel   # 
 sudo apt install gcc-mingw-w64-x86-64 musl-tools                             # Debian o Ubuntu
 ```
 
+### Desde Windows
+
+`scripts\build.ps1` hace lo mismo en PowerShell 7 (`pwsh`), con las mismas opciones (`-l`, `-m`, `-w`, `-a`, `-t`, `-c`, `-s`, `-o`, o sus nombres largos `-Linux`, `-Musl`, …). Sin opciones compila solo Windows. El de Windows se compila con MSVC y la CRT estática (hacen falta las herramientas de C++ de Visual Studio); los de Linux, con [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (`winget install zig.zig` y `cargo install --locked cargo-zigbuild`). Si hay WSL, prueba que los de Linux arranquen.
+
 ## Usar
 
 ```

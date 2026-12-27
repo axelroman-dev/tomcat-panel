@@ -1,0 +1,352 @@
+# Compila Tomcat Panel para Windows y Linux desde Windows, y deja los ejecutables en dist/.
+# Uso: scripts\build.ps1 [opciones]   (scripts\build.ps1 -h para ver las opciones)
+#
+# Versión para PowerShell de scripts/build.sh. Diferencias:
+#  - Windows se compila nativo con MSVC (x86_64-pc-windows-msvc) y la CRT enlazada estática,
+#    así el .exe no pide vcruntime140.dll.
+#  - Linux (normal y musl) se compila con cargo-zigbuild, que usa Zig como compilador cruzado.
+#  - Las revisiones de los ejecutables (tipo, glibc, estático, DLL) se hacen leyendo sus
+#    cabeceras desde PowerShell, sin file ni objdump. Los de Linux se prueban con WSL si está.
+#Requires -Version 7.0
+
+param(
+    [Alias('l')][switch]$Linux,
+    [Alias('m')][switch]$Musl,
+    [Alias('w')][switch]$Windows,
+    [Alias('a')][switch]$All,
+    [Alias('t')][switch]$Test,
+    [Alias('c')][switch]$Clean,
+    [Alias('s')][switch]$Strict,
+    [Alias('o')][string]$Out = 'dist',
+    [Alias('h')][switch]$Help
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$LINUX_TARGET = 'x86_64-unknown-linux-gnu'
+$MUSL_TARGET = 'x86_64-unknown-linux-musl'
+$WINDOWS_TARGET = 'x86_64-pc-windows-msvc'
+# DLL que trae cualquier Windows: el .exe no debe pedir otras (además de las api-ms-win-core-*).
+$WINDOWS_DLLS = @('advapi32', 'bcrypt', 'bcryptprimitives', 'crypt32', 'gdi32', 'iphlpapi', 'kernel32',
+    'msvcrt', 'ncrypt', 'ntdll', 'ole32', 'oleaut32', 'pdh', 'powrprof', 'psapi', 'secur32', 'shell32',
+    'user32', 'userenv', 'ws2_32')
+
+function Show-Usage {
+    @'
+Compila Tomcat Panel y deja los ejecutables en dist/.
+
+Uso: scripts\build.ps1 [opciones]
+
+Qué compilar (se pueden combinar; sin ninguna, solo Windows):
+  -l, -Linux         el ejecutable de Linux (x86_64), enlazado a glibc (con cargo-zigbuild)
+  -m, -Musl          el ejecutable de Linux estático (musl): corre en cualquier
+                     distribución, también las antiguas. El recomendado para servidores
+  -w, -Windows       el ejecutable de Windows (x86_64, con MSVC)
+  -a, -All           los tres
+
+Opciones:
+  -t, -Test          corre las pruebas antes de compilar; si fallan, no compila
+  -c, -Clean         borra lo compilado antes, para empezar de cero
+  -s, -Strict        no compila si hay cambios sin commit
+  -o, -Out CARPETA   dónde dejar los ejecutables (por defecto dist/)
+  -h, -Help          muestra esta ayuda
+
+Para Linux hace falta Zig y cargo-zigbuild:
+  winget install zig.zig
+  cargo install --locked cargo-zigbuild
+
+Ejemplos:
+  scripts\build.ps1                  solo Windows
+  scripts\build.ps1 -a               Windows, Linux y Linux estático
+  scripts\build.ps1 -m -w            para servidores: Linux estático y Windows
+  scripts\build.ps1 -t -s            para publicar una versión
+'@
+}
+
+# Mensajes con color solo si la salida es una terminal.
+if ([Console]::IsOutputRedirected) { $R = ''; $G = ''; $Y = ''; $B = ''; $N = '' }
+else { $e = [char]27; $R = "$e[31m"; $G = "$e[32m"; $Y = "$e[33m"; $B = "$e[1m"; $N = "$e[0m" }
+function Step([string]$msg) { Write-Host ""; Write-Host "$B==> $msg$N" }
+function Ok([string]$msg) { Write-Host "  $G✓$N $msg" }
+function Warn([string]$msg) { Write-Host "  $Y!$N $msg" }
+function Fail([string]$msg) { throw [System.Management.Automation.RuntimeException]::new("FAIL:$msg") }
+function Has([string]$cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
+
+# ---------- Lectura de cabeceras de ejecutables ----------
+
+# ELF: devuelve si es x86-64 de 64 bits, si es estático (sin PT_INTERP) y la glibc más nueva que pide.
+function Get-ElfInfo([string]$path) {
+    $b = [IO.File]::ReadAllBytes($path)
+    $info = [ordered]@{ IsX64 = $false; IsStatic = $false; Glibc = $null }
+    if ($b.Length -lt 64 -or $b[0] -ne 0x7F -or $b[1] -ne 0x45 -or $b[2] -ne 0x4C -or $b[3] -ne 0x46) { return $info }
+    # Clase 2 = 64 bits, datos 1 = little endian, máquina 0x3E = x86-64.
+    $info.IsX64 = ($b[4] -eq 2 -and $b[5] -eq 1 -and [BitConverter]::ToUInt16($b, 0x12) -eq 0x3E)
+    if (-not $info.IsX64) { return $info }
+    $phoff = [BitConverter]::ToUInt64($b, 0x20)
+    $phentsize = [BitConverter]::ToUInt16($b, 0x36)
+    $phnum = [BitConverter]::ToUInt16($b, 0x38)
+    $interp = $false
+    for ($i = 0; $i -lt $phnum; $i++) {
+        if ([BitConverter]::ToUInt32($b, [int]($phoff + $i * $phentsize)) -eq 3) { $interp = $true; break }
+    }
+    $info.IsStatic = -not $interp
+    $text = [Text.Encoding]::GetEncoding('ISO-8859-1').GetString($b)
+    $versions = [regex]::Matches($text, 'GLIBC_(\d+(?:\.\d+)+)') | ForEach-Object { [version]$_.Groups[1].Value }
+    if ($versions) { $info.Glibc = ($versions | Sort-Object -Unique | Select-Object -Last 1).ToString() }
+    return $info
+}
+
+# PE: devuelve si es PE32+ x86-64 y las DLL que importa (normales y de carga diferida).
+function Get-PeInfo([string]$path) {
+    $b = [IO.File]::ReadAllBytes($path)
+    $info = [ordered]@{ IsX64 = $false; Dlls = @() }
+    if ($b.Length -lt 64 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { return $info }
+    $pe = [BitConverter]::ToInt32($b, 0x3C)
+    if ($pe -lt 0 -or $pe + 24 -ge $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x00004550) { return $info }
+    $machine = [BitConverter]::ToUInt16($b, $pe + 4)
+    $nsec = [BitConverter]::ToUInt16($b, $pe + 6)
+    $optSize = [BitConverter]::ToUInt16($b, $pe + 20)
+    $opt = $pe + 24
+    $info.IsX64 = ($machine -eq 0x8664 -and [BitConverter]::ToUInt16($b, $opt) -eq 0x20B)
+    if (-not $info.IsX64) { return $info }
+
+    $sections = for ($i = 0; $i -lt $nsec; $i++) {
+        $s = $opt + $optSize + $i * 40
+        [pscustomobject]@{
+            Va = [BitConverter]::ToUInt32($b, $s + 12)
+            Size = [Math]::Max([BitConverter]::ToUInt32($b, $s + 8), [BitConverter]::ToUInt32($b, $s + 16))
+            Raw = [BitConverter]::ToUInt32($b, $s + 20)
+        }
+    }
+    $toOffset = {
+        param([uint32]$rva)
+        foreach ($s in $sections) { if ($rva -ge $s.Va -and $rva -lt $s.Va + $s.Size) { return [int]($rva - $s.Va + $s.Raw) } }
+        return -1
+    }
+    $readName = {
+        param([int]$off)
+        $end = $off
+        while ($end -lt $b.Length -and $b[$end] -ne 0) { $end++ }
+        [Text.Encoding]::ASCII.GetString($b, $off, $end - $off)
+    }
+
+    $dlls = [Collections.Generic.List[string]]::new()
+    # Directorio 1: importaciones (descriptores de 20 bytes, nombre en +12).
+    # Directorio 13: carga diferida (descriptores de 32 bytes, nombre en +4).
+    foreach ($dir in @(@{ Index = 1; Len = 20; NameAt = 12 }, @{ Index = 13; Len = 32; NameAt = 4 })) {
+        $rva = [BitConverter]::ToUInt32($b, $opt + 112 + $dir.Index * 8)
+        if ($rva -eq 0) { continue }
+        $off = & $toOffset $rva
+        if ($off -lt 0) { continue }
+        while ($off + $dir.Len -le $b.Length) {
+            $nameRva = [BitConverter]::ToUInt32($b, $off + $dir.NameAt)
+            if ($nameRva -eq 0) { break }
+            $nameOff = & $toOffset $nameRva
+            if ($nameOff -ge 0) { $dlls.Add((& $readName $nameOff)) }
+            $off += $dir.Len
+        }
+    }
+    $info.Dlls = @($dlls | ForEach-Object { $_.ToLowerInvariant() -replace '\.dll$', '' } | Sort-Object -Unique)
+    return $info
+}
+
+# Prueba un ejecutable de Linux con WSL: $true arranca, $false no arranca, $null no hay WSL para probar.
+function Test-LinuxRun([string]$path) {
+    if (-not (Has 'wsl')) { return $null }
+    & wsl -e true *> $null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $unix = (& wsl -e wslpath -a ($path -replace '\\', '/') 2>$null | Select-Object -First 1)
+    if (-not $unix) { return $null }
+    & wsl -e $unix.Trim() --help *> $null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Format-Size([long]$bytes) {
+    if ($bytes -ge 1MB) { '{0:N1}M' -f ($bytes / 1MB) } else { '{0:N0}K' -f ($bytes / 1KB) }
+}
+
+function Invoke-Cargo([string[]]$cargoArgs, [string]$errMsg) {
+    & cargo @cargoArgs
+    if ($LASTEXITCODE -ne 0) { Fail $errMsg }
+}
+
+# ---------- Programa ----------
+
+if ($Help) { Show-Usage; exit 0 }
+if ($All) { $Linux = $true; $Musl = $true; $Windows = $true }
+if (-not ($Linux -or $Musl -or $Windows)) { $Windows = $true }
+if (-not $Out) { Show-Usage; Write-Host ""; Write-Error '-Out necesita una carpeta.'; exit 1 }
+
+$exitCode = 0
+$savedRustflags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+Push-Location (Join-Path $PSScriptRoot '..')
+try {
+    # ---------- Validaciones antes de compilar ----------
+
+    Step 'Revisando lo necesario'
+    if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { Fail 'este script corre en Windows. En Linux usa: scripts/build.sh' }
+    $arch = $env:PROCESSOR_ARCHITECTURE
+    if ($arch -ne 'AMD64') { Warn "este equipo es ${arch}: los ejecutables se compilan para x86_64 igual." }
+    if (-not (Has 'cargo')) { Fail 'falta Rust. Instálalo con: winget install Rustlang.Rustup  (o desde https://rustup.rs)' }
+    if (-not (Has 'rustup')) { Fail 'falta rustup, que instala los destinos de Windows y Linux. Instálalo desde https://rustup.rs' }
+    Ok ("Rust " + ((& rustc --version) -split ' ')[1])
+
+    $version = Select-String -Path 'Cargo.toml' -Pattern '^version\s*=\s*"(.*)"' |
+        Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }
+    if (-not $version) { Fail 'no encontré la versión en Cargo.toml.' }
+    Ok "Tomcat Panel $version"
+
+    $installed = @(& rustup target list --installed)
+    function Need-Target([string]$t) {
+        if ($installed -notcontains $t) { Fail "falta el destino $t de Rust. Instálalo con: rustup target add $t" }
+    }
+
+    if ($Linux -or $Musl) {
+        if (-not (Has 'zig')) { Fail 'falta Zig, que compila para Linux desde Windows. Instálalo con: winget install zig.zig' }
+        & cargo zigbuild --help *> $null
+        if ($LASTEXITCODE -ne 0) { Fail 'falta cargo-zigbuild. Instálalo con: cargo install --locked cargo-zigbuild' }
+        Ok ("Zig " + (& zig version) + " y cargo-zigbuild")
+    }
+    if ($Linux) { Need-Target $LINUX_TARGET; Ok "destino de Linux ($LINUX_TARGET)" }
+    if ($Musl) { Need-Target $MUSL_TARGET; Ok "destino de Linux estático ($MUSL_TARGET)" }
+    if ($Windows) {
+        Need-Target $WINDOWS_TARGET
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vc = $null
+        if (Test-Path $vswhere) {
+            $vc = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        }
+        if (-not $vc) {
+            Fail 'faltan las herramientas de C++ de Visual Studio (enlazador MSVC). Instálalas con: winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
+        }
+        Ok "destino de Windows ($WINDOWS_TARGET) y MSVC"
+    }
+
+    if ((Has 'git') -and ((& git rev-parse --git-dir 2>$null) -and $LASTEXITCODE -eq 0)) {
+        $commit = (& git rev-parse --short HEAD).Trim()
+        if (& git status --porcelain) {
+            if ($Strict) { Fail 'hay cambios sin commit (-Strict). Haz el commit o quita -Strict.' }
+            Warn "hay cambios sin commit: el ejecutable no corresponde exactamente a $commit"
+        } else {
+            Ok "código en el commit $commit, sin cambios pendientes"
+        }
+    }
+
+    # Espacio libre: una compilación de cero ocupa varios GB en target/.
+    $drive = (Get-Location).Drive
+    if ($drive -and $null -ne $drive.Free) {
+        $freeGb = [int][Math]::Floor($drive.Free / 1GB)
+        if ($freeGb -lt 3) { Warn "quedan $freeGb GB libres: puede no alcanzar para compilar." }
+    }
+
+    try { New-Item -ItemType Directory -Force -Path $Out | Out-Null } catch { Fail "no pude crear la carpeta $Out" }
+    try {
+        $probe = Join-Path $Out ".write-test-$PID"
+        [IO.File]::WriteAllText($probe, '')
+        Remove-Item $probe -Force
+    } catch { Fail "no puedo escribir en $Out" }
+
+    # ---------- Compilar ----------
+
+    if ($Clean) {
+        Step 'Borrando lo compilado'
+        Invoke-Cargo @('clean') 'no pude borrar lo compilado.'
+    }
+
+    if ($Test) {
+        Step 'Corriendo las pruebas'
+        Invoke-Cargo @('test', '--release', '-q') 'las pruebas fallaron: no compilo.'
+        Ok 'pruebas bien'
+    }
+
+    $built = [Collections.Generic.List[string]]::new()
+
+    if ($Linux) {
+        Step 'Compilando para Linux'
+        Invoke-Cargo @('zigbuild', '--release', '--target', $LINUX_TARGET) 'falló la compilación para Linux.'
+        $src = "target/$LINUX_TARGET/release/tomcat-panel"
+        $dst = Join-Path $Out "tomcat-panel-$version-linux-x86_64"
+        Copy-Item $src $dst -Force
+        # Validar: que sea un ejecutable de Linux y qué glibc pide como mínimo.
+        $elf = Get-ElfInfo $dst
+        if (-not $elf.IsX64) { Fail "$dst no es un ejecutable de Linux x86_64." }
+        if ($elf.Glibc) {
+            Ok "pide glibc $($elf.Glibc) o más nueva: corre en distribuciones con esa versión o superior"
+            Warn 'para servidores con una distribución más antigua, usa -Musl'
+        }
+        $run = Test-LinuxRun (Resolve-Path $dst).Path
+        if ($null -eq $run) { Warn 'no hay WSL: no pude probar que arranque.' }
+        elseif (-not $run) { Fail "$dst no arranca en WSL." }
+        else { Ok 'arranca (en WSL)' }
+        $built.Add($dst)
+    }
+
+    if ($Musl) {
+        Step 'Compilando para Linux estático (musl)'
+        Invoke-Cargo @('zigbuild', '--release', '--target', $MUSL_TARGET) 'falló la compilación para Linux estático.'
+        $src = "target/$MUSL_TARGET/release/tomcat-panel"
+        $dst = Join-Path $Out "tomcat-panel-$version-linux-x86_64-musl"
+        Copy-Item $src $dst -Force
+        $elf = Get-ElfInfo $dst
+        if (-not $elf.IsX64) { Fail "$dst no es un ejecutable de Linux x86_64." }
+        if (-not $elf.IsStatic) { Fail "$dst no quedó estático: dependería de las bibliotecas del servidor." }
+        Ok 'estático: no depende de la glibc del servidor'
+        $run = Test-LinuxRun (Resolve-Path $dst).Path
+        if ($null -eq $run) { Warn 'no hay WSL: no pude probar que arranque.' }
+        elseif (-not $run) { Fail "$dst no arranca en WSL." }
+        else { Ok 'arranca (en WSL)' }
+        $built.Add($dst)
+    }
+
+    if ($Windows) {
+        Step 'Compilando para Windows'
+        # CRT estática solo para este destino, para que el .exe no pida vcruntime140.dll.
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+        Invoke-Cargo @('build', '--release', '--target', $WINDOWS_TARGET) 'falló la compilación para Windows.'
+        $src = "target/$WINDOWS_TARGET/release/tomcat-panel.exe"
+        $dst = Join-Path $Out "tomcat-panel-$version-windows-x86_64.exe"
+        Copy-Item $src $dst -Force
+        # Validar: que sea un .exe de 64 bits y que solo pida DLL de Windows.
+        $pe = Get-PeInfo $dst
+        if (-not $pe.IsX64) { Fail "$dst no es un ejecutable de Windows de 64 bits." }
+        Ok 'ejecutable de Windows de 64 bits'
+        $extra = @($pe.Dlls | Where-Object { $WINDOWS_DLLS -notcontains $_ -and $_ -notlike 'api-ms-win-core-*' } |
+            ForEach-Object { "$_.dll" })
+        if ($extra.Count -gt 0) {
+            Fail ("el .exe pide DLL que no vienen con Windows: " + ($extra -join ' ') + ". Revisa que la CRT quede estática (+crt-static).")
+        }
+        Ok 'solo usa DLL que vienen con Windows'
+        & (Resolve-Path $dst).Path --help *> $null
+        if ($LASTEXITCODE -ne 0) { Fail "$dst no arranca en este equipo." }
+        Ok 'arranca'
+        $built.Add($dst)
+    }
+
+    # ---------- Resumen ----------
+
+    Step 'Listo'
+    # Las sumas cubren todos los ejecutables de esta versión que hay en la carpeta, no solo los de ahora.
+    # Mismo formato que sha256sum, para comprobarlas con "sha256sum -c" en Linux.
+    $sums = Join-Path $Out 'SHA256SUMS.txt'
+    $lines = Get-ChildItem -Path $Out -File -Filter "tomcat-panel-$version-*" | Sort-Object Name | ForEach-Object {
+        '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+    }
+    [IO.File]::WriteAllText((Join-Path (Resolve-Path $Out).Path 'SHA256SUMS.txt'), (($lines -join "`n") + "`n"))
+    foreach ($f in $built) {
+        $item = Get-Item $f
+        Write-Host ("  {0}  ({1})" -f $item.FullName, (Format-Size $item.Length))
+    }
+    Write-Host ("  {0}  (sumas SHA-256, para comprobar la copia)" -f (Resolve-Path $sums).Path)
+}
+catch {
+    $msg = $_.Exception.Message
+    if ($msg.StartsWith('FAIL:')) { $msg = $msg.Substring(5) }
+    [Console]::Error.WriteLine("${R}Error:${N} $msg")
+    $exitCode = 1
+}
+finally {
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $savedRustflags
+    Pop-Location
+}
+exit $exitCode
