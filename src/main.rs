@@ -3526,7 +3526,17 @@ async fn main() {
         changed = true;
         println!("Cifré {plain_secrets} {} de config.json con la clave {}.", if plain_secrets == 1 { "secreto" } else { "secretos" }, key_file.display());
     }
-    let dir = fs::canonicalize(&dir).unwrap_or(dir);
+    let dir = fs::canonicalize(&dir).map(|d| PathBuf::from(tomcat::plain_path(&d.to_string_lossy()))).unwrap_or(dir);
+    // Instancias guardadas con \\?\ por versiones anteriores: catalina.bat no arranca con ellas.
+    for inst in &mut config.instances {
+        for path in [&mut inst.home, &mut inst.base] {
+            let plain = tomcat::plain_path(path);
+            if plain != *path {
+                *path = plain;
+                changed = true;
+            }
+        }
+    }
     let data_dir = dir.clone();
     versions::clean_partial(&dir);
     if let Err(e) = audit::migrate(&dir) {

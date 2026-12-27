@@ -226,6 +226,18 @@ pub fn parse_server_xml(text: &str, base: &Path) -> Result<ServerXml, String> {
     })
 }
 
+/// Quita el prefijo \\?\ que fs::canonicalize pone en Windows: cmd.exe, y con él catalina.bat,
+/// no entiende esas rutas y responde «The system cannot find the path specified».
+pub fn plain_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\").filter(|r| r.as_bytes().get(1) == Some(&b':')) {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
 // ---------- Proceso ----------
 
 fn normalize(path: &str) -> PathBuf {
