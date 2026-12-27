@@ -186,6 +186,9 @@ if (-not $Out) { Show-Usage; Write-Host ""; Write-Error '-Out necesita una carpe
 $exitCode = 0
 $savedRustflags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 Push-Location (Join-Path $PSScriptRoot '..')
+# Ruta absoluta desde la carpeta del proyecto: los métodos de .NET ([IO.File]…) resuelven las
+# relativas desde la carpeta del proceso, que no es la de PowerShell.
+$Out = [IO.Path]::GetFullPath($Out, (Get-Location).Path)
 try {
     # ---------- Validaciones antes de compilar ----------
 
@@ -228,15 +231,33 @@ try {
 
     if ($Windows) {
         Check-Target $WINDOWS_TARGET 'Windows'
-        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-        $vc = $null
+        # MSVC: el enlazador viene con las herramientas de C++ de Visual Studio, y las bibliotecas
+        # de Windows (kernel32.lib…) con el Windows SDK. Hacen falta los dos.
+        $vsDir = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+        $vswhere = Join-Path $vsDir 'vswhere.exe'
+        $instances = @()
         if (Test-Path $vswhere) {
-            $vc = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            # -all incluye las instalaciones incompletas, para decir que hay que terminarlas.
+            $instances = @(& $vswhere -all -products * -format json | ConvertFrom-Json)
         }
-        if ($vc) { Check-Ok 'herramientas de C++ de Visual Studio (MSVC)' }
-        else {
-            Check-Missing 'herramientas de C++ de Visual Studio (enlazador MSVC), para el de Windows' @(
-                'winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"')
+        $withVc = @(& { if (Test-Path $vswhere) { & $vswhere -all -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } })
+        $sdk = @(Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Lib\*\um\x64\kernel32.lib" -ErrorAction SilentlyContinue)
+        $vsInst = $instances | Where-Object { $withVc -contains $_.installationPath } | Select-Object -First 1
+        if (-not $vsInst) { $vsInst = $instances | Select-Object -First 1 }
+        $modify = if ($vsInst) {
+            "& `"$vsDir\setup.exe`" modify --installPath `"$($vsInst.installationPath)`" --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive   (pide permisos de administrador)"
+        }
+        if (-not $vsInst) {
+            Check-Missing 'herramientas de C++ de Visual Studio (enlazador MSVC) y Windows SDK, para el de Windows' @(
+                'winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"')
+        } elseif ($withVc.Count -eq 0) {
+            Check-Missing "herramientas de C++ en $($vsInst.displayName): está instalado, pero sin el componente de C++" @($modify)
+        } elseif (-not $vsInst.isComplete) {
+            Check-Missing "$($vsInst.displayName): la instalación quedó incompleta" @($modify, 'o abre el Visual Studio Installer y elige Reparar o Modificar')
+        } elseif ($sdk.Count -eq 0) {
+            Check-Missing "Windows SDK, con las bibliotecas de Windows para enlazar ($($vsInst.displayName) está, pero sin el SDK)" @($modify)
+        } else {
+            Check-Ok "herramientas de C++ ($($vsInst.displayName)) y Windows SDK"
         }
     }
     if ($Linux) { Check-Target $LINUX_TARGET 'Linux' }
@@ -287,9 +308,8 @@ try {
 
     Write-Host ""
     if ($missing -gt 0) {
-        $cosas = if ($missing -eq 1) { '1 cosa' } else { "$missing cosas" }
-        $verbo = if ($missing -eq 1) { 'falta' } else { 'faltan' }
-        Fail "$verbo $cosas (marcadas con ✗). Instala lo que falta y vuelve a correr el script."
+        $cuantas = if ($missing -eq 1) { 'falta 1 cosa (marcada con ✗)' } else { "faltan $missing cosas (marcadas con ✗)" }
+        Fail "$cuantas. Instala lo que falta y vuelve a correr el script."
     }
     if ($Doctor) { Write-Host "  ${G}Está todo lo necesario para compilar.$N"; return }
 
@@ -388,7 +408,9 @@ try {
 catch {
     $msg = $_.Exception.Message
     if ($msg.StartsWith('FAIL:')) { $msg = $msg.Substring(5) }
-    [Console]::Error.WriteLine("${R}Error:${N} $msg")
+    # Por el host de PowerShell, como el resto de la salida: escribir directo en la consola
+    # usa su página de códigos y cambia ✗ por "?".
+    $Host.UI.WriteErrorLine("Error: $msg")
     $exitCode = 1
 }
 finally {
