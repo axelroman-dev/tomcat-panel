@@ -2,7 +2,7 @@
 
 Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o Windows. Es un solo ejecutable: la interfaz va incluida.
 
-El ZIP trae ejecutables listos en `bin-windows` y `bin-linux`. El de Linux necesita Ubuntu 24.04 o una distribución igual de reciente (glibc 2.39); en una más antigua, compílalo ahí mismo.
+Los scripts de [Compilar](#ejecutables-para-linux-y-windows-desde-linux) dejan los ejecutables en `dist/`. Para un servidor Linux usa el estático (`tomcat-panel-VERSIÓN-linux-x86_64-musl`), que corre en cualquier distribución, también las antiguas. El normal (`…-linux-x86_64`) solo corre con la glibc del equipo donde se compiló o una más nueva.
 
 ## Compilar
 

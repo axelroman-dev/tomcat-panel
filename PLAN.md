@@ -1,6 +1,6 @@
 # Plan de Tomcat Panel
 
-Actualizado: 2026-12-26
+Actualizado: 2026-12-27
 
 ## Resumen
 
@@ -186,10 +186,10 @@ Después del MVP:
 
 ## Riesgos y decisiones
 
-- **Cada despliegue reinicia la instancia completa.** Las demás apps se cortan unos segundos. Se eligió así para evitar archivos bloqueados en Windows.
-- **Respaldos limitados.** Se guardan los últimos 5 por app y no incluyen la base de datos ni los archivos que la app guarde dentro de su carpeta.
+- **Algunos despliegues reinician la instancia completa.** Lo normal es desplegar sin reiniciar Tomcat, pero si falta el acceso al Manager, el `Host` tiene `autoDeploy="false"`, la app es solo una carpeta o algo falla antes de tocar la app, el panel reinicia Tomcat y las demás apps se cortan unos segundos.
+- **Respaldos limitados.** Se guardan 5 por app, o los que se elijan entre 1 y 50. No incluyen la base de datos ni los archivos que la app guarde dentro de su carpeta expandida, que además se pierden al desplegar.
 - **Mismo usuario que Tomcat.** Con otro usuario, el panel puede no reconocer el proceso o no tener permisos.
 - **Acceso remoto.** Quien entra al panel puede ejecutar código en el servidor. Usar túnel SSH o HTTPS, nunca abierto a internet.
-- **Linux reciente.** El ejecutable incluido necesita glibc 2.39, como Ubuntu 24.04. En otros sistemas hay que compilarlo ahí.
+- **Ejecutable de Linux.** El normal (`-l`) solo corre con la glibc del equipo donde se compiló o una más nueva. Para servidores conviene el estático (`-m`, con musl), que corre en cualquier distribución, también las antiguas.
 - **Credenciales guardadas.** La clave del Manager, la contraseña SMTP y los tokens de la API quedan en `panel-data`. Hay que protegerlos con permisos de archivo y no mostrarlos en la interfaz.
 - **El editor de configuración da mucho poder.** Quien edita `server.xml` o `setenv` puede ejecutar código en el servidor. Solo los administradores deben poder usarlo.
