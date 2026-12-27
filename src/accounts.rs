@@ -158,6 +158,8 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
         ["instances", _, "conf", "file"] if *method == Method::DELETE => true,
         // La configuración entera: usuarios, instancias y secretos.
         ["panel", "export" | "import"] => true,
+        // Un token despliega sin contraseña.
+        ["tokens", ..] => true,
         // Borrar respaldos no se deshace.
         ["instances", _, "apps", "backups"] if *method == Method::DELETE => true,
         ["instances", _, "env"] => true,
@@ -176,7 +178,7 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
 /// El rol mínimo para una petición (la ruta va sin el prefijo /api).
 pub fn required(method: &Method, path: &str, query: &str) -> Role {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    if parts.first() == Some(&"panel-users") {
+    if matches!(parts.first(), Some(&"panel-users") | Some(&"tokens")) {
         return Role::Admin;
     }
     if matches!(path, "/me" | "/me/password" | "/me/confirm" | "/me/tour" | "/logout") {

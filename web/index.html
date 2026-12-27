@@ -117,6 +117,7 @@
         <button class="item" data-section="accounts" data-need="admin">Usuarios del panel</button>
         <button class="item" data-section="versions" data-need="admin">Versiones de Tomcat</button>
         <button class="item" data-section="alerts" data-need="admin">Alertas</button>
+        <button class="item" data-section="tokens" data-need="admin">Tokens de despliegue</button>
         <button class="item" data-section="transfer" data-need="admin">Exportar e importar</button>
         <button class="item" data-section="audit">Historial</button>
       </nav>
@@ -165,6 +166,34 @@
               <dt>Código</dt>
               <dd><a href="https://github.com/axelroman-dev/tomcat-panel" target="_blank" rel="noopener noreferrer">github.com/axelroman-dev/tomcat-panel</a></dd>
             </dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="config-section" data-panel="tokens" data-need="admin" aria-labelledby="cfg-tokens-title" hidden>
+        <div class="config-title">
+          <h3 id="cfg-tokens-title">Tokens de despliegue</h3>
+          <p class="hint">Para desplegar desde Jenkins, GitHub Actions u otro CI/CD sin usuario ni contraseña. Un token solo sirve para desplegar WAR en las instancias que elijas: no puede iniciar, detener ni cambiar nada más. El despliegue sigue el mismo camino que el botón <em>Actualizar</em>, con respaldo y vuelta atrás, y queda en el historial como «token:NOMBRE».</p>
+        </div>
+        <div class="cards">
+          <form id="token-form" class="card">
+            <h4>Crear un token</h4>
+            <label>Nombre <input name="name" maxlength="40" placeholder="jenkins" required>
+              <small>Para reconocerlo en el historial: dónde se usa.</small></label>
+            <fieldset class="token-scope">
+              <legend>Puede desplegar en</legend>
+              <label class="check"><input type="checkbox" name="all"> Todas las instancias, también las que agregues después</label>
+              <div id="token-instances"></div>
+            </fieldset>
+            <p class="form-error" role="alert"></p>
+            <div class="buttons"><button class="primary">Crear token</button></div>
+          </form>
+          <div class="card wide-card">
+            <h4>Tokens</h4>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Nombre</th><th>Instancias</th><th>Creado</th><th>Último uso</th><th></th></tr></thead>
+              <tbody id="token-rows"></tbody>
+            </table></div>
           </div>
         </div>
       </section>

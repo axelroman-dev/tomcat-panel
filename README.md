@@ -195,7 +195,7 @@ Cada persona entra con su usuario. Hay tres roles:
 |---|---|
 | Solo lectura | Ver las instancias, las apps, las sesiones, los logs y el historial |
 | Operador | Además, iniciar, detener y reiniciar Tomcat y las apps, desplegar y restaurar WAR, quitar apps (con respaldo), cerrar sesiones y ver los archivos de configuración |
-| Admin | Todo: agregar, crear y configurar instancias, editar archivos, usuarios de Tomcat y variables, descargar versiones, borrar para siempre y administrar los usuarios del panel |
+| Admin | Todo: agregar, crear y configurar instancias, editar archivos, usuarios de Tomcat y variables, descargar versiones, borrar para siempre, administrar los usuarios del panel y los tokens de despliegue |
 
 - Los usuarios se administran en *Configuración → Usuarios del panel*. Al crear un usuario o restablecer su contraseña, el panel genera una contraseña temporal y la muestra una sola vez. Al entrar, el usuario tiene que cambiarla antes de usar el panel.
 - Cada uno cambia su contraseña en *Configuración → General → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
@@ -307,6 +307,51 @@ Al recargar sin reiniciar, Tomcat vuelve a expandir el WAR: los archivos que la 
 - Los respaldos no incluyen la base de datos.
 - Para actualizar una app usa su botón *Actualizar*: conserva el nombre aunque el archivo se llame distinto. *Subir WAR nuevo* usa el nombre del archivo, y si ya hay una app con ese nombre lo avisa antes de reemplazarla.
 
+## Desplegar desde CI/CD con un token
+
+Para desplegar desde Jenkins, GitHub Actions u otro CI/CD sin usuario ni contraseña. En *Configuración → Tokens de despliegue*, solo para admin:
+
+- Cada token tiene un nombre y las instancias en las que puede desplegar, o todas.
+- Solo sirve para desplegar WAR: no puede iniciar, detener ni cambiar nada más.
+- Se muestra una sola vez, al crearlo. El panel guarda solo su SHA-256.
+- La tabla muestra cuándo se usó por última vez. *Revocar* lo deja sin efecto al momento.
+- Crear y revocar piden confirmar la contraseña.
+
+Para desplegar, manda el WAR con `PUT` (o `POST`) a `/api/deploy/ID_DE_LA_INSTANCIA?app=NOMBRE`:
+
+```sh
+curl --fail-with-body -X PUT \
+  -H "Authorization: Bearer $PANEL_TOKEN" \
+  --data-binary @target/mi-app.war \
+  "https://panel.ejemplo.com/api/deploy/ID_DE_LA_INSTANCIA?app=mi-app"
+```
+
+El ejemplo con el ID de cada instancia aparece al crear el token.
+
+- El despliegue sigue el mismo camino que *Actualizar*: revisa el WAR, guarda un respaldo, despliega sin reiniciar si se puede y comprueba que la app responda.
+- **Si falla, vuelve solo a la versión anterior,** porque en un CI nadie puede pedirlo a mano. Con `&rollback=false` deja la app como quedó.
+- La respuesta llega cuando termina, en JSON con el resultado y los pasos: HTTP 200 si salió bien, 500 si falló. Con `--fail-with-body`, el paso del CI falla y muestra el motivo.
+- Con `&wait=false` responde enseguida con HTTP 202, sin esperar el resultado.
+- `&file=mi-app-1.2.war` es el nombre del archivo que se anota en el historial.
+- Si la instancia ya tiene otra operación en curso, responde HTTP 409. Si Tomcat está detenido, también 409: el panel no despliega sin poder comprobar la app.
+- Todo queda en el historial del panel y en el de la app, con el usuario `token:NOMBRE`. Si las alertas están activadas, un despliegue fallido avisa por correo como cualquier otro.
+- Un token equivocado cuenta como intento fallido: 20 desde la misma IP la bloquean un rato.
+
+Desde fuera del servidor, el panel tiene que estar accesible con HTTPS (mira *Acceso desde otro equipo*): el token viaja en cada petición.
+
+En GitHub Actions, guarda el token como secret del repositorio y úsalo en un paso:
+
+```yaml
+- name: Desplegar en Tomcat
+  run: |
+    curl --fail-with-body -X PUT \
+      -H "Authorization: Bearer ${{ secrets.PANEL_TOKEN }}" \
+      --data-binary @target/mi-app.war \
+      "https://panel.ejemplo.com/api/deploy/ID?app=mi-app"
+```
+
+En Jenkins, guárdalo como credencial *Secret text* y úsalo con `withCredentials([string(credentialsId: 'panel-token', variable: 'PANEL_TOKEN')]) { sh '...' }`.
+
 ## Reiniciar, detener y quitar una app
 
 Cada app tiene *Reiniciar* y *Actualizar* a la vista, y en *Más* lo que se usa menos: *Detener* o *Iniciar*, *Historial y versiones* y *Quitar*.
@@ -347,7 +392,7 @@ Quién puede hacer qué:
 
 *Configuración → Exportar e importar*, solo para admin, sirve para mover el panel a otro servidor o recuperarlo si este falla.
 
-- **Exportar** descarga un archivo JSON con las instancias y sus ajustes y variables, los usuarios del panel y las alertas.
+- **Exportar** descarga un archivo JSON con las instancias y sus ajustes y variables, los usuarios del panel, las alertas y los tokens de despliegue (solo su SHA-256: siguen funcionando en el panel nuevo).
 - Los secretos van cifrados con una frase que eliges al exportar, de al menos 10 caracteres: las claves del Manager, las variables secretas y la clave del correo. La clave del servidor (`secret.key`) no sale de él. Sin la frase el archivo no se puede importar.
 - **Importar** primero muestra qué trae el archivo: de qué servidor y fecha viene, las instancias con su carpeta (y si existe en este servidor), los usuarios y si tiene alertas. Nada cambia hasta que confirmas.
 - Al importar, la configuración de este panel se reemplaza entera. Los secretos se vuelven a cifrar con la clave de este servidor, y se cierran las sesiones de los demás usuarios.
@@ -475,6 +520,7 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/secrets.rs`: secretos cifrados en `config.json`
 - `src/alerts.rs`: alertas por correo y monitoreo
 - `src/metrics.rs`: muestras de CPU y memoria para las gráficas
+- `src/tokens.rs`: tokens para desplegar desde CI/CD
 - `src/transfer.rs`: exportar e importar la configuración del panel, con los secretos cifrados con una frase
 - `src/certs.rs`: lectura del vencimiento de los certificados HTTPS de Tomcat
 - `src/settings.rs`: formulario de puertos y memoria

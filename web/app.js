@@ -479,7 +479,7 @@ document.querySelectorAll('[name=theme]').forEach((r) => (r.onchange = () => app
 let view = 'home';        // 'home', 'instances' o 'config'
 let before = 'home';      // a dónde vuelve «Volver» desde Configuración
 let section = 'general';
-const SECTIONS = ['general', 'accounts', 'versions', 'audit', 'alerts', 'transfer'];
+const SECTIONS = ['general', 'accounts', 'versions', 'audit', 'alerts', 'tokens', 'transfer'];
 const sectionAllowed = (name) => {
   const need = document.querySelector(`[data-section=${name}]`)?.dataset.need;
   return SECTIONS.includes(name) && (!need || can(need));
@@ -681,6 +681,7 @@ function showSection(name) {
   if (name === 'audit') loadAudit();
   if (name === 'alerts') loadAlerts();
   if (name === 'transfer') resetImport();
+  if (name === 'tokens') loadTokens();
 }
 
 // ---------- Alertas ----------
@@ -1275,6 +1276,67 @@ $('#history-backup').onclick = attempt(async () => {
     await loadApps(i.id);
     openHistory(app);
   } finally { b.disabled = false; }
+});
+
+// ---------- Tokens de despliegue ----------
+
+const tokenForm = $('#token-form');
+const instanceName = (id) => instances.find((i) => i.id === id)?.config.name ?? `(quitada: ${id})`;
+// Ejemplo de curl para una instancia; la app es la que se reemplaza.
+const curlFor = (id, token) => `curl --fail-with-body -X PUT \\\n  -H "Authorization: Bearer ${token}" \\\n  --data-binary @target/mi-app.war \\\n  "${location.origin}/api/deploy/${id}?app=mi-app"`;
+
+const loadTokens = attempt(async () => {
+  const rows = await api('/tokens');
+  tokenForm.querySelector('.form-error').textContent = '';
+  const box = $('#token-instances');
+  const checked = new Set([...box.querySelectorAll('input:checked')].map((c) => c.value));
+  box.replaceChildren(...instances.map((i) => el('label', { className: 'check' },
+    el('input', { type: 'checkbox', name: 'instance', value: i.id, checked: checked.has(i.id), disabled: tokenForm.elements.all.checked }), ` ${i.config.name}`)));
+  $('#token-rows').replaceChildren(...(rows.length ? rows.map((t) => {
+    const revoke = el('button', { className: 'danger', textContent: 'Revocar' });
+    revoke.onclick = attempt(async () => {
+      if (!(await ask(`¿Revocar el token ${t.name}?`, ['Deja de funcionar al momento: el CI/CD que lo use ya no podrá desplegar. No se puede deshacer; si lo necesitas, crea otro.'], 'Revocar', 'danger solid'))) return;
+      await api(`/tokens/${t.id}`, 'DELETE');
+      toast(`Token ${t.name} revocado.`);
+      loadTokens();
+    });
+    return el('tr', {},
+      el('td', {}, el('span', { textContent: t.name }), el('small', { textContent: `tp_…${t.hint}` })),
+      el('td', { textContent: t.all ? 'Todas' : t.instances.map(instanceName).join(', ') }),
+      el('td', {}, el('span', { textContent: t.created }), el('small', { textContent: t.created_by })),
+      el('td', { textContent: t.last_used ?? 'Nunca' }),
+      el('td', { className: 'row-actions' }, revoke));
+  }) : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Todavía no hay tokens.' }))]));
+});
+tokenForm.elements.all.onchange = () => tokenForm.querySelectorAll('[name=instance]').forEach((c) => { c.disabled = tokenForm.elements.all.checked; });
+tokenForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = tokenForm.querySelector('.form-error');
+  error.textContent = '';
+  const all = tokenForm.elements.all.checked;
+  const ids = [...tokenForm.querySelectorAll('[name=instance]:checked')].map((c) => c.value);
+  try {
+    const r = await api('/tokens', 'POST', { name: tokenForm.elements.name.value, instances: ids, all });
+    tokenForm.reset();
+    loadTokens();
+    const code = el('code', { textContent: r.token });
+    const copy = el('button', { type: 'button', textContent: 'Copiar' });
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(r.token); copy.textContent = 'Copiado'; } catch { getSelection().selectAllChildren(code); copy.textContent = 'Selecciónalo y cópialo'; }
+    };
+    const targets = all ? instances.map((i) => i.id) : ids;
+    const examples = targets.slice(0, 3).map((id) => el('div', {}, el('strong', { textContent: instanceName(id) }), el('pre', { className: 'curl', textContent: curlFor(id, 'TU_TOKEN') })));
+    const no = $('#ask [value=no]');
+    no.hidden = true;
+    await ask(`Token ${r.record.name}`, [
+      'Guárdalo como secreto en tu CI/CD (en Jenkins, una credencial «Secret text»; en GitHub, un secret del repositorio). No se volverá a mostrar.',
+      el('div', { className: 'secret' }, code, copy),
+      'Para desplegar, manda el WAR así. Cambia mi-app por el nombre de la app: si ya existe se actualiza, si no se crea. La respuesta llega cuando termina, y con --fail-with-body el paso del CI falla si el despliegue falla.',
+      ...examples,
+    ], 'Listo').finally(() => { no.hidden = false; });
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
 });
 
 // ---------- Exportar e importar la configuración ----------

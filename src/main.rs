@@ -11,6 +11,7 @@ mod provision;
 mod secrets;
 mod sessions;
 mod tls;
+mod tokens;
 mod transfer;
 mod settings;
 mod tomcat;
@@ -69,6 +70,9 @@ struct Config {
     /// Correo para las alertas y qué eventos avisan.
     #[serde(default)]
     alerts: alerts::Alerts,
+    /// Tokens para desplegar desde CI/CD.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tokens: Vec<tokens::ApiToken>,
 }
 
 /// Quién hace la petición en curso y desde dónde, para anotarlo en los historiales.
@@ -821,12 +825,16 @@ fn client_ip(app: &App, addr: SocketAddr, headers: &HeaderMap) -> String {
 }
 
 async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+    let ip = client_ip(&app, addr, req.headers());
+    let path = req.uri().path().to_string(); // ya sin el prefijo /api
+    // Despliegue desde CI/CD: con token, sin sesión ni cookie, así que no hay CSRF posible.
+    if path.starts_with("/deploy/") {
+        return token_guard(app, ip, path, req, next).await;
+    }
     // Un formulario de otro sitio no puede mandar este encabezado (CSRF).
     if req.method() != Method::GET && !req.headers().contains_key("x-panel") {
         return Fail(StatusCode::FORBIDDEN, "Petición rechazada.".into()).into_response();
     }
-    let ip = client_ip(&app, addr, req.headers());
-    let path = req.uri().path().to_string(); // ya sin el prefijo /api
     if path == "/login" {
         return WHO.scope(Who { user: String::new(), ip }, next.run(req)).await;
     }
@@ -880,6 +888,37 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
         return (StatusCode::FORBIDDEN, Json(body)).into_response();
     }
     WHO.scope(Who { user: account.username, ip }, next.run(req)).await
+}
+
+/// Comprueba el token de `Authorization: Bearer` y que pueda desplegar en esa instancia.
+async fn token_guard(app: Shared, ip: String, path: String, req: Request, next: Next) -> Response {
+    let keys = [(format!("tok:{ip}"), MAX_FAILS_IP)];
+    if let Some(left) = app.failures.lock().unwrap().locked(&keys) {
+        let msg = format!("Demasiados tokens no válidos desde esta IP. Vuelve a intentarlo en {} min.", minutes(left));
+        return Fail(StatusCode::TOO_MANY_REQUESTS, msg).into_response();
+    }
+    let header = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    let found = tokens::find(&app.config.lock().unwrap().tokens, header).cloned();
+    let who = Who { user: found.as_ref().map(|t| format!("token:{}", t.name)).unwrap_or_default(), ip };
+    let Some(token) = found else {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        app.failures.lock().unwrap().fail(&keys);
+        WHO.scope(who, async { app.log_action("", "Desplegar con token", "error", "Token no válido") }).await;
+        return Fail(StatusCode::UNAUTHORIZED, "Token no válido. Mándalo en el encabezado «Authorization: Bearer tp_…».".into()).into_response();
+    };
+    app.failures.lock().unwrap().clear(&keys[0].0);
+    let id = path.trim_start_matches("/deploy/").split('/').next().unwrap_or("").to_string();
+    if !token.allows(&id) {
+        return Fail(StatusCode::FORBIDDEN, "Este token no puede desplegar en esa instancia.".into()).into_response();
+    }
+    {
+        let mut config = app.config.lock().unwrap();
+        if let Some(t) = config.tokens.iter_mut().find(|t| t.id == token.id) {
+            t.last_used = Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+        }
+        let _ = app.save(&config);
+    }
+    WHO.scope(who, next.run(req)).await
 }
 
 #[derive(Deserialize)]
@@ -1566,6 +1605,158 @@ async fn upload(
     let staged = Staged { instance: id, app: q.app.clone(), path, at: Instant::now(), war: war.clone() };
     app.staged.lock().unwrap().insert(token.clone(), staged);
     Ok(Json(json!({ "token": token, "app": q.app, "size": size, "warnings": warnings, "current": current, "restart": restart, "war": war })))
+}
+
+#[derive(Deserialize)]
+struct TokenDeploy {
+    #[serde(default)]
+    app: String,
+    #[serde(default)]
+    file: String,
+    /// Esperar a que termine (por defecto) o responder enseguida.
+    #[serde(default = "yes")]
+    wait: bool,
+    /// Si falla, volver solo a la versión anterior (por defecto): en un CI nadie lo pide a mano.
+    #[serde(default = "yes")]
+    rollback: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Cuánto espera una petición de CI a que termine el despliegue.
+const DEPLOY_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// Despliega un WAR desde CI/CD en un solo paso: recibe, revisa y despliega como el botón
+/// del panel, con respaldo y vuelta atrás. Espera a que termine y responde con el resultado.
+async fn deploy_with_token(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<TokenDeploy>, body: Body) -> Res<Response> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&q.app) {
+        return Err("Falta ?app=NOMBRE, o lleva caracteres no válidos: solo letras, números, punto, guion, guion bajo y #.".to_string().into());
+    }
+    deploy::check_not_protected(&q.app)?;
+    require_running(&inst).await?;
+    if app.ops.lock().unwrap().get(&id).is_some_and(|o| o.running) {
+        return Err(Fail(StatusCode::CONFLICT, "Hay otra operación en curso en esta instancia: vuelve a intentarlo en un momento.".into()));
+    }
+    app.clean_staged();
+    let path = app.dir.join("staging").join(format!("{}.war", random(32)));
+    let _ = fs::create_dir_all(app.dir.join("staging"));
+    let checked = match receive(body, &path).await {
+        Ok(0) => Err("No llegó ningún archivo: mándalo con --data-binary @app.war.".to_string()),
+        Ok(_) => {
+            let (p, version) = (path.clone(), inst.version());
+            let file: String = q.file.chars().filter(|c| !c.is_control()).take(200).collect();
+            let file = if file.is_empty() { format!("{}.war", q.app) } else { file };
+            tokio::task::spawn_blocking(move || deploy::describe_war(&p, &file, version.as_deref())).await.unwrap_or_else(|_| Err("No pude revisar el WAR.".into()))
+        }
+        Err(e) => Err(e),
+    };
+    let (warnings, war) = match checked {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            app.log_action(&inst.name, &format!("Desplegar {}", q.app), "error", &e);
+            return Err(e.into());
+        }
+    };
+    let (staged, name, auto_back) = (path.clone(), q.app.clone(), q.rollback);
+    let started = run_op(&app, inst, format!("Desplegar {}", q.app), move |inst, rep| async move {
+        rep.step("WAR recibido desde CI/CD");
+        let result = deploy::install(&inst, &rep, &name, deploy::Source::War(staged.clone()), Some(war)).await;
+        let _ = fs::remove_file(&staged);
+        let Err(e) = result else { return result };
+        // Dentro de la misma operación: nadie más toca la instancia entre medio.
+        let offer = rep.app.ops.lock().unwrap().get(&rep.id).and_then(|o| o.rollback.clone());
+        let Some((app_name, stamp)) = offer.filter(|_| auto_back) else { return Err(e) };
+        rep.step("El despliegue falló: volviendo a la versión anterior");
+        rep.edit(|op| op.rollback = None);
+        match deploy::install(&inst, &rep, &app_name, deploy::Source::Backup(stamp), None).await {
+            Ok(_) => Err(format!("{e} Se volvió a la versión anterior, que responde.")),
+            Err(e2) => Err(format!("{e} Al volver a la versión anterior también falló: {e2}")),
+        }
+    });
+    if let Err(e) = started {
+        let _ = fs::remove_file(&path);
+        return Err(e);
+    }
+    if !q.wait {
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true, "running": true, "warnings": warnings }))).into_response());
+    }
+    let until = Instant::now() + DEPLOY_WAIT;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let op = app.ops.lock().unwrap().get(&id).cloned().unwrap_or_default();
+        if !op.running {
+            let ok = op.outcome != "error";
+            let body = json!({ "ok": ok, "outcome": op.outcome, "message": op.message, "steps": op.steps, "warnings": warnings });
+            let status = if ok { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR };
+            return Ok((status, Json(body)).into_response());
+        }
+        if Instant::now() > until {
+            let body = json!({ "ok": false, "running": true, "message": "El despliegue sigue en curso después de 30 minutos: revisa el panel." });
+            return Ok((StatusCode::GATEWAY_TIMEOUT, Json(body)).into_response());
+        }
+    }
+}
+
+// ---------- Tokens de despliegue ----------
+
+fn token_json(t: &tokens::ApiToken) -> Value {
+    json!({ "id": t.id, "name": t.name, "hint": t.hint, "instances": t.instances, "all": t.all, "created": t.created, "created_by": t.created_by, "last_used": t.last_used })
+}
+
+async fn list_tokens(State(app): State<Shared>) -> Json<Value> {
+    let config = app.config.lock().unwrap();
+    Json(json!(config.tokens.iter().map(token_json).collect::<Vec<_>>()))
+}
+
+#[derive(Deserialize)]
+struct NewToken {
+    name: String,
+    #[serde(default)]
+    instances: Vec<String>,
+    #[serde(default)]
+    all: bool,
+}
+
+async fn create_token(State(app): State<Shared>, Json(b): Json<NewToken>) -> Res<Json<Value>> {
+    let name = b.name.trim().to_string();
+    tokens::check_name(&name)?;
+    let (record, token) = {
+        let mut config = app.config.lock().unwrap();
+        if config.tokens.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+            return Err("Ya hay un token con ese nombre.".to_string().into());
+        }
+        let mut instances: Vec<String> = b.instances.into_iter().filter(|id| config.instances.iter().any(|i| &i.id == id)).collect();
+        instances.dedup();
+        if !b.all && instances.is_empty() {
+            return Err("Elige al menos una instancia, o todas.".to_string().into());
+        }
+        if b.all {
+            instances.clear();
+        }
+        let (record, token) = tokens::create(&name, instances, b.all, &current_user(), &random(40));
+        config.tokens.push(record.clone());
+        app.save(&config)?;
+        (record, token)
+    };
+    let scope = if record.all { "todas las instancias".to_string() } else { format!("{} instancias", record.instances.len()) };
+    app.log_action("", "Crear token", "ok", &format!("{name} · {scope}"));
+    Ok(Json(json!({ "token": token, "record": token_json(&record) })))
+}
+
+async fn revoke_token(State(app): State<Shared>, Path(tid): Path<String>) -> Res<Json<Value>> {
+    let name = {
+        let mut config = app.config.lock().unwrap();
+        let pos = config.tokens.iter().position(|t| t.id == tid).ok_or(Fail(StatusCode::NOT_FOUND, "Ese token ya no existe.".into()))?;
+        let removed = config.tokens.remove(pos);
+        app.save(&config)?;
+        removed.name
+    };
+    app.log_action("", "Revocar token", "ok", &name);
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// Con Tomcat detenido no se despliega ni se restaura: no se podría comprobar que la app responda.
@@ -3110,6 +3301,9 @@ async fn main() {
         .route("/instances/{id}/apps/backups/download", get(download_backup))
         .route("/instances/{id}/backups", get(backups_summary))
         .route("/panel/export", post(export_config))
+        .route("/deploy/{id}", put(deploy_with_token).post(deploy_with_token))
+        .route("/tokens", get(list_tokens).post(create_token))
+        .route("/tokens/{tid}", delete(revoke_token))
         .route("/panel/import", post(import_config))
         .route("/instances/{id}/settings/backups", put(save_backups_keep))
         .route("/instances/{id}/env", get(get_env).put(save_env))

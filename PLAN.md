@@ -49,7 +49,7 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 46 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas el límite del reinicio automático, el promedio de las métricas y la lectura de certificados.
+Hay 47 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas el límite del reinicio automático, el promedio de las métricas y la lectura de certificados.
 
 ## Pendiente
 
@@ -154,7 +154,7 @@ Después del MVP:
 
 ### Fase 7: despliegue continuo
 
-- [ ] API con tokens para desplegar desde CI/CD (Jenkins, GitHub Actions)
+- [x] API con tokens para desplegar desde CI/CD (Jenkins, GitHub Actions), con vuelta atrás automática si falla
 - [ ] Webhook que reciba un WAR o la señal de una versión nueva
 - [ ] Compilar desde Git con Maven o Gradle y desplegar el resultado
 - [ ] Desplegar el mismo WAR en varias instancias a la vez
