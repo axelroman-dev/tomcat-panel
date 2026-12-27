@@ -137,60 +137,6 @@ pub fn overridden_by_setenv(setenv: &str, vars: &[EnvVar]) -> Vec<String> {
         .collect()
 }
 
-/// La propiedad de Java que hace que Tomcat lea `${NOMBRE}` de las variables de entorno al
-/// cargar server.xml y los context.xml. Existe en Tomcat 9, 10.1 y 11.
-pub const PROPERTY_SOURCE: &str = "org.apache.tomcat.util.digester.PROPERTY_SOURCE=org.apache.tomcat.util.digester.EnvironmentPropertySource";
-
-/// El texto con cada `${NOMBRE}` cambiado por su variable, o por su valor por defecto, como lo
-/// hará Tomcat. Para que el panel lea los puertos de un server.xml que usa variables. Los
-/// valores van escapados para XML; lo que no es una variable conocida queda igual.
-pub fn expand(text: &str, vars: &[EnvVar]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("${") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 2..];
-        let Some(end) = after.find('}') else {
-            rest = &rest[at..];
-            break;
-        };
-        let inner = &after[..end];
-        let (name, default) = match inner.split_once(":-") {
-            Some((n, d)) => (n, Some(d)),
-            None => (inner, None),
-        };
-        let value = vars.iter().find(|v| v.name == name).map(|v| v.value.as_str()).or(default.filter(|_| valid_name(name)));
-        match value {
-            Some(v) => out.push_str(&crate::provision::xml_escape(v)),
-            None => out.push_str(&rest[at..at + 2 + end + 1]),
-        }
-        rest = &after[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Los `${NOMBRE}` y `${NOMBRE:-por defecto}` de un archivo que pueden ser variables de entorno.
-/// Los que llevan punto (`${catalina.base}`) son propiedades de Java y se ignoran.
-/// Devuelve el nombre y si trae un valor por defecto.
-pub fn references(text: &str) -> Vec<(String, bool)> {
-    let mut out: Vec<(String, bool)> = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("${") {
-        rest = &rest[at + 2..];
-        let Some(end) = rest.find('}') else { break };
-        let inner = &rest[..end];
-        let (name, default) = match inner.split_once(":-") {
-            Some((n, _)) => (n, true),
-            None => (inner, false),
-        };
-        if valid_name(name) && !out.iter().any(|(n, _)| n == name) {
-            out.push((name.to_string(), default));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,15 +175,5 @@ mod tests {
         let vars = vec![EnvVar { name: "MODO".into(), ..Default::default() }, EnvVar { name: "OTRA".into(), ..Default::default() }];
         assert_eq!(overridden_by_setenv("# MODO=x\nexport MODO=\"prod\"\n", &vars), vec!["MODO"]);
         assert_eq!(overridden_by_setenv("set \"OTRA=1\"\r\nrem MODO=2\r\n", &vars), vec!["OTRA"]);
-    }
-
-    #[test]
-    fn variables_en_conf() {
-        let xml = r#"<Resource url="${DB_URL}" password="${DB_CLAVE}" user="${DB_USER:-tienda}" dir="${catalina.base}/x" again="${DB_URL}"/>"#;
-        assert_eq!(references(xml), vec![("DB_URL".to_string(), false), ("DB_CLAVE".into(), false), ("DB_USER".into(), true)]);
-        assert!(references("sin variables ${").is_empty());
-        let vars = vec![EnvVar { name: "PUERTO".into(), value: "9381".into(), ..Default::default() }, EnvVar { name: "CLAVE".into(), value: "a\"<b".into(), secret: true }];
-        assert_eq!(expand(r#"port="${PUERTO}" p="${CLAVE}" u="${USR:-x}" d="${catalina.base}" n="${NADA}" r="${"#, &vars),
-            r#"port="9381" p="a&quot;&lt;b" u="x" d="${catalina.base}" n="${NADA}" r="${"#);
     }
 }

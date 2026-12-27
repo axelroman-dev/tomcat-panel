@@ -40,8 +40,6 @@ pub struct Listing {
     pub hashed: bool,
     /// Con hash de un tipo que el panel no sabe generar: las claves se cambian a mano.
     pub unsupported: Option<String>,
-    /// server.xml tiene un UserDatabaseRealm sin hash: se puede activar desde el panel.
-    pub can_enable: bool,
 }
 
 fn user_name<'a>(n: &roxmltree::Node<'a, '_>) -> Option<&'a str> {
@@ -105,7 +103,6 @@ pub fn list(inst: &Instance) -> Result<Listing, String> {
             Realm::Unsupported(why) => Some(why),
             _ => None,
         },
-        can_enable: realm(inst) == Realm::Plain,
     })
 }
 

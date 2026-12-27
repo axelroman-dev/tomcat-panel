@@ -77,7 +77,6 @@ Con *Agregar instancia → Crear una nueva* eliges el nombre, la versión y, si 
 2. Crea la carpeta de la instancia (`CATALINA_BASE`) en `panel-data/instances/ID`, con su `conf`, `logs` y `webapps`. Solo copia la app `manager`, que el panel usa para las sesiones y que Tomcat solo deja abrir desde este equipo. No copia `ROOT` ni los ejemplos: las apps se administran desde el panel.
 3. Elige puertos libres desde el 8080 (HTTP) y el 8005 (apagado), sin repetir los de otras instancias. El puerto de apagado escucha solo en `127.0.0.1` y con una palabra aleatoria.
 4. Crea en `tomcat-users.xml` el usuario `tomcat-panel`, con una clave aleatoria y los roles `manager-script` y `manager-jmx`, para que las sesiones funcionen sin configurar nada.
-5. Deja las claves de `tomcat-users.xml` guardadas con hash desde el principio (ver [Claves con hash](#claves-con-hash)).
 
 Una instancia encendida no se puede quitar: hay que detenerla antes, para que no quede un Tomcat corriendo que el panel ya no ve. Al quitar una instancia creada por el panel, puedes borrar también su carpeta. Las instancias registradas nunca se borran del disco. Si quitas una instancia creada por el panel sin borrar su carpeta, puedes volver a agregarla desde *Agregar instancia → Recuperar una instancia del panel*: vuelve con sus apps, su configuración, sus logs y el acceso al Manager. La versión de Tomcat no se elige: el panel la lee de `panel-instance.json`, una ficha que guarda en la carpeta al crear la instancia. Si la carpeta no la tiene, busca la versión en los logs (`Apache Tomcat/X.Y.Z`). Si tampoco hay logs, compara los archivos de `conf/` con los de cada versión descargada. Si no logra identificarla, o la versión no está descargada, no deja agregar la instancia.
 
@@ -104,18 +103,9 @@ En la pestaña *Usuarios* están los usuarios de `conf/tomcat-users.xml` y sus r
 
 ### Claves con hash
 
-Tomcat trae las claves de `tomcat-users.xml` en texto plano: cualquiera que pueda leer el archivo las ve. Con un `CredentialHandler` en el `UserDatabaseRealm` de `server.xml`, las guarda con hash y las compara así.
+Tomcat trae las claves de `tomcat-users.xml` en texto plano. Si un Tomcat tiene un `CredentialHandler` en el `UserDatabaseRealm` de `server.xml`, las guarda con hash y las compara así, y el panel lo respeta.
 
-- **Instancias nuevas:** el panel las crea ya con hash.
-- **Un Tomcat que tenía las claves en texto plano:** la pestaña *Usuarios* lo avisa, con el botón **Guardar las claves con hash**. El panel:
-    1. agrega a `server.xml` un `SecretKeyCredentialHandler` con PBKDF2 (SHA-512, 100 000 iteraciones);
-    2. pasa a hash las claves de todos los usuarios, que siguen entrando con la misma;
-    3. guarda los dos archivos con respaldo en el historial;
-    4. ejecuta `configtest`; si Tomcat no acepta la configuración, vuelve atrás los dos archivos;
-    5. si Tomcat estaba encendido, lo reinicia y comprueba que el panel siga entrando al Manager.
-
-    Pide otra vez tu contraseña. Un valor que ya tenía forma de hash se deja como estaba.
-- **Después,** cada clave que agregues o cambies en *Usuarios* se guarda con el hash que use ese Tomcat. El panel sabe generar PBKDF2 con SHA-1, SHA-256 o SHA-512 (`SecretKeyCredentialHandler`), y SHA-256 o SHA-512 (`MessageDigestCredentialHandler`). Con otro tipo, como MD5, solo se pueden cambiar los roles, y las claves se cambian en la pestaña *Archivos*.
+- Si un Tomcat ya las guarda con hash, cada clave que agregues o cambies en *Usuarios* se guarda con el hash que use ese Tomcat. El panel sabe generar PBKDF2 con SHA-1, SHA-256 o SHA-512 (`SecretKeyCredentialHandler`), y SHA-256 o SHA-512 (`MessageDigestCredentialHandler`). Con otro tipo, como MD5, solo se pueden cambiar los roles, y las claves se cambian en la pestaña *Archivos*.
 
 Una clave con hash ya no se puede leer: si alguien olvida la suya, se le pone otra. La del usuario `tomcat-panel` va con una sola iteración, porque es aleatoria y larga, y el panel entra al Manager a cada rato: así no le cuesta CPU a Tomcat en cada consulta. Al recuperar una instancia con hash, el panel le genera una clave nueva a su usuario.
 
@@ -180,7 +170,7 @@ Tomcat vuelve a leer solo, en unos segundos, `tomcat-users.xml`, `conf/web.xml` 
 
 Quien edita `server.xml` o `setenv` puede ejecutar cualquier programa en el servidor. Por eso el acceso al panel debe estar limitado a administradores.
 
-El editor colorea cada archivo según su tipo: XML, `.properties`, `setenv.sh` y `setenv.bat`, `.policy`, JSON, YAML e `.ini`. Un archivo de más de 300 KB se muestra sin colores, para que escribir siga siendo fluido.
+El editor colorea cada archivo según su tipo: XML, `.properties`, `setenv.sh` y `setenv.bat`, y `.policy`. Un archivo de más de 300 KB se muestra sin colores, para que escribir siga siendo fluido.
 
 **Buscar** (o Ctrl+F con la pestaña Archivos abierta) marca todas las coincidencias en el archivo y muestra cuántas hay. Enter, F3 o las flechas pasan a la siguiente; Mayús+Enter vuelve a la anterior. Se puede distinguir mayúsculas. En modo edición aparece también **Reemplazar**, de una en una o todas a la vez, y Ctrl+Z lo deshace. Lo reemplazado pasa por la misma revisión antes de guardar.
 
@@ -229,10 +219,9 @@ Cada persona entra con su usuario. Hay tres roles:
 - Los usuarios se administran en *Configuración → Usuarios del panel*. Al crear un usuario o restablecer su contraseña, el panel genera una contraseña temporal y la muestra una sola vez. Al entrar, el usuario tiene que cambiarla antes de usar el panel.
 - Cada uno cambia su contraseña en *Configuración → General → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
 - Siempre queda al menos un admin activo, y nadie puede borrarse ni desactivarse a sí mismo.
-- Una cuenta se puede **desactivar** sin borrarla, desde *Acciones*. No puede entrar y se cierran sus sesiones, pero conserva su rol y sus instancias hasta que se active otra vez. El aviso de cuenta desactivada solo aparece al escribir la contraseña correcta, así no delata qué cuentas existen. `--reset-password` activa de nuevo la cuenta que restablece.
+- Una cuenta se puede **desactivar** sin borrarla, desde *Acciones*. No puede entrar y se cierran sus sesiones, pero conserva su rol hasta que se active otra vez. El aviso de cuenta desactivada solo aparece al escribir la contraseña correcta, así no delata qué cuentas existen. `--reset-password` activa de nuevo la cuenta que restablece.
 - Las acciones delicadas piden **otra vez la contraseña**, aunque la sesión esté abierta: detener, reiniciar o forzar el cierre de Tomcat, quitar una instancia, borrar una app para siempre, borrar un archivo de configuración, borrar logs, vaciar `work/` y `temp/`, cambiar variables de entorno y cualquier cambio en los usuarios del panel. Después no se vuelve a pedir durante 5 minutos. Los fallos cuentan para el mismo bloqueo que el inicio de sesión.
 - Para quitar una instancia, borrar una app para siempre o borrar un usuario del panel hay que **escribir su nombre**.
-- Un operador o un usuario de solo lectura se puede limitar a ciertas instancias, desde la columna *Instancias*. No ve las demás, el servidor le niega el acceso a ellas y en el historial solo ve los eventos de sus instancias y los suyos.
 - La sesión se cierra tras 30 minutos sin actividad. Las consultas automáticas de la interfaz no cuentan: solo cuentan los clics, las teclas y las acciones.
 - 5 intentos fallidos con un mismo usuario desde una misma IP bloquean esa combinación 15 minutos; 20 fallos desde una IP la bloquean entera. Así nadie puede bloquear tu cuenta desde otra máquina.
 - El historial anota la IP de cada acción. Detrás de un proxy, arranca el panel con `--trust-proxy` para que tome la IP del cliente de `X-Forwarded-For`; sin proxy no lo uses, porque cualquiera podría escribir ese encabezado.
@@ -265,7 +254,7 @@ Para que un Tomcat vuelva solo después de un reinicio del servidor, el panel ti
 
 ## Alertas
 
-En *Configuración → Alertas* (solo admins) se elige por dónde llegan los avisos y cuáles. Hay tres canales, que se pueden usar a la vez; cada uno tiene su interruptor y su botón de prueba. El interruptor general *Enviar alertas* no se puede encender hasta que haya al menos un canal activo y completo.
+En *Configuración → Alertas* (solo admins) se elige por dónde llegan los avisos y cuáles. Hay dos canales, que se pueden usar a la vez; cada uno tiene su interruptor y su botón de prueba. El interruptor general *Enviar alertas* no se puede encender hasta que haya al menos un canal activo y completo.
 
 ### Correo
 
@@ -278,15 +267,7 @@ Se pega la URL del webhook y se elige el servicio, porque cada uno espera otra f
 
 - **Slack:** un *Incoming Webhook* del canal (`https://hooks.slack.com/services/…`). El mensaje va con el título en negrita.
 - **Microsoft Teams:** un flujo de *Flujos de trabajo* (Workflows) con el desencadenador «Al recibir una solicitud de webhook de Teams», por ejemplo la plantilla «Enviar alertas webhook a un canal». El panel manda una Adaptive Card. Los webhooks viejos de conectores (`webhook.office.com`) Microsoft los retiró en 2026 y ya no funcionan.
-- **Otro: JSON propio:** un `POST` con `{"source": "tomcat-panel", "event", "instance", "title", "text", "host", "time"}`. `event` es `down`, `start`, `deploy`, `disk`, `cert` o `test`.
-
-### Telegram
-
-1. Crea un bot con [@BotFather](https://t.me/BotFather): te da el token (`123456789:AAH…`).
-2. Elige a dónde escribe: tu chat con el bot (escríbele algo primero, porque un bot no puede empezar la conversación), un grupo donde lo agregues o un canal donde sea administrador.
-3. Para saber el número del chat, abre `https://api.telegram.org/bot<token>/getUpdates` después de escribirle: está en `chat` → `id`. Los grupos tienen números negativos. Un canal público también se puede poner como `@nombre_del_canal`.
-
-Los mensajes van en texto plano, para que ningún carácter de un log rompa el formato, y se cortan si pasan del largo que permite Telegram.
+- **Otro: JSON propio:** un `POST` con `{"source": "tomcat-panel", "event", "instance", "title", "text", "host", "time"}`. `event` es `down`, `start`, `deploy`, `disk` o `test`.
 
 ### Qué avisa
 
@@ -295,8 +276,7 @@ Por todos los canales activos:
 - un Tomcat encendido se detuvo sin que nadie lo pidiera desde el panel, y otro aviso cuando vuelve;
 - iniciar o reiniciar desde el panel falló;
 - un despliegue o una restauración falló;
-- el disco de una instancia o de `panel-data` pasa del límite (90 % por defecto);
-- el certificado HTTPS de un Tomcat vence en menos de 21 días (se puede cambiar), con un recordatorio diario.
+- el disco de una instancia o de `panel-data` pasa del límite (90 % por defecto).
 
 El panel revisa las instancias cada 20 segundos, el disco cada 5 minutos y los certificados HTTPS cada 6 horas. Detener, reiniciar o desplegar desde el panel no cuenta como caída. El mismo aviso no se repite en 10 minutos, y un disco que sigue lleno se recuerda una vez al día. Cada envío, por cada canal, queda en el historial como usuario `sistema`, con su resultado.
 
@@ -318,19 +298,11 @@ La pestaña *Métricas* de cada instancia muestra tres gráficas, CPU, memoria y
 
 ### Recursos: todas las instancias juntas
 
-La página *Recursos*, debajo de *Inicio* en el menú, compara todas las instancias que ve cada persona, en el mismo rango de 1, 6 o 24 horas:
+La página *Recursos*, debajo de *Inicio* en el menú, compara todas las instancias, en el mismo rango de 1, 6 o 24 horas:
 
 - **Memoria:** las instancias apiladas, así se ve cuánto ocupa cada una y el total, junto a la memoria del servidor.
 - **CPU:** una línea por instancia.
 - Cada instancia tiene siempre el mismo color, según su lugar en la lista, con leyenda y su nombre en el globo al pasar el mouse. Desde la séptima, las que siguen se suman en «Otras». *Ver los datos como tabla* muestra el valor actual y el máximo de cada una.
-
-## Certificados HTTPS de Tomcat
-
-Cada 6 horas, y cada vez que una instancia se enciende, el panel se conecta a los conectores HTTPS de los Tomcat encendidos y lee el certificado que presentan, como haría un navegador. Así funciona con certificados en PEM, JKS o PKCS12 sin conocer la clave del almacén. Solo lee el certificado: no lo valida ni manda nada.
-
-- En *Ajustes → Puertos*, junto al puerto HTTPS, aparecen el nombre del certificado, si es autofirmado y cuándo vence.
-- Cuando falta menos de lo configurado en las alertas (21 días por defecto), la instancia muestra un aviso arriba y, con las alertas activadas, llega un correo una vez al día.
-- Si el puerto no responde, el panel conserva lo de la revisión anterior y lo intenta otra vez a los 10 minutos.
 
 ## Consola
 
@@ -611,14 +583,13 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/sessions.rs`: leer sesiones con el proxy JMX del Manager
 - `src/confedit.rs`: editor de archivos de configuración
 - `src/users.rs`: usuarios y roles de `tomcat-users.xml`
-- `src/credentials.rs`: claves con hash en el formato de Tomcat
+- `src/credentials.rs`: claves con hash en el formato de Tomcat, para los que ya las usan
 - `src/secrets.rs`: secretos cifrados en `config.json`
 - `src/alerts.rs`: configuración de las alertas, envío por correo y monitoreo
-- `src/channels.rs`: alertas por webhook (Slack, Teams, JSON) y por Telegram
+- `src/channels.rs`: alertas por webhook (Slack, Teams, JSON)
 - `src/metrics.rs`: muestras de CPU y memoria para las gráficas
 - `src/tokens.rs`: tokens para desplegar desde CI/CD
 - `src/transfer.rs`: exportar e importar la configuración del panel, con los secretos cifrados con una frase
-- `src/certs.rs`: lectura del vencimiento de los certificados HTTPS de Tomcat
 - `src/settings.rs`: formulario de puertos y memoria
 - `src/envvars.rs`: variables de entorno y secretos
 - `src/tls.rs`: HTTPS propio

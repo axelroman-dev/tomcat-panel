@@ -113,13 +113,6 @@ pub async fn latest() -> Result<Vec<(String, u32)>, String> {
     Ok(out)
 }
 
-/// Todas las versiones de una rama ("11.0.", "10.1." o "9.0.") en el archivo de Apache.
-pub async fn archived(prefix: &str) -> Result<Vec<String>, String> {
-    let (folder, prefix, _) = BRANCHES.iter().find(|b| b.1 == prefix).ok_or("Esa rama no se ofrece.")?;
-    let html = listing(&client()?, &format!("{ARCHIVE}/{folder}/")).await?;
-    Ok(parse_listing(&html, prefix))
-}
-
 #[derive(Serialize)]
 pub struct Installed {
     pub version: String,

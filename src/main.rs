@@ -1,6 +1,5 @@
 mod accounts;
 mod alerts;
-mod certs;
 mod channels;
 mod logs;
 mod metrics;
@@ -17,7 +16,6 @@ mod tls;
 mod tokens;
 mod transfer;
 mod settings;
-mod templates;
 mod tomcat;
 mod upgrade;
 mod users;
@@ -78,9 +76,6 @@ struct Config {
     /// Tokens para desplegar desde CI/CD.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tokens: Vec<tokens::ApiToken>,
-    /// Plantillas para crear instancias.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    templates: Vec<templates::Template>,
 }
 
 /// Quién hace la petición en curso y desde dónde, para anotarlo en los historiales.
@@ -379,7 +374,6 @@ async fn deliver(cfg: &alerts::Alerts, channel: alerts::Channel, m: &channels::M
     match channel {
         alerts::Channel::Email => alerts::send(cfg, &format!("[Tomcat Panel] {}", m.title), m.body).await.map(|()| format!("correo a {}", cfg.recipients.join(", "))),
         alerts::Channel::Webhook => channels::send_webhook(&cfg.webhook, m, &alerts::host_name(), time).await,
-        alerts::Channel::Telegram => channels::send_telegram(&cfg.telegram, m).await,
     }
 }
 
@@ -393,10 +387,6 @@ async fn monitor(app: Shared) {
         for inst in &instances {
             let running = tomcat::is_running(inst).await;
             let before = app.watch.lock().unwrap().running.insert(inst.id.clone(), running);
-            if before == Some(false) && running {
-                // Recién encendido: puede tener otro certificado.
-                app.watch.lock().unwrap().cert_due.remove(&inst.id);
-            }
             match (before, running) {
                 (Some(true), false) => {
                     // No es una caída si el panel lo está deteniendo o reiniciando, si lo acaba de
@@ -445,77 +435,15 @@ async fn monitor(app: Shared) {
             watch.down.retain(|id| ids.contains(id.as_str()));
             watch.restarts.retain(|id, _| ids.contains(id.as_str()));
             watch.gave_up.retain(|id| ids.contains(id.as_str()));
-            watch.certs.retain(|id, _| ids.contains(id.as_str()));
-            watch.cert_due.retain(|id, _| ids.contains(id.as_str()));
             watch.log_cleanup.retain(|id, _| ids.contains(id.as_str()));
         }
         restart_fallen(&app, &instances);
-        check_certs(&app, &instances).await;
         clean_old_logs(&app, &instances).await;
         // El disco cambia despacio: basta con mirarlo cada 5 minutos.
         if disk_check.elapsed() >= Duration::from_secs(300) {
             disk_check = Instant::now();
             check_disks(&app, &instances);
         }
-    }
-}
-
-/// Los certificados HTTPS de los Tomcat encendidos: cada 6 horas, o a los 10 minutos si no
-/// se pudo leer. Avisa una vez al día cuando falta poco para que venzan.
-async fn check_certs(app: &Shared, instances: &[Instance]) {
-    for inst in instances {
-        let due = {
-            let watch = app.watch.lock().unwrap();
-            watch.running.get(&inst.id) == Some(&true) && watch.cert_due.get(&inst.id).is_none_or(|t| Instant::now() >= *t)
-        };
-        if !due {
-            continue;
-        }
-        let Ok(server) = inst.server_xml() else { continue };
-        let mut found = Vec::new();
-        let mut failed = false;
-        for c in server.connectors.iter().filter(|c| c.kind == "https") {
-            match certs::fetch(&c.address, c.port).await {
-                Ok(cert) => found.push(cert),
-                Err(_) => failed = true,
-            }
-        }
-        let wait = if failed { Duration::from_secs(600) } else { Duration::from_secs(6 * 3600) };
-        {
-            let mut watch = app.watch.lock().unwrap();
-            watch.cert_due.insert(inst.id.clone(), Instant::now() + wait);
-            // Si no se pudo leer, queda lo de la revisión anterior.
-            if !(failed && found.is_empty()) {
-                watch.certs.insert(inst.id.clone(), found.clone());
-            }
-        }
-        let limit = app.config.lock().unwrap().alerts.cert_days as i64;
-        for cert in found.iter().filter(|c| c.days_left <= limit) {
-            let key = format!("{}:cert:{}", inst.id, cert.port);
-            if app.watch.lock().unwrap().sent.get(&key).is_some_and(|t| t.elapsed() < alerts::DISK_REMIND) {
-                continue;
-            }
-            let when = cert_when(cert);
-            let body = format!(
-                "El certificado HTTPS de la instancia {} (puerto {}{}) {when}: el {}.\n\nCuando vence, los navegadores muestran un aviso de seguridad y otros sistemas dejan de conectarse. Renuévalo y cambia el archivo que indica el conector en conf/server.xml; después reinicia Tomcat.",
-                inst.name,
-                cert.port,
-                if cert.subject.is_empty() { String::new() } else { format!(", {}", cert.subject) },
-                cert.expires
-            );
-            notify(app, alerts::Event::Cert, &key, &inst.name, &format!("{}: el certificado HTTPS {when}", inst.name), &body);
-        }
-    }
-}
-
-/// "vence en 12 días", "vence mañana", "vence hoy" o "venció hace 3 días".
-fn cert_when(c: &certs::Cert) -> String {
-    match c.days_left {
-        d if d < -1 => format!("venció hace {} días", -d),
-        -1 => "ya venció".into(),
-        0 => "vence hoy".into(),
-        1 => "vence mañana".into(),
-        d => format!("vence en {d} días"),
     }
 }
 
@@ -631,8 +559,7 @@ async fn metrics_overview(State(app): State<Shared>, Query(q): Query<MetricsQuer
     if ![1, 6, 24].contains(&q.hours) {
         return Err("El rango va de 1, 6 o 24 horas.".to_string().into());
     }
-    let account = app.account(&current_user());
-    let instances: Vec<Instance> = app.config.lock().unwrap().instances.iter().filter(|i| account.as_ref().is_some_and(|a| a.sees(&i.id))).cloned().collect();
+    let instances: Vec<Instance> = app.config.lock().unwrap().instances.clone();
     let sampler = app.sampler.lock().unwrap();
     let step = ((q.hours * 3600) / 360).max(metrics::INTERVAL as i64);
     let list: Vec<Value> = instances
@@ -778,8 +705,6 @@ fn alerts_json(a: &alerts::Alerts) -> Value {
     v["webhook"]["url"] = json!("");
     v["webhook"]["url_set"] = json!(!a.webhook.url.is_empty());
     v["webhook"]["url_host"] = json!(channels::shown_host(&a.webhook.url));
-    v["telegram"]["token"] = json!("");
-    v["telegram"]["token_set"] = json!(!a.telegram.token.is_empty());
     v
 }
 
@@ -788,7 +713,7 @@ async fn get_alerts(State(app): State<Shared>) -> Res<Json<Value>> {
     Ok(Json(alerts_json(&cfg)))
 }
 
-/// Lo del formulario, con la contraseña, la URL y el token guardados si se dejaron vacíos.
+/// Lo del formulario, con la contraseña y la URL guardadas si se dejaron vacías.
 fn alerts_from(app: &App, b: AlertsBody) -> Result<alerts::Alerts, String> {
     let mut a = b.alerts;
     let saved = app.config.lock().unwrap().alerts.clone();
@@ -800,9 +725,6 @@ fn alerts_from(app: &App, b: AlertsBody) -> Result<alerts::Alerts, String> {
     }
     if a.webhook.url.trim().is_empty() {
         a.webhook.url = saved.webhook.url;
-    }
-    if a.telegram.token.trim().is_empty() {
-        a.telegram.token = saved.telegram.token;
     }
     a.validate()?;
     Ok(a)
@@ -816,9 +738,6 @@ fn channels_text(a: &alerts::Alerts) -> String {
     }
     if a.webhook.enabled {
         parts.push(format!("{} ({})", a.webhook.kind.label(), channels::shown_host(&a.webhook.url)));
-    }
-    if a.telegram.enabled {
-        parts.push(format!("Telegram (chat {})", a.telegram.chat_id));
     }
     if parts.is_empty() { "sin canales".into() } else { parts.join(" · ") }
 }
@@ -935,9 +854,6 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
     if account.must_change && !accounts::allowed_while_temporary(&path) {
         return Fail(StatusCode::FORBIDDEN, "Cambia tu contraseña temporal para seguir.".into()).into_response();
     }
-    if accounts::instance_in_path(&path).is_some_and(|id| !account.sees(id)) {
-        return Fail(StatusCode::FORBIDDEN, "No tienes acceso a esa instancia.".into()).into_response();
-    }
     let need = accounts::required(req.method(), &path, req.uri().query().unwrap_or(""));
     if account.role < need {
         let msg = format!("Tu rol ({}) no permite esta acción: hace falta {}.", account.role.name(), need.name());
@@ -1047,7 +963,7 @@ async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Json<Value> {
 // ---------- Usuarios del panel ----------
 
 fn account_json(a: &Account) -> Value {
-    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change, "instances": a.instances, "disabled": a.disabled, "toured": a.toured })
+    json!({ "username": a.username, "role": a.role, "role_name": a.role.name(), "must_change": a.must_change, "disabled": a.disabled, "toured": a.toured })
 }
 
 async fn me(State(app): State<Shared>) -> Res<Json<Value>> {
@@ -1184,7 +1100,7 @@ async fn add_account(State(app): State<Shared>, Json(b): Json<NewAccount>) -> Re
         if config.users.iter().any(|a| a.username.eq_ignore_ascii_case(&username)) {
             return Err(format!("Ya existe el usuario {username}.").into());
         }
-        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true, instances: None, disabled: false, toured: false });
+        config.users.push(Account { username: username.clone(), hash, role: b.role, must_change: true, disabled: false, toured: false });
         app.save(&config)?;
     }
     app.log_action("", &format!("Crear usuario del panel {username}"), "ok", b.role.name());
@@ -1214,38 +1130,6 @@ async fn set_role(State(app): State<Shared>, Path(name): Path<String>, Json(b): 
         old
     };
     app.log_action("", &format!("Cambiar rol de {name}"), "ok", &format!("{} → {}", old.name(), b.role.name()));
-    Ok(Json(json!({ "ok": true })))
-}
-
-#[derive(Deserialize)]
-struct InstancesBody {
-    /// Sin lista: todas las instancias.
-    instances: Option<Vec<String>>,
-}
-
-async fn set_account_instances(State(app): State<Shared>, Path(name): Path<String>, Json(b): Json<InstancesBody>) -> Res<Json<Value>> {
-    let detail = {
-        let mut config = app.config.lock().unwrap();
-        let names: HashMap<String, String> = config.instances.iter().map(|i| (i.id.clone(), i.name.clone())).collect();
-        if let Some(list) = &b.instances {
-            if let Some(bad) = list.iter().find(|id| !names.contains_key(*id)) {
-                return Err(format!("La instancia {bad} ya no está registrada.").into());
-            }
-        }
-        let account = config.users.iter_mut().find(|a| a.username == name).ok_or(Fail(StatusCode::NOT_FOUND, "Ese usuario ya no existe.".into()))?;
-        if account.role == Role::Admin {
-            return Err("Un admin ve todas las instancias: cambia antes su rol.".to_string().into());
-        }
-        account.instances = b.instances.clone();
-        let detail = match &b.instances {
-            None => "Todas".to_string(),
-            Some(l) if l.is_empty() => "Ninguna".to_string(),
-            Some(l) => l.iter().map(|id| names[id].clone()).collect::<Vec<_>>().join(", "),
-        };
-        app.save(&config)?;
-        detail
-    };
-    app.log_action("", &format!("Cambiar instancias de {name}"), "ok", &detail);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1322,17 +1206,13 @@ async fn delete_account(State(app): State<Shared>, Path(name): Path<String>) -> 
 // ---------- Instancias ----------
 
 async fn list_instances(State(app): State<Shared>) -> Json<Value> {
-    let account = app.account(&current_user());
-    let mut instances = app.config.lock().unwrap().instances.clone();
-    instances.retain(|i| account.as_ref().is_some_and(|a| a.sees(&i.id)));
+    let instances = app.config.lock().unwrap().instances.clone();
     let mut services = HashMap::new();
     for i in instances.iter().filter(|i| !i.service.is_empty()) {
         services.insert(i.id.clone(), tomcat::service_running(&i.service).await);
     }
     let ops = app.ops.lock().unwrap().clone();
     let owned: Vec<bool> = instances.iter().map(|i| owned_base(&app, i).is_some()).collect();
-    let cert_days = app.config.lock().unwrap().alerts.cert_days as i64;
-    let certs = app.watch.lock().unwrap().certs.clone();
     let rows = tokio::task::spawn_blocking(move || {
         let procs = tomcat::scan();
         let xmls: Vec<_> = instances.iter().map(|i| i.server_xml()).collect();
@@ -1378,9 +1258,6 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
                             }
                         }
                     }
-                }
-                for c in certs.get(&i.id).into_iter().flatten().filter(|c| c.days_left <= cert_days) {
-                    warnings.push(format!("El certificado HTTPS del puerto {} {} ({}). Renuévalo antes de que los navegadores lo rechacen.", c.port, cert_when(c), c.expires));
                 }
                 let mut shown = i.clone();
                 let has_password = !shown.manager_password.is_empty();
@@ -1642,7 +1519,7 @@ async fn upload(
     if !deploy::valid_app(&q.app) {
         return Err("El nombre de la app solo puede llevar letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
-    deploy::check_not_protected(&inst, &q.app)?;
+    deploy::check_not_protected(&q.app)?;
     app.clean_staged();
     let token = random(32);
     let path = app.dir.join("staging").join(format!("{token}.war"));
@@ -1701,7 +1578,7 @@ async fn deploy_with_token(State(app): State<Shared>, Path(id): Path<String>, Qu
     if !deploy::valid_app(&q.app) {
         return Err("Falta ?app=NOMBRE, o lleva caracteres no válidos: solo letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
-    deploy::check_not_protected(&inst, &q.app)?;
+    deploy::check_not_protected(&q.app)?;
     require_running(&inst).await?;
     if app.ops.lock().unwrap().get(&id).is_some_and(|o| o.running) {
         return Err(Fail(StatusCode::CONFLICT, "Hay otra operación en curso en esta instancia: vuelve a intentarlo en un momento.".into()));
@@ -1812,7 +1689,7 @@ async fn batch_upload(State(app): State<Shared>, Query(q): Query<Upload>, body: 
     if !deploy::valid_app(&q.app) {
         return Err("El nombre de la app solo puede llevar letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
-    deploy::check_builtin(&q.app)?;
+    deploy::check_not_protected(&q.app)?;
     app.clean_staged();
     let token = random(32);
     let path = app.dir.join("staging").join(format!("{token}.war"));
@@ -1833,8 +1710,7 @@ async fn batch_upload(State(app): State<Shared>, Query(q): Query<Upload>, body: 
             return Err(e.into());
         }
     };
-    let me = app.account(&current_user());
-    let list: Vec<Instance> = app.config.lock().unwrap().instances.iter().filter(|i| me.as_ref().is_some_and(|a| a.sees(&i.id))).cloned().collect();
+    let list: Vec<Instance> = app.config.lock().unwrap().instances.clone();
     let mut targets = Vec::new();
     for inst in list {
         let (p, version) = (path.clone(), inst.version());
@@ -1843,7 +1719,7 @@ async fn batch_upload(State(app): State<Shared>, Query(q): Query<Upload>, body: 
         let current = deploy::list_apps(&inst).ok().and_then(|apps| apps.into_iter().find(|a| a.name == q.app && !a.removed));
         targets.push(json!({
             "id": inst.id, "name": inst.name, "running": tomcat::is_running(&inst).await,
-            "installed": current.is_some(), "current": current.and_then(|a| a.current), "warnings": warnings, "protected": deploy::user_protected(&inst, &q.app),
+            "installed": current.is_some(), "current": current.and_then(|a| a.current), "warnings": warnings,
         }));
     }
     app.staged.lock().unwrap().insert(token.clone(), Staged { instance: "*".into(), app: q.app.clone(), path, at: Instant::now(), war: war.clone() });
@@ -1862,8 +1738,7 @@ struct BatchStart {
 /// Despliega lo recibido en las instancias elegidas, una tras otra y en ese orden.
 async fn batch_start(State(app): State<Shared>, Path(token): Path<String>, Json(b): Json<BatchStart>) -> Res<Json<Value>> {
     let staged = take_staged(&app, &token, "*")?;
-    let me = app.account(&current_user());
-    let id = start_batch(&app, staged, &b.instances, b.stop_on_error, b.rollback, me.as_ref(), None)?;
+    let id = start_batch(&app, staged, &b.instances, b.stop_on_error, b.rollback, None)?;
     Ok(Json(json!({ "id": id })))
 }
 
@@ -1874,7 +1749,7 @@ async fn batch_discard(State(app): State<Shared>, Path(token): Path<String>) -> 
 }
 
 /// Arma el despliegue en varias instancias y lo lanza en segundo plano. Devuelve su id.
-fn start_batch(app: &Shared, staged: Staged, ids: &[String], stop_on_error: bool, rollback: bool, who: Option<&Account>, token: Option<&tokens::ApiToken>) -> Res<String> {
+fn start_batch(app: &Shared, staged: Staged, ids: &[String], stop_on_error: bool, rollback: bool, token: Option<&tokens::ApiToken>) -> Res<String> {
     let mut seen = std::collections::HashSet::new();
     let ids: Vec<String> = ids.iter().filter(|i| seen.insert(i.to_string())).cloned().collect();
     let drop = |msg: String| {
@@ -1890,12 +1765,9 @@ fn start_batch(app: &Shared, staged: Staged, ids: &[String], stop_on_error: bool
         let config = app.config.lock().unwrap();
         for id in &ids {
             let Some(inst) = config.instances.iter().find(|i| &i.id == id) else { return drop(format!("La instancia {id} ya no está registrada.")) };
-            let allowed = who.is_none_or(|a| a.sees(id)) && token.is_none_or(|t| t.allows(id));
+            let allowed = token.is_none_or(|t| t.allows(id));
             if !allowed {
                 return drop(format!("No puedes desplegar en {}.", inst.name));
-            }
-            if let Err(e) = deploy::check_not_protected(inst, &staged.app) {
-                return drop(e);
             }
             items.push(BatchItem { instance: id.clone(), name: inst.name.clone(), status: "pending".into(), message: String::new() });
         }
@@ -2023,7 +1895,7 @@ async fn deploy_many_with_token(State(app): State<Shared>, Query(q): Query<Token
     if !deploy::valid_app(&q.app) {
         return Err("Falta ?app=NOMBRE, o lleva caracteres no válidos: solo letras, números, punto, guion, guion bajo y #.".to_string().into());
     }
-    deploy::check_builtin(&q.app)?;
+    deploy::check_not_protected(&q.app)?;
     let ids: Vec<String> = q.instances.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
     let me = current_user();
     let token = app.config.lock().unwrap().tokens.iter().find(|t| me == format!("token:{}", t.name)).cloned().ok_or(Fail(StatusCode::UNAUTHORIZED, "Token no válido.".into()))?;
@@ -2048,7 +1920,7 @@ async fn deploy_many_with_token(State(app): State<Shared>, Query(q): Query<Token
         }
     };
     let staged = Staged { instance: "*".into(), app: q.app.clone(), path, at: Instant::now(), war };
-    let id = start_batch(&app, staged, &ids, q.stop_on_error, q.rollback, None, Some(&token))?;
+    let id = start_batch(&app, staged, &ids, q.stop_on_error, q.rollback, Some(&token))?;
     if !q.wait {
         return Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true, "running": true, "id": id }))).into_response());
     }
@@ -2429,40 +2301,6 @@ async fn import_config(State(app): State<Shared>, headers: HeaderMap, Json(b): J
     Ok(Json(summary))
 }
 
-#[derive(Deserialize)]
-struct ProtectBody {
-    app: String,
-    protected: bool,
-}
-
-/// Protege una app de esta instancia: nadie la reemplaza, restaura, reinicia, detiene ni
-/// quita, ni desde el panel ni con un token, hasta que un admin le quite la protección.
-async fn protect_app(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<ProtectBody>) -> Res<Json<Value>> {
-    let inst = app.instance(&id)?;
-    if !deploy::valid_app(&b.app) {
-        return Err("Nombre de app no válido.".to_string().into());
-    }
-    deploy::check_builtin(&b.app)?;
-    let changed = {
-        let mut config = app.config.lock().unwrap();
-        let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or_else(|| "La instancia ya no existe.".to_string())?;
-        let had = slot.protected_apps.iter().any(|a| a == &b.app);
-        if b.protected && !had {
-            slot.protected_apps.push(b.app.clone());
-            slot.protected_apps.sort();
-        } else if !b.protected && had {
-            slot.protected_apps.retain(|a| a != &b.app);
-        }
-        app.save(&config)?;
-        had != b.protected
-    };
-    if changed {
-        let action = if b.protected { "Proteger app" } else { "Quitar protección de app" };
-        app.log_action(&inst.name, action, "ok", &b.app);
-    }
-    Ok(Json(json!({ "changed": changed })))
-}
-
 /// Detiene o inicia una sola app con el Manager, sin tocar Tomcat ni las demás apps.
 async fn app_power(State(app): State<Shared>, Path((id, command)): Path<(String, String)>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
@@ -2474,7 +2312,9 @@ async fn app_power(State(app): State<Shared>, Path((id, command)): Path<(String,
     if !deploy::valid_app(&q.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
-    deploy::check_not_protected(&inst, &q.app)?;
+    if deploy::check_not_protected(&q.app).is_err() {
+        return Err(format!("{} es una app de Tomcat que usa el panel: no se detiene desde aquí.", q.app).into());
+    }
     require_running(&inst).await?;
     if !sessions::configured(&inst) {
         return Err("Para detener o iniciar una app, el panel necesita el acceso al Manager: configúralo en Ajustes.".to_string().into());
@@ -2531,7 +2371,9 @@ async fn reload_app(State(app): State<Shared>, Path(id): Path<String>, Query(q):
     if !deploy::valid_app(&q.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
-    deploy::check_not_protected(&inst, &q.app)?;
+    if deploy::check_not_protected(&q.app).is_err() {
+        return Err(format!("{} es una app de Tomcat que usa el panel: no se reinicia desde aquí.", q.app).into());
+    }
     require_running(&inst).await?;
     if !sessions::configured(&inst) {
         return Err("Para reiniciar una app, el panel necesita el acceso al Manager: configúralo en Ajustes.".to_string().into());
@@ -2561,7 +2403,7 @@ async fn restore(State(app): State<Shared>, Path(id): Path<String>, Json(b): Jso
     if !deploy::valid_app(&b.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
-    deploy::check_not_protected(&inst, &b.app)?;
+    deploy::check_not_protected(&b.app)?;
     run_op(&app, inst, format!("Restaurar {}", b.app), move |inst, rep| async move {
         deploy::install(&inst, &rep, &b.app, deploy::Source::Backup(b.backup), None).await
     })
@@ -2589,16 +2431,6 @@ async fn list_versions(State(app): State<Shared>) -> Json<Value> {
 async fn available_versions() -> Res<Json<Value>> {
     let list = versions::latest().await?;
     Ok(Json(json!(list.into_iter().map(|(v, java)| json!({ "version": v, "java": java })).collect::<Vec<_>>())))
-}
-
-#[derive(Deserialize)]
-struct ArchiveQuery {
-    branch: String,
-}
-
-/// Todas las versiones de una rama, también las anteriores a la última.
-async fn archived_versions(Query(q): Query<ArchiveQuery>) -> Res<Json<Value>> {
-    Ok(Json(json!(versions::archived(&q.branch).await?)))
 }
 
 async fn download_version(State(app): State<Shared>, Path(version): Path<String>) -> Res<Json<Value>> {
@@ -2690,10 +2522,6 @@ struct NewInstance {
     version: String,
     #[serde(default)]
     java_home: String,
-    /// Plantilla de la que salen las opciones de Java y los puertos. La versión y JAVA_HOME
-    /// los rellena la interfaz con los de la plantilla, y se pueden cambiar.
-    #[serde(default)]
-    template: String,
 }
 
 /// Crea una instancia completa desde una versión descargada, con puertos libres y acceso al Manager.
@@ -2727,29 +2555,16 @@ async fn create_instance(State(app): State<Shared>, Json(body): Json<NewInstance
             taken.extend(x.connectors.iter().map(|c| c.port).chain(x.shutdown));
         }
     }
-    let template = if body.template.is_empty() {
-        None
-    } else {
-        Some(app.config.lock().unwrap().templates.iter().find(|t| t.id == body.template).cloned().ok_or("Esa plantilla ya no existe.".to_string())?)
-    };
-    let java_opts = match &template {
-        Some(t) => t.java_options(total_memory_mb())?,
-        None => String::new(),
-    };
-    let start = (
-        template.as_ref().and_then(|t| t.http_port).unwrap_or(templates::DEFAULT_HTTP),
-        template.as_ref().and_then(|t| t.shutdown_port).unwrap_or(templates::DEFAULT_SHUTDOWN),
-    );
     let id = random(10);
     let base = app.dir.join("instances").join(&id);
-    let created = provision::create_base(&home, &base, &taken, start).await?;
+    let created = provision::create_base(&home, &base, &taken).await?;
     let inst = Instance {
         id: id.clone(),
         name: name.clone(),
         home: home.to_string_lossy().into_owned(),
         base: created.base.to_string_lossy().into_owned(),
         java_home,
-        java_opts: java_opts.clone(),
+        java_opts: String::new(),
         service: String::new(),
         manager_user: provision::PANEL_USER.into(),
         manager_password: created.password,
@@ -2770,51 +2585,9 @@ async fn create_instance(State(app): State<Shared>, Json(body): Json<NewInstance
             return Err(e.into());
         }
     }
-    provision::write_meta(&base, &provision::Meta { name: name.clone(), version: body.version.clone(), java_home: body.java_home.trim().into(), java_opts });
-    let from = template.map(|t| format!(", plantilla {}", t.name)).unwrap_or_default();
-    app.log_action(&name, "Crear instancia", "ok", &format!("Tomcat {}, puerto {}{from}", body.version, created.http));
+    provision::write_meta(&base, &provision::Meta { name: name.clone(), version: body.version.clone(), java_home: body.java_home.trim().into(), java_opts: String::new() });
+    app.log_action(&name, "Crear instancia", "ok", &format!("Tomcat {}, puerto {}", body.version, created.http));
     Ok(Json(json!({ "id": id, "port": created.http })))
-}
-
-// ---------- Plantillas de instancia ----------
-
-async fn list_templates(State(app): State<Shared>) -> Json<Value> {
-    Json(json!(app.config.lock().unwrap().templates))
-}
-
-/// Crea una plantilla, o la reemplaza si trae el id de una que existe.
-async fn save_template(State(app): State<Shared>, Json(t): Json<templates::Template>) -> Res<Json<Value>> {
-    let mut t = t.clean()?;
-    t.java_options(total_memory_mb())?;
-    let mut config = app.config.lock().unwrap();
-    if config.templates.iter().any(|o| o.id != t.id && o.name.eq_ignore_ascii_case(&t.name)) {
-        return Err(Fail(StatusCode::CONFLICT, format!("Ya hay una plantilla llamada {}.", t.name)));
-    }
-    let action = match config.templates.iter_mut().find(|o| !t.id.is_empty() && o.id == t.id) {
-        Some(slot) => {
-            *slot = t.clone();
-            "Cambiar plantilla"
-        }
-        None => {
-            t.id = random(10);
-            config.templates.push(t.clone());
-            "Crear plantilla"
-        }
-    };
-    app.save(&config)?;
-    drop(config);
-    app.log_action("", action, "ok", &t.name);
-    Ok(Json(json!(t)))
-}
-
-async fn remove_template(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
-    let mut config = app.config.lock().unwrap();
-    let at = config.templates.iter().position(|t| t.id == id).ok_or(Fail(StatusCode::NOT_FOUND, "Esa plantilla ya no existe.".into()))?;
-    let removed = config.templates.remove(at);
-    app.save(&config)?;
-    drop(config);
-    app.log_action("", "Borrar plantilla", "ok", &removed.name);
-    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- Instancias del panel sin registrar ----------
@@ -3291,72 +3064,6 @@ async fn change_user(State(app): State<Shared>, Path(id): Path<String>, Json(b):
     }
 }
 
-/// Pasa las claves de tomcat-users.xml a hash y agrega el CredentialHandler en server.xml.
-/// Los dos archivos se guardan con respaldo; si Tomcat no acepta la configuración, se vuelven
-/// atrás. Con Tomcat encendido, lo reinicia para que lea el Realm nuevo.
-async fn enable_hashing(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
-    let inst = app.instance(&id)?;
-    if users::realm(&inst) != credentials::Realm::Plain {
-        return Err("Solo se puede activar en un Tomcat que guarda las claves en texto plano, con el UserDatabaseRealm de siempre.".to_string().into());
-    }
-    let server = confedit::open(&inst, "conf/server.xml")?;
-    let people = confedit::open(&inst, users::FILE)?;
-    if !server.writable || !people.writable {
-        return Err("El usuario del panel no puede escribir server.xml o tomcat-users.xml.".to_string().into());
-    }
-    let server_new = credentials::enable(&server.text)?;
-    let credentials::Realm::Hashed(handler) = credentials::realm_of(&server_new) else {
-        return Err("No pude preparar el CredentialHandler.".to_string().into());
-    };
-    // La clave del usuario del panel sale de su configuración: es la que sabe que funciona.
-    let known: Vec<(String, String)> = if inst.manager_user.is_empty() { vec![] } else { vec![(inst.manager_user.clone(), inst.manager_password.clone())] };
-    let result = credentials::hash_all(&people.text, &handler, &known)?;
-    let (people_new, count) = (result.text, result.hashed);
-    run_op(&app, inst, "Guardar claves con hash".into(), move |inst, rep| async move {
-        rep.step(&format!("Pasando a hash {count} {}", if count == 1 { "clave" } else { "claves" }));
-        if !result.kept.is_empty() {
-            rep.step(&format!("Ya tenían forma de hash y se dejaron como estaban: {}", result.kept.join(", ")));
-        }
-        let conflict = |e: String| if e == "CONFLICT" { "El archivo cambió en disco mientras tanto. Vuelve a intentarlo.".to_string() } else { e };
-        let saved_server = confedit::save(&inst, "conf/server.xml", &server_new, &server.version).map_err(conflict)?;
-        let saved_people = match confedit::save(&inst, users::FILE, &people_new, &people.version) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = confedit::save(&inst, "conf/server.xml", &server.text, &saved_server.version);
-                return Err(conflict(e));
-            }
-        };
-        let undo = || {
-            let _ = confedit::save(&inst, users::FILE, &people.text, &saved_people.version);
-            let _ = confedit::save(&inst, "conf/server.xml", &server.text, &saved_server.version);
-        };
-        rep.step("Comprobando la configuración");
-        if let tomcat::Check::Failed(lines) = tomcat::configtest(&inst).await {
-            undo();
-            rep.config_errors(lines);
-            return Err("Tomcat no aceptó la configuración nueva. Se volvieron atrás los dos archivos.".into());
-        }
-        if !tomcat::is_running(&inst).await {
-            return Ok(Health::Ok(format!("Listo: {count} {} con hash. Tomcat las usará al iniciar.", if count == 1 { "clave quedó" } else { "claves quedaron" })));
-        }
-        rep.step("Deteniendo Tomcat");
-        tomcat::stop(&inst).await?;
-        rep.step("Iniciando Tomcat");
-        let started = tomcat::start(&inst).await?;
-        let health = tomcat::wait_ready(&inst, &started, None).await?;
-        if sessions::configured(&inst) {
-            rep.step("Comprobando el acceso al Manager");
-            if let Err(e) = sessions::states(&inst).await {
-                return Ok(Health::Warn(format!("Las claves quedaron con hash, pero el panel no pudo entrar al Manager: {e}. Los archivos anteriores están en el historial de la pestaña Archivos.")));
-            }
-        }
-        Ok(match health {
-            Health::Ok(_) => Health::Ok(format!("Listo: {count} {} con hash y Tomcat reiniciado.", if count == 1 { "clave quedó" } else { "claves quedaron" })),
-            warn => warn,
-        })
-    })
-}
-
 // ---------- Puertos y memoria ----------
 
 fn total_memory_mb() -> u64 {
@@ -3392,7 +3099,6 @@ async fn get_settings(State(app): State<Shared>, Path(id): Path<String>) -> Res<
             "work": logs::size(&inst.base_dir().join("work")),
             "temp": logs::size(&inst.base_dir().join("temp")),
         },
-        "certs": app.watch.lock().unwrap().certs.get(&inst.id).cloned().unwrap_or_default(),
     })))
 }
 
@@ -3424,47 +3130,6 @@ async fn save_recovery(State(app): State<Shared>, Path(id): Path<String>, Json(b
 
 // ---------- Variables de entorno ----------
 
-/// Los archivos de conf/ que Tomcat lee con su Digester: ahí puede reemplazar ${NOMBRE}.
-fn conf_with_properties(inst: &Instance) -> Vec<(String, PathBuf)> {
-    let conf = inst.base_dir().join("conf");
-    let mut out: Vec<(String, PathBuf)> = ["server.xml", "context.xml"].iter().map(|f| (format!("conf/{f}"), conf.join(f))).collect();
-    // conf/Catalina/localhost/app.xml: los contextos de cada app.
-    for engine in fs::read_dir(&conf).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
-        for host in fs::read_dir(engine.path()).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
-            let mut files: Vec<_> = fs::read_dir(host.path()).into_iter().flatten().flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "xml"))
-                .map(|e| e.path())
-                .collect();
-            files.sort();
-            for path in files {
-                let rel = format!("conf/{}/{}/{}", engine.file_name().to_string_lossy(), host.file_name().to_string_lossy(), path.file_name().unwrap().to_string_lossy());
-                out.push((rel, path));
-            }
-        }
-    }
-    out
-}
-
-/// Cada ${NOMBRE} usado en conf/, en qué archivos y si hay una variable con ese nombre.
-fn env_references(inst: &Instance) -> Vec<Value> {
-    let mut refs: Vec<(String, bool, Vec<String>)> = Vec::new();
-    for (rel, path) in conf_with_properties(inst) {
-        let Ok(text) = fs::read_to_string(&path) else { continue };
-        for (name, default) in envvars::references(&text) {
-            match refs.iter_mut().find(|r| r.0 == name) {
-                Some(r) => {
-                    r.1 &= default;
-                    r.2.push(rel.clone());
-                }
-                None => refs.push((name, default, vec![rel.clone()])),
-            }
-        }
-    }
-    refs.into_iter()
-        .map(|(name, default, files)| json!({ "defined": inst.env.iter().any(|v| v.name == name), "name": name, "default": default, "files": files }))
-        .collect()
-}
-
 async fn get_env(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
     let setenv = confedit::list(&inst).into_iter().find(|f| f.path.starts_with("bin/setenv")).filter(|f| f.exists);
@@ -3475,8 +3140,6 @@ async fn get_env(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<
     Ok(Json(json!({
         "vars": envvars::shown(&inst.env),
         "overridden": overridden,
-        "in_conf": inst.env_in_conf,
-        "references": env_references(&inst),
         "service": !inst.service.is_empty(),
         "running": tomcat::is_running(&inst).await,
     })))
@@ -3485,9 +3148,6 @@ async fn get_env(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<
 #[derive(Deserialize)]
 struct EnvBody {
     vars: Vec<envvars::Row>,
-    /// Usar las variables en los archivos de conf/. Sin este campo queda como estaba.
-    #[serde(default)]
-    in_conf: Option<bool>,
 }
 
 async fn save_env(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<EnvBody>) -> Res<Json<Value>> {
@@ -3496,25 +3156,17 @@ async fn save_env(State(app): State<Shared>, Path(id): Path<String>, Json(b): Js
         return Err("Este Tomcat corre como servicio: sus variables de entorno se configuran en el servicio, no en el panel.".to_string().into());
     }
     let (vars, summary) = envvars::merge(&inst.env, b.vars)?;
-    let in_conf = b.in_conf.unwrap_or(inst.env_in_conf);
-    let vars_changed = vars != inst.env;
-    let conf_changed = in_conf != inst.env_in_conf;
+    let changed = vars != inst.env;
     {
         let mut config = app.config.lock().unwrap();
         let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or_else(|| "La instancia ya no existe.".to_string())?;
         slot.env = vars;
-        slot.env_in_conf = in_conf;
         app.save(&config)?;
     }
-    if vars_changed {
+    if changed {
         // Solo los nombres: los valores no quedan en el historial.
         app.log_action(&inst.name, "Cambiar variables de entorno", "ok", &summary);
     }
-    if conf_changed {
-        let detail = if in_conf { "Tomcat reemplaza ${NOMBRE} en server.xml y los context.xml" } else { "Tomcat ya no reemplaza ${NOMBRE} en conf/" };
-        app.log_action(&inst.name, "Variables en conf/", "ok", detail);
-    }
-    let changed = vars_changed || conf_changed;
     Ok(Json(json!({ "changed": changed, "running": tomcat::is_running(&inst).await })))
 }
 
@@ -4010,7 +3662,7 @@ fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Resul
     // Paneles de antes de los usuarios: la contraseña única pasa al usuario «admin».
     if config.users.is_empty() && !config.password_hash.is_empty() {
         let hash = std::mem::take(&mut config.password_hash);
-        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false, instances: None, disabled: false, toured: false });
+        config.users.push(Account { username: "admin".into(), hash, role: Role::Admin, must_change: false, disabled: false, toured: false });
         println!("\n  Ahora el panel tiene usuarios. Tu contraseña de siempre es la del usuario «admin».\n");
         changed = true;
     }
@@ -4030,7 +3682,7 @@ fn prepare_accounts(config: &mut Config, reset: Option<Option<String>>) -> Resul
         Some((a.username.clone(), password))
     } else if config.users.is_empty() || (resetting && !config.users.iter().any(|a| a.role == Role::Admin)) {
         config.users.retain(|a| a.username != "admin");
-        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false, instances: None, disabled: false, toured: false });
+        config.users.push(Account { username: "admin".into(), hash: accounts::hash(&password), role: Role::Admin, must_change: false, disabled: false, toured: false });
         Some(("admin".into(), password))
     } else {
         None
@@ -4186,7 +3838,6 @@ async fn main() {
         .route("/panel-users", get(list_accounts).post(add_account))
         .route("/panel-users/{name}", put(set_role).delete(delete_account))
         .route("/panel-users/{name}/reset", post(reset_account))
-        .route("/panel-users/{name}/instances", put(set_account_instances))
         .route("/panel-users/{name}/active", put(set_account_active))
         .route("/audit", get(audit_list))
         .route("/audit.csv", get(audit_csv))
@@ -4199,9 +3850,7 @@ async fn main() {
         .route("/instances/{id}/apps", get(apps).delete(remove_app))
         .route("/instances/{id}/apps/reload", post(reload_app))
         .route("/instances/{id}/configtest", post(configtest))
-        .route("/instances/{id}/users/hash", post(enable_hashing))
         .route("/instances/{id}/apps/power/{command}", post(app_power))
-        .route("/instances/{id}/apps/protect", post(protect_app))
         .route("/instances/{id}/apps/history", get(app_history))
         .route("/instances/{id}/sessions/expire", post(expire_sessions))
         .route("/instances/{id}/apps/backups", delete(purge_app))
@@ -4224,13 +3873,10 @@ async fn main() {
         .route("/instances/{id}/restore", post(restore))
         .route("/versions", get(list_versions))
         .route("/versions/available", get(available_versions))
-        .route("/versions/archive", get(archived_versions))
         .route("/versions/{version}", post(download_version).delete(remove_version))
         .route("/java", get(list_java))
         .route("/java/available", get(available_java))
         .route("/java/{x}", post(download_java).delete(remove_java))
-        .route("/templates", get(list_templates).post(save_template))
-        .route("/templates/{id}", delete(remove_template))
         .route("/instances/create", post(create_instance))
         .route("/instances/{id}/upgrade", get(upgrade_preview).post(upgrade_instance))
         .route("/instances/unregistered", get(unregistered))

@@ -1,5 +1,5 @@
 //! Secretos cifrados en config.json: la contraseña del Manager, las variables marcadas como
-//! secreto y las credenciales de las alertas (SMTP, webhook y Telegram). AES-256-GCM con una clave
+//! secreto y las credenciales de las alertas (SMTP y webhook). AES-256-GCM con una clave
 //! aparte (por defecto panel-data/secret.key, o la que se indique con --key-file). En memoria
 //! están en claro; solo se cifran al escribir el archivo.
 //!
@@ -111,7 +111,6 @@ fn secrets_in(config: &mut serde_json::Value) -> Vec<(String, String, &mut serde
                         "smtp" => ("password", "alertas:smtp", "contraseña de SMTP"),
                         // La URL de Slack o Teams lleva el token del canal.
                         "webhook" => ("url", "alertas:webhook", "URL del webhook"),
-                        "telegram" => ("token", "alertas:telegram", "token del bot de Telegram"),
                         _ => continue,
                     };
                     if let Some(v) = value.get_mut(field).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
@@ -220,19 +219,19 @@ mod tests {
         // Un valor de antes del cifrado se lee tal cual.
         assert_eq!(again.unseal("plano", "x").unwrap(), "plano");
         // config.json completo: solo los secretos se cifran, y vuelven igual.
-        let original = serde_json::json!({"users": [], "alerts": {"smtp": {"host": "smtp.x", "password": "smtp-clave"}, "webhook": {"kind": "slack", "url": "https://hooks.slack.com/services/T/B/hook-secreto"}, "telegram": {"token": "123:bot-secreto", "chat_id": "-100"}}, "instances": [{"id": "a", "name": "Prod", "manager_user": "tomcat-panel", "manager_password": "m1",
+        let original = serde_json::json!({"users": [], "alerts": {"smtp": {"host": "smtp.x", "password": "smtp-clave"}, "webhook": {"kind": "slack", "url": "https://hooks.slack.com/services/T/B/hook-secreto"}}, "instances": [{"id": "a", "name": "Prod", "manager_user": "tomcat-panel", "manager_password": "m1",
             "env": [{"name": "DB_URL", "value": "jdbc:x", "secret": false}, {"name": "DB_PASS", "value": "s3", "secret": true}]}]});
         let mut config = original.clone();
         assert!(!has_sealed(&mut config));
         again.seal_config(&mut config);
         let text = config.to_string();
         assert!(!text.contains("\"m1\"") && !text.contains("\"s3\"") && !text.contains("smtp-clave") && text.contains("jdbc:x"), "{text}");
-        assert!(!text.contains("hook-secreto") && !text.contains("bot-secreto") && text.contains("\"-100\""), "{text}");
+        assert!(!text.contains("hook-secreto"), "{text}");
         assert!(has_sealed(&mut config));
         assert_eq!(again.unseal_config(&mut config).unwrap(), 0);
         assert_eq!(config, original);
         let mut plain = original.clone();
-        assert_eq!(again.unseal_config(&mut plain).unwrap(), 5);
+        assert_eq!(again.unseal_config(&mut plain).unwrap(), 4);
         // Un secreto copiado a otro lugar no se descifra.
         let mut moved = original.clone();
         again.seal_config(&mut moved);

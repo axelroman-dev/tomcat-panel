@@ -30,10 +30,10 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Interfaz             | Funciona en escritorio y móvil, con tema claro y oscuro                                                                                                 |
 | Documentación        | README con uso, varias instancias, túnel SSH y servicio de `systemd`                                                                                    |
 | Sesiones | Cuenta las sesiones activas de cada app y muestra el usuario, el inicio y la última actividad de cada una, con el Manager de Tomcat (rol manager-jmx) |
-| Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, también versiones anteriores, y Java Temurin de Adoptium. Crea instancias con puertos libres, desde cero o con una plantilla, configura el usuario del panel en `tomcat-users.xml` y cambia una instancia de versión de Tomcat |
+| Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512 y Java Temurin de Adoptium. Crea instancias con puertos libres, configura el usuario del panel en `tomcat-users.xml` y cambia una instancia de versión de Tomcat |
 | Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio. Crea, sube y borra archivos propios en `conf/`, como el `.properties` de una app |
 | Usuarios de Tomcat | Agrega, edita y quita usuarios de `tomcat-users.xml` con casillas para los roles, sin reiniciar y sin tocar el resto del archivo |
-| Variables y secretos | Variables de entorno por instancia que el panel pasa a Tomcat al iniciarlo; los secretos no vuelven al navegador ni quedan en el historial. Se pueden pegar como un `.env` y usar en server.xml y los context.xml como `${NOMBRE}` |
+| Variables y secretos | Variables de entorno por instancia que el panel pasa a Tomcat al iniciarlo; los secretos no vuelven al navegador ni quedan en el historial. Se pueden pegar como un `.env` |
 | Desplegar sin reiniciar | Cambia el WAR con Tomcat encendido, sigue la carga por JMX, comprueba la app y vuelve sola a la versión anterior si no arranca; si no se puede, reinicia Tomcat y dice por qué |
 | Historial y control de apps | Detiene e inicia una sola app, guarda el historial de despliegues con archivo, versión del WAR, modo y resultado, deja volver a cualquier versión guardada y cierra sesiones |
 | Reiniciar y quitar apps | Recarga una sola app con el Manager sin reiniciar Tomcat, y quita apps a un respaldo que se puede restaurar desde *Quitadas*, o las borra para siempre. Al registrar un Tomcat, crea el usuario del Manager en el mismo paso |
@@ -49,11 +49,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 63 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest, las claves con hash comparadas con las de Tomcat, el cifrado de los secretos, la configuración de las alertas, el límite del reinicio automático, el promedio de las métricas, la lectura de certificados, el listado de versiones de Apache, el cambio de versión de una instancia, la Java descargada, las plantillas y las variables en los archivos de conf/.
+Hay 56 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest, las claves con hash comparadas con las de Tomcat, el cifrado de los secretos, la configuración de las alertas, el límite del reinicio automático, el promedio de las métricas, el listado de versiones de Apache, el cambio de versión de una instancia y la Java descargada.
 
 ## Pendiente
 
-La Fase 2 está completa: versiones anteriores de Tomcat, cambiar una instancia de versión, Java propia y plantillas. Las fases 3 y 5 están completas. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. También se pueden desactivar cuentas, las acciones delicadas piden otra vez la contraseña y las destructivas piden escribir el nombre. El historial se filtra en el servidor, se exporta a CSV y se guarda por mes con retención configurable. También sirve HTTPS propio, con tu certificado o uno autofirmado. Solo el admin ve la actividad de todos; los demás, la suya. Cada usuario ve un tour de bienvenida la primera vez. La Fase 4 está completa. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+Se recortaron las funciones de poco uso para dejar el panel en lo esencial (ver *Fuera del alcance* al final). Las fases 2 a 8 están completas. Falta validar en servidores reales (Fase 1), y en la Fase 9 instalar el panel como servicio de Windows.
 
 ### Fase 1: validar lo que ya existe
 
@@ -81,10 +81,8 @@ MVP:
 
 Después del MVP:
 
-- [x] Elegir versiones anteriores desde `archive.apache.org`
 - [x] Cambiar una instancia a otra versión de Tomcat, avisando del cambio de `javax` a `jakarta` al pasar de 9 a 10 o superior: los archivos de `conf/` sin cambios pasan a los de la versión nueva, los cambiados se conservan, el Manager se reemplaza, con respaldo en `.panel-upgrade` y configtest al final
 - [x] Descargar Java (Eclipse Temurin JRE de Adoptium, con SHA-256) para no depender de la del servidor, y elegirla como JAVA_HOME
-- [x] Plantillas de instancia con versión, memoria, opciones y puertos de Java predefinidos
 
 ### Fase 3: configuración, variables y secretos
 
@@ -103,21 +101,19 @@ MVP:
 Después del MVP:
 
 - [x] Pantalla para usuarios y roles de Tomcat (`manager-gui` y otros) sin editar el XML
-- [x] Guardar las claves de Tomcat con hash (`CredentialHandler`) y poder cambiarlas también en ese caso: instancias nuevas con hash y un botón para pasar las existentes
+- [x] Respetar las claves de Tomcat con hash (`CredentialHandler`) en los Tomcat que ya las usan, al agregar o cambiar usuarios
 - [x] Editar puertos y memoria de una instancia con un formulario
 - [x] Juntar en *Ajustes* todo lo configurable de una instancia (general, puertos, opciones de Java, acceso al Manager, quitar) y dejar *Archivos* como visor, con edición avanzada a propósito y las mismas reglas que los formularios
 - [x] Variables de entorno y secretos por instancia, sin editar archivos a mano
 - [x] Cifrar los secretos guardados con una clave aparte del archivo de configuración: AES-256-GCM, clave en `panel-data/secret.key` o en `--key-file`
-- [x] Usar las variables dentro de `context.xml` (`${DB_CLAVE}` en un `Resource`), con `EnvironmentPropertySource`: una casilla por instancia, la lista de los `${NOMBRE}` usados en conf/ con los que faltan, y el panel también los resuelve para leer los puertos
 - [x] Crear, subir y borrar archivos propios en `conf/` (la configuración que leen las apps, como un `.properties`), sin cambiar su codificación
 - [x] Probar la configuración con `catalina configtest` antes de cada reinicio y a pedido, con los errores resumidos y la línea donde están
-- [x] Colores en el editor para XML, `.properties`, `setenv`, `.policy`, JSON, YAML e `.ini`, sin bibliotecas externas
+- [x] Colores en el editor para XML, `.properties`, `setenv` y `.policy`, sin bibliotecas externas
 - [x] Búsqueda en el editor, con reemplazo en modo edición
 
 ### Fase 4: varios usuarios y seguridad
 
 - [x] Usuarios con roles: administrador (todo), operador (iniciar, detener y desplegar) y solo lectura (estado y logs). El servidor revisa el rol en cada petición
-- [x] Permisos por instancia, para limitar a un usuario a ciertas instancias (no las ve, el servidor le niega el acceso y no ve sus eventos)
 - [x] Cada usuario cambia su contraseña; el administrador crea, borra y restablece cuentas con una contraseña temporal que hay que cambiar al entrar
 - [x] Desactivar una cuenta sin borrarla (conserva rol e instancias; siempre queda un admin activo)
 - [x] Convertir la contraseña actual en el primer usuario administrador
@@ -141,7 +137,6 @@ Después del MVP:
 - [x] Desplegar y restaurar sin detener Tomcat, para no cortar las otras apps, con vuelta atrás automática si la versión nueva no arranca
 - [x] Historial de despliegues por app: qué archivo y versión, cuándo, cómo y con qué resultado, con volver a cualquier versión guardada (el "quién" llega con los usuarios de la Fase 4)
 - [x] Apps protegidas: `manager` y `host-manager` no se reemplazan, restauran, reinician, detienen ni quitan
-- [x] Elegir otras apps protegidas desde el panel, por instancia y solo un admin: tampoco las cambia un token de CI/CD ni un despliegue en varias instancias
 - [x] Cerrar sesiones de una app desde la ventana de sesiones, una o todas
 
 ### Fase 6: respaldos y restauración
@@ -155,34 +150,28 @@ Después del MVP:
 ### Fase 7: despliegue continuo
 
 - [x] API con tokens para desplegar desde CI/CD (Jenkins, GitHub Actions), con vuelta atrás automática si falla
-- [ ] Webhook que reciba un WAR o la señal de una versión nueva
-- [ ] Compilar desde Git con Maven o Gradle y desplegar el resultado
 - [x] Desplegar el mismo WAR en varias instancias a la vez, desde el panel o con un token, en orden y deteniéndose si una falla
-- [ ] Programar un despliegue para una fecha y hora
 
 ### Fase 8: monitoreo y alertas
 
 - [x] Configurar SMTP desde el panel: servidor, puerto, cifrado (STARTTLS o TLS), usuario, contraseña y remitente, con botón de correo de prueba
 - [x] Alertas por correo cuando un Tomcat se cae (y cuando vuelve), no arranca, el disco se llena o un despliegue falla
 - [x] Elegir destinatarios y qué eventos avisan
-- [x] Alertas por webhook (Slack, Teams o JSON propio) y por Telegram, con prueba por canal y los tokens cifrados
+- [x] Alertas por webhook (Slack, Teams o JSON propio), con prueba por canal y la URL cifrada
 - [x] Reinicio automático opcional si un Tomcat se cae, y encender las instancias al iniciar el panel
 - [x] Gráficas de CPU y memoria en el tiempo (1, 6 o 24 horas)
 - [x] Gráfica de sesiones en el tiempo, con el detalle por app
 - [x] Página Recursos con el consumo de todas las instancias: memoria apilada y CPU por instancia
 - [x] Historial de métricas guardado en un archivo (24 horas como máximo)
-- [x] Avisar cuando el certificado de un conector HTTPS de Tomcat está por vencer
 
 ### Fase 9: otras mejoras
 
 - [x] Descargar archivos de log, uno por uno, también los comprimidos
-- [ ] Consola: leer `journalctl` en los Tomcat instalados como paquete
 - [x] Consola: mostrar cada excepción junto con su traza, con «solo errores», «siguiente error» y pausa: cada mensaje es un bloque con su traza (las primeras líneas de cada «Caused by» y el resto a un clic), el filtro de texto busca en el bloque entero, N y Mayús + N saltan entre errores, y en pausa las líneas nuevas se guardan hasta reanudar
 - [x] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`, a mano o solos cada cierto número de días
 - [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
 - [x] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`), con `scripts/build.sh` que compila Linux y Windows desde Linux
-- [ ] Avisar cuando hay una versión nueva del panel
 
 ## Riesgos y decisiones
 
@@ -191,5 +180,22 @@ Después del MVP:
 - **Mismo usuario que Tomcat.** Con otro usuario, el panel puede no reconocer el proceso o no tener permisos.
 - **Acceso remoto.** Quien entra al panel puede ejecutar código en el servidor. Usar túnel SSH o HTTPS, nunca abierto a internet.
 - **Ejecutable de Linux.** El normal (`-l`) solo corre con la glibc del equipo donde se compiló o una más nueva. Para servidores conviene el estático (`-m`, con musl), que corre en cualquier distribución, también las antiguas.
-- **Credenciales guardadas.** La clave del Manager, la contraseña SMTP, la URL del webhook, el token del bot de Telegram y los tokens de la API quedan en `panel-data`. Hay que protegerlos con permisos de archivo y no mostrarlos en la interfaz.
+- **Credenciales guardadas.** La clave del Manager, la contraseña SMTP, la URL del webhook y los tokens de la API quedan en `panel-data`. Hay que protegerlos con permisos de archivo y no mostrarlos en la interfaz.
 - **El editor de configuración da mucho poder.** Quien edita `server.xml` o `setenv` puede ejecutar código en el servidor. Solo los administradores deben poder usarlo.
+
+## Fuera del alcance
+
+Se quitaron el 27 de diciembre de 2026 para dejar el panel en lo esencial, porque se usan poco y agregan pantallas y código que mantener. Siguen en el historial de git por si alguna vez hacen falta.
+
+- Plantillas de instancia
+- Descargar versiones anteriores de Tomcat desde `archive.apache.org` (solo se ofrece la última de cada rama)
+- Variables dentro de `context.xml` con `${NOMBRE}` (`EnvironmentPropertySource`)
+- Elegir otras apps protegidas además de `manager` y `host-manager`
+- Alertas por Telegram
+- Aviso de vencimiento de los certificados HTTPS de Tomcat
+- Colores para JSON, YAML e `.ini` en el editor
+- Activar las claves con hash desde el panel y crear las instancias con hash (se sigue respetando el hash de los Tomcat que ya lo usan)
+- Permisos por instancia para los usuarios del panel
+- Aviso de versión nueva del panel
+
+Tampoco se harán, porque el token para CI/CD ya lo cubre: compilar desde Git con Maven o Gradle, un webhook que reciba un WAR o un push, y programar un despliegue. Tampoco leer `journalctl`.

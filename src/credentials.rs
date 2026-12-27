@@ -2,9 +2,11 @@
 //! (`sal$iteraciones$hash`, en hexadecimal). Tomcat las compara con el CredentialHandler
 //! del UserDatabaseRealm en server.xml.
 
-use crate::provision::{replace_ranges, xml_escape};
+#[cfg(test)]
+use crate::provision::replace_ranges;
 use std::num::NonZeroU32;
 
+#[cfg(test)]
 /// Lo que agrega el panel al activar las claves con hash. PBKDF2 con SHA-512, lento a propósito
 /// para que una clave robada no se pueda adivinar por fuerza bruta.
 pub const HANDLER: &str = r#"<CredentialHandler className="org.apache.catalina.realm.SecretKeyCredentialHandler" algorithm="PBKDF2WithHmacSHA512" iterations="100000" keyLength="256" saltLength="16"/>"#;
@@ -189,6 +191,7 @@ impl Handler {
     }
 }
 
+#[cfg(test)]
 /// server.xml con el CredentialHandler del panel dentro del UserDatabaseRealm.
 pub fn enable(server_xml: &str) -> Result<String, String> {
     let doc = parse_xml(server_xml)?;
@@ -210,42 +213,6 @@ pub fn enable(server_xml: &str) -> Result<String, String> {
         format!("{body}{inner}{}", &tag[close..])
     };
     Ok(replace_ranges(server_xml, vec![(range, new)]))
-}
-
-/// ¿Tiene la forma sal$iteraciones$hash, en hexadecimal?
-pub fn looks_hashed(value: &str) -> bool {
-    let parts: Vec<&str> = value.split('$').collect();
-    let is_hex = |s: &str| s.len().is_multiple_of(2) && s.chars().all(|c| c.is_ascii_hexdigit());
-    parts.len() == 3 && is_hex(parts[0]) && !parts[1].is_empty() && parts[1].chars().all(|c| c.is_ascii_digit()) && parts[2].len() >= 32 && is_hex(parts[2])
-}
-
-pub struct HashedUsers {
-    pub text: String,
-    pub hashed: usize,
-    /// Ya tenían forma de hash: se dejan como estaban.
-    pub kept: Vec<String>,
-}
-
-/// tomcat-users.xml con las claves en texto plano pasadas a hash. `known` trae las claves que
-/// el panel ya conoce (la de su usuario): se usan esas, con una sola iteración (ver `hash_with`).
-pub fn hash_all(users_xml: &str, handler: &Handler, known: &[(String, String)]) -> Result<HashedUsers, String> {
-    let doc = roxmltree::Document::parse(users_xml).map_err(|e| format!("tomcat-users.xml no es válido: {e}"))?;
-    let mut edits = Vec::new();
-    let mut kept = Vec::new();
-    for user in doc.root_element().children().filter(|n| n.has_tag_name("user")) {
-        let Some(attr) = user.attribute_node("password") else { continue };
-        let name = user.attribute("username").or(user.attribute("name")).unwrap_or("");
-        let hashed = match known.iter().find(|(u, _)| u == name) {
-            Some((_, password)) => handler.hash_with(password, 1),
-            None if looks_hashed(attr.value()) => {
-                kept.push(name.to_string());
-                continue;
-            }
-            None => handler.hash(attr.value()),
-        };
-        edits.push((attr.range_value(), xml_escape(&hashed)));
-    }
-    Ok(HashedUsers { hashed: edits.len(), text: replace_ranges(users_xml, edits), kept })
 }
 
 #[cfg(test)]
@@ -300,16 +267,5 @@ mod tests {
             assert_ne!(h.hash("clave ñ"), stored, "la sal cambia");
             assert!(h.verify("x", &h.hash_with("x", 1)));
         }
-        let old = pbkdf2.hash("vieja");
-        let file = format!("<tomcat-users>\n  <user username=\"ana\" password=\"a&amp;1\" roles=\"r\"/>\n  <user username=\"tomcat-panel\" password=\"{old}\" roles=\"r\"/>\n  <user username=\"luis\" password=\"{old}\"/>\n</tomcat-users>");
-        let r = hash_all(&file, &pbkdf2, &[("tomcat-panel".into(), "p".into())]).unwrap();
-        assert_eq!((r.hashed, r.kept.clone()), (2, vec!["luis".to_string()]));
-        let out = r.text;
-        assert!(out.contains(&format!("username=\"luis\" password=\"{old}\"")));
-        assert!(looks_hashed(&old) && !looks_hashed("a$1$b") && !looks_hashed("clave"));
-        let doc = roxmltree::Document::parse(&out).unwrap();
-        let pw = |u: &str| doc.descendants().find(|n| n.attribute("username") == Some(u)).unwrap().attribute("password").unwrap().to_string();
-        assert!(pbkdf2.verify("a&1", &pw("ana")) && pw("ana").contains("$1000$"));
-        assert!(pbkdf2.verify("p", &pw("tomcat-panel")) && pw("tomcat-panel").contains("$1$"));
     }
 }

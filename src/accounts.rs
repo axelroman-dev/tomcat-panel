@@ -36,30 +36,12 @@ pub struct Account {
     /// Tiene una contraseña temporal: debe cambiarla antes de usar el panel.
     #[serde(default)]
     pub must_change: bool,
-    /// Instancias que puede ver; sin lista, todas. Un admin siempre las ve todas.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instances: Option<Vec<String>>,
-    /// Desactivada: no puede entrar, pero se conserva con su rol y sus instancias.
+    /// Desactivada: no puede entrar, pero se conserva con su rol.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
     /// Ya vio (o saltó) el tour de bienvenida.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub toured: bool,
-}
-
-impl Account {
-    pub fn sees(&self, instance_id: &str) -> bool {
-        self.role == Role::Admin || self.instances.as_ref().is_none_or(|l| l.iter().any(|i| i == instance_id))
-    }
-}
-
-/// La instancia a la que apunta una ruta /instances/{id}/..., si apunta a una.
-pub fn instance_in_path(path: &str) -> Option<&str> {
-    let mut parts = path.trim_matches('/').split('/');
-    if parts.next() != Some("instances") {
-        return None;
-    }
-    parts.next().filter(|id| !matches!(*id, "create" | "unregistered" | "recover" | ""))
 }
 
 /// Intentos fallidos de inicio de sesión, por clave (usuario e IP, o solo IP).
@@ -170,7 +152,6 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
         // Detener o reiniciar Tomcat deja sin servicio a todas sus apps.
         ["instances", _, "action", "stop" | "restart" | "kill"] => true,
         // Cambia server.xml y tomcat-users.xml, y puede reiniciar Tomcat.
-        ["instances", _, "users", "hash"] => true,
         // Cambia conf/ y el Manager de la instancia.
         ["instances", _, "upgrade"] => true,
         // A dónde van las alertas y con qué contraseña: el correo de prueba podría mandarla a otro servidor.
@@ -231,7 +212,6 @@ mod tests {
         assert_eq!(required(&Method::PUT, "/instances/a/upload", "app=x"), Role::Operator);
         assert_eq!(required(&post, "/instances/a/upload/tok", ""), Role::Operator);
         assert_eq!(required(&Method::DELETE, "/instances/a/apps", "app=x"), Role::Operator);
-        assert_eq!(required(&post, "/instances/a/apps/protect", ""), Role::Admin);
         assert_eq!(required(&Method::DELETE, "/instances/a/apps", "app=x&forever=true"), Role::Admin);
         assert_eq!(required(&Method::PUT, "/instances/a/conf/file", ""), Role::Admin);
         assert_eq!(required(&Method::PUT, "/instances/a/env", ""), Role::Admin);
@@ -254,8 +234,6 @@ mod tests {
         assert!(sensitive(&del, "/instances/a/apps", "app=x&forever=true"));
         assert!(!sensitive(&del, "/instances/a/apps", "app=x"));
         assert!(sensitive(&del, "/instances/a/conf/file", "path=conf/x.properties"));
-        assert!(sensitive(&Method::POST, "/instances/a/users/hash", ""));
-        assert_eq!(required(&Method::POST, "/instances/a/users/hash", ""), Role::Admin);
         assert!(sensitive(&Method::PUT, "/instances/a/env", ""));
         assert!(sensitive(&Method::POST, "/panel-users", ""));
         assert!(sensitive(&Method::PUT, "/panel-users/ana/active", ""));
@@ -284,18 +262,6 @@ mod tests {
         assert!(f.locked(&other).is_none());
         f.clear("u:ana|1.2.3.4");
         assert!(f.locked(&keys).is_none());
-    }
-
-    #[test]
-    fn instancias_por_usuario() {
-        let mut a = Account { username: "ana".into(), hash: String::new(), role: Role::Operator, must_change: false, instances: Some(vec!["A".into()]), disabled: false, toured: false };
-        assert!(a.sees("A") && !a.sees("B"));
-        a.role = Role::Admin;
-        assert!(a.sees("B"));
-        assert_eq!(instance_in_path("/instances/A/apps"), Some("A"));
-        assert_eq!(instance_in_path("/instances/create"), None);
-        assert_eq!(instance_in_path("/instances"), None);
-        assert_eq!(instance_in_path("/audit"), None);
     }
 
     #[test]

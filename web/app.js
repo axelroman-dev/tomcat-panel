@@ -238,7 +238,7 @@ function tourSteps() {
     admin && { at: '#add', title: 'Agregar instancia', text: 'Crea un Tomcat nuevo desde una versión que el panel descarga de Apache, con puertos libres y acceso al Manager ya configurado. También puedes registrar uno que ya tengas instalado.' },
     any && { at: '#home-cards .inst-card', title: 'Cada instancia', text: operator ? 'Su estado y sus datos principales. Con Abrir entras a ella; ahí están Iniciar, Detener y Reiniciar.' : 'Su estado y sus datos principales. Con Abrir entras a ella para ver sus apps y su consola.' },
     { at: '.home-activity', title: admin ? 'Actividad reciente' : 'Tu actividad reciente', text: admin ? 'Lo último que se hizo en el panel: quién, qué y con qué resultado. El historial completo está en Configuración.' : 'Lo último que hiciste en el panel. Tu historial completo está en Configuración.' },
-    { at: '#settings', title: 'Configuración', text: admin ? 'Tu cuenta y el tema claro u oscuro. Como administrador, también los usuarios del panel, las versiones de Tomcat, las alertas (correo, webhook y Telegram) y el historial.' : 'Tu cuenta, el tema claro u oscuro y tu historial.' },
+    { at: '#settings', title: 'Configuración', text: admin ? 'Tu cuenta y el tema claro u oscuro. Como administrador, también los usuarios del panel, las versiones de Tomcat, las alertas (correo y webhook) y el historial.' : 'Tu cuenta, el tema claro u oscuro y tu historial.' },
     { at: '#me', title: 'Tu sesión', text: 'La sesión se cierra tras 30 minutos sin actividad. Las acciones delicadas, como detener Tomcat, te piden la contraseña otra vez.' },
     { title: 'Listo', text: 'Ya puedes empezar. Si quieres volver a ver este recorrido, está en Configuración → General.' },
   ].filter(Boolean);
@@ -386,10 +386,6 @@ const loadAccounts = attempt(async () => {
     if (u.disabled) state.push('Desactivada');
     else if (u.must_change) state.push('Contraseña temporal');
     state.push(u.sessions ? `${u.sessions} ${u.sessions === 1 ? 'sesión abierta' : 'sesiones abiertas'}` : 'Sin sesiones');
-    const scope = el('td');
-    if (u.role === 'admin') scope.append(el('span', { className: 'muted', textContent: 'Todas' }));
-    else scope.append(el('button', { className: 'link', textContent: !u.instances ? 'Todas' : `${u.instances.length} de ${instances.length}`,
-      title: (u.instances ?? []).map((id) => instances.find((i) => i.id === id)?.config.name ?? id).join(', '), onclick: () => editScope(u) }));
     const actions = el('div', { className: 'row-actions' });
     if (u.me) actions.append(el('span', { className: 'muted', textContent: 'Tú' }));
     else {
@@ -400,7 +396,7 @@ const loadAccounts = attempt(async () => {
         item('Borrar…', () => deleteAccount(u.username), { className: 'danger' }),
       ]));
     }
-    return el('tr', { className: u.disabled ? 'off' : '' }, el('td', { textContent: u.username }), el('td', {}, role), scope, el('td', { textContent: state.join(' · ') }), el('td', {}, actions));
+    return el('tr', { className: u.disabled ? 'off' : '' }, el('td', { textContent: u.username }), el('td', {}, role), el('td', { textContent: state.join(' · ') }), el('td', {}, actions));
   }));
 });
 $('#account-add').onclick = attempt(async () => {
@@ -415,25 +411,6 @@ $('#account-add').onclick = attempt(async () => {
   await loadAccounts();
   await showSecret('Usuario creado', name.value.trim(), r.password);
 });
-// Qué instancias ve un operador o un usuario de solo lectura.
-const editScope = attempt(async (u) => {
-  const all = el('input', { type: 'checkbox', checked: !u.instances });
-  const boxes = instances.map((i) => {
-    const box = el('input', { type: 'checkbox', value: i.id, checked: !u.instances || u.instances.includes(i.id), disabled: !u.instances });
-    return [box, el('label', { className: 'check' }, box, ` ${i.config.name}`)];
-  });
-  all.onchange = () => boxes.forEach(([b]) => { b.disabled = all.checked; if (all.checked) b.checked = true; });
-  if (!(await ask(`Instancias de ${u.username}`, [
-    el('label', { className: 'check' }, all, ' Todas, también las que se agreguen después'),
-    ...boxes.map(([, l]) => l),
-    'Las demás no aparecen en su lista ni en su historial, y el servidor le niega el acceso.',
-  ], 'Guardar'))) return;
-  const list = all.checked ? null : boxes.filter(([b]) => b.checked).map(([b]) => b.value);
-  await api(`/panel-users/${encodeURIComponent(u.username)}/instances`, 'PUT', { instances: list });
-  toast(list ? `${u.username} ve ${list.length} ${list.length === 1 ? 'instancia' : 'instancias'}.` : `${u.username} ve todas las instancias.`);
-  loadAccounts();
-});
-
 const resetAccount = attempt(async (name) => {
   if (!(await ask(`¿Restablecer la contraseña de ${name}?`, [
     'Se genera una contraseña temporal y se cierran sus sesiones abiertas.',
@@ -444,7 +421,7 @@ const resetAccount = attempt(async (name) => {
 });
 const setActive = attempt(async (name, active) => {
   if (!active && !(await ask(`¿Desactivar a ${name}?`, [
-    'No podrá entrar al panel y se cierran sus sesiones abiertas. Conserva su rol y sus instancias: puedes activarlo cuando quieras.',
+    'No podrá entrar al panel y se cierran sus sesiones abiertas. Conserva su rol: puedes activarlo cuando quieras.',
   ], 'Desactivar', 'warning solid'))) return;
   await api(`/panel-users/${encodeURIComponent(name)}/active`, 'PUT', { active });
   toast(active ? `${name} puede volver a entrar.` : `${name} desactivado.`);
@@ -453,7 +430,7 @@ const setActive = attempt(async (name, active) => {
 const deleteAccount = attempt(async (name) => {
   if (!(await ask(`¿Borrar el usuario ${name}?`, [
     'Ya no podrá entrar al panel y se cierran sus sesiones. Lo que hizo sigue en el historial.',
-    'Si solo quieres que deje de entrar por un tiempo, mejor desactívalo: conserva su rol y sus instancias.',
+    'Si solo quieres que deje de entrar por un tiempo, mejor desactívalo: conserva su rol.',
   ], 'Borrar', 'danger solid', { text: name }))) return;
   await api(`/panel-users/${encodeURIComponent(name)}`, 'DELETE');
   toast(`${name} borrado.`);
@@ -479,7 +456,7 @@ document.querySelectorAll('[name=theme]').forEach((r) => (r.onchange = () => app
 let view = 'home';        // 'home', 'instances' o 'config'
 let before = 'home';      // a dónde vuelve «Volver» desde Configuración
 let section = 'general';
-const SECTIONS = ['general', 'accounts', 'versions', 'templates', 'audit', 'alerts', 'tokens', 'transfer'];
+const SECTIONS = ['general', 'accounts', 'versions', 'audit', 'alerts', 'tokens', 'transfer'];
 const sectionAllowed = (name) => {
   const need = document.querySelector(`[data-section=${name}]`)?.dataset.need;
   return SECTIONS.includes(name) && (!need || can(need));
@@ -682,18 +659,17 @@ function showSection(name) {
   if (name === 'alerts') loadAlerts();
   if (name === 'transfer') resetImport();
   if (name === 'tokens') loadTokens();
-  if (name === 'templates') loadTemplates();
 }
 
 // ---------- Alertas ----------
 const alertsForm = $('#alerts-form');
 // Lo guardado que el navegador no ve: la contraseña SMTP, la URL del webhook y el token del bot.
-let alertsSaved = { password: false, url: false, urlHost: '', token: false };
+let alertsSaved = { password: false, url: false, urlHost: '' };
 
 const WEBHOOK_HELP = {
   slack: 'En Slack: una app con «Incoming Webhooks», o «Agregar un webhook entrante» en el canal. La URL empieza con https://hooks.slack.com/services/.',
   teams: 'En el canal de Teams: Flujos de trabajo → «Enviar alertas webhook a un canal» (o un flujo con el desencadenador «Al recibir una solicitud de webhook de Teams»). Los webhooks viejos de conectores (webhook.office.com) ya no funcionan.',
-  json: 'El panel manda un POST con JSON: source, event (down, start, deploy, disk, cert o test), instance, title, text, host y time.',
+  json: 'El panel manda un POST con JSON: source, event (down, start, deploy, disk o test), instance, title, text, host y time.',
 };
 
 const loadAlerts = attempt(async () => {
@@ -705,16 +681,12 @@ const loadAlerts = attempt(async () => {
   f.recipients.value = a.recipients.join('\n');
   f.webhook_enabled.checked = a.webhook.enabled;
   f.webhook_kind.value = a.webhook.kind;
-  f.telegram_enabled.checked = a.telegram.enabled;
-  f.telegram_chat.value = a.telegram.chat_id;
-  alertsSaved = { password: a.smtp.password_set, url: a.webhook.url_set, urlHost: a.webhook.url_host, token: a.telegram.token_set };
-  for (const k of ['password', 'webhook_url', 'telegram_token']) f[k].value = '';
+  alertsSaved = { password: a.smtp.password_set, url: a.webhook.url_set, urlHost: a.webhook.url_host };
+  for (const k of ['password', 'webhook_url']) f[k].value = '';
   f.password.placeholder = alertsSaved.password ? 'Guardada; escribe otra para cambiarla' : '';
   f.webhook_url.placeholder = alertsSaved.url ? `Guardada (${alertsSaved.urlHost}); escribe otra para cambiarla` : 'https://…';
-  f.telegram_token.placeholder = alertsSaved.token ? 'Guardado; escribe otro para cambiarlo' : '123456789:AAH…';
-  for (const k of ['down', 'start', 'deploy', 'disk', 'cert']) f[k].checked = a.events[k];
+  for (const k of ['down', 'start', 'deploy', 'disk']) f[k].checked = a.events[k];
   f.disk_percent.value = a.disk_percent;
-  f.cert_days.value = a.cert_days;
   $('#alerts-enabled').checked = a.enabled;
   f.querySelector('.form-error').textContent = '';
   for (const p of f.querySelectorAll('.channel-error')) p.textContent = '';
@@ -725,17 +697,15 @@ const loadAlerts = attempt(async () => {
 function channelMissing(channel) {
   const f = alertsForm, has = (k) => !!f[k].value.trim();
   if (channel === 'email') return has('host') && has('from') && has('recipients') ? '' : 'el servidor SMTP, el remitente o algún destinatario';
-  if (channel === 'webhook') return has('webhook_url') || alertsSaved.url ? '' : 'la URL del webhook';
-  return (has('telegram_token') || alertsSaved.token) && has('telegram_chat') ? '' : 'el token del bot o el chat de Telegram';
+  return has('webhook_url') || alertsSaved.url ? '' : 'la URL del webhook';
 }
-const CHANNELS = [['email', 'email', 'correo'], ['webhook', 'webhook_enabled', 'webhook'], ['telegram', 'telegram_enabled', 'Telegram']];
+const CHANNELS = [['email', 'email', 'correo'], ['webhook', 'webhook_enabled', 'webhook']];
 
 function syncAlerts() {
   const f = alertsForm;
   $('#alerts-plain').hidden = f.security.value !== 'none';
   f.password.disabled = !f.username.value.trim();
   f.disk_percent.disabled = !f.disk.checked;
-  f.cert_days.disabled = !f.cert.checked;
   $('#webhook-help').textContent = WEBHOOK_HELP[f.webhook_kind.value];
   // Sin un canal activo y completo no hay cómo avisar: no se puede encender (sí apagar).
   const on = CHANNELS.filter(([, box]) => f[box].checked);
@@ -743,7 +713,7 @@ function syncAlerts() {
   const sw = $('#alerts-enabled');
   sw.disabled = (!on.length || !!incomplete) && !sw.checked;
   const why = !sw.disabled ? '' : !on.length
-    ? 'Para activarlas, elige al menos un canal: correo, webhook o Telegram.'
+    ? 'Para activarlas, elige al menos un canal: correo o webhook.'
     : `Para enviar por ${incomplete[2]} falta ${channelMissing(incomplete[0])}.`;
   sw.closest('label').title = why;
   $('#alerts-missing').textContent = why;
@@ -764,12 +734,10 @@ function channelStatus(channel, on) {
   if (channel === 'email') {
     const to = f.recipients.value.split(/[\n,;]/).map((r) => r.trim()).filter(Boolean);
     where = `A ${to[0]}${to.length > 1 ? ` y ${to.length - 1} más` : ''}`;
-  } else if (channel === 'webhook') {
+  } else {
     const kind = f.webhook_kind.selectedOptions[0]?.textContent.split(' (')[0];
     const host = (() => { try { return new URL(f.webhook_url.value).host; } catch { return alertsSaved.urlHost; } })();
     where = `${kind}${host ? ` · ${host}` : ''}`;
-  } else {
-    where = `Chat ${f.telegram_chat.value.trim()}`;
   }
   return on ? [where, 'on'] : [`${where} · sin activar`, ''];
 }
@@ -798,10 +766,8 @@ function alertsBody() {
     smtp: { host: f.host.value, port: Number(f.port.value) || 0, security: f.security.value, username: f.username.value, password: f.password.value, from: f.from.value },
     recipients: f.recipients.value.split(/[\n,;]/).map((r) => r.trim()).filter(Boolean),
     webhook: { enabled: f.webhook_enabled.checked, kind: f.webhook_kind.value, url: f.webhook_url.value },
-    telegram: { enabled: f.telegram_enabled.checked, token: f.telegram_token.value, chat_id: f.telegram_chat.value },
-    events: { down: f.down.checked, start: f.start.checked, deploy: f.deploy.checked, disk: f.disk.checked, cert: f.cert.checked },
+    events: { down: f.down.checked, start: f.start.checked, deploy: f.deploy.checked, disk: f.disk.checked },
     disk_percent: Number(f.disk_percent.value) || 0,
-    cert_days: Number(f.cert_days.value) || 0,
   };
 }
 
@@ -1223,10 +1189,7 @@ const loadApps = attempt(async (id) => {
     const actions = el('td', { className: 'row-actions' });
     const locked = !i.running || !!i.op?.running;
     const lockedTitle = i.running ? '' : 'Inicia Tomcat para reiniciar o desplegar.';
-    if (a.user_protected) {
-      nameCell.append(el('span', { className: 'app-tag', textContent: 'Protegida', title: 'Nadie la reemplaza, restaura, reinicia, detiene ni quita hasta que un admin le quite la protección.' }));
-      actions.append(appMenu(a, n, i, locked));
-    } else if (a.protected) {
+    if (a.protected) {
       actions.append(el('span', { className: 'muted', textContent: 'La usa el panel' }));
     } else {
       actions.append(
@@ -1270,8 +1233,6 @@ function dropMenu(text, label, fill) {
 function appMenu(a, sessions, i, locked) {
   return dropMenu('Más ▾', `Más acciones de ${a.name}`, (item) => {
     const list = [];
-    const protect = need('admin', item(a.user_protected ? 'Quitar la protección' : 'Proteger…', () => protectApp(a.name, !a.user_protected)));
-    if (a.user_protected) return [item('Historial y versiones', () => openHistory(a.name)), protect];
     const managed = i.running && i.config.manager_user;
     if (a.state === 'stopped') list.push(need('operator', item('Iniciar', () => powerApp(a.name, 'start', sessions), { disabled: locked || !managed })));
     else list.push(need('operator', item('Detener', () => powerApp(a.name, 'stop', sessions), { disabled: locked || !managed || a.state === 'missing',
@@ -1279,7 +1240,6 @@ function appMenu(a, sessions, i, locked) {
     list.push(item('Historial y versiones', () => openHistory(a.name)));
     if (instances.length > 1 && !a.removed) list.push(need('operator', item('Desplegar en varias instancias…', () => openBatch(a.name))));
     // Quitar no necesita Tomcat encendido.
-    if (!a.removed) list.push(protect);
     list.push(need('operator', item('Quitar…', () => removeApp(a.name, sessions), { className: 'danger', disabled: !!i.op?.running })));
     return list;
   });
@@ -1291,17 +1251,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; });
 });
 window.addEventListener('scroll', () => document.querySelectorAll('.menu-list').forEach((m) => { m.hidden = true; }), true);
-
-const protectApp = attempt(async (app, on) => {
-  const i = selected();
-  if (on && !(await ask(`¿Proteger ${app} en ${i.config.name}?`, [
-    'Mientras esté protegida, nadie la reemplaza, restaura, reinicia, detiene ni quita desde el panel, ni con un token de CI/CD ni en un despliegue en varias instancias.',
-    'Sigue funcionando igual: solo se bloquean los cambios. Un admin le puede quitar la protección cuando haga falta.',
-  ], 'Proteger'))) return;
-  await api(`/instances/${i.id}/apps/protect`, 'POST', { app, protected: on });
-  toast(on ? `${app} quedó protegida.` : `${app} ya no está protegida.`);
-  loadApps(i.id);
-});
 
 const powerApp = attempt(async (app, command, sessions) => {
   const i = selected();
@@ -1337,7 +1286,7 @@ const openHistory = attempt(async (app) => {
   now.title = a?.removed ? 'La app está quitada: no hay versión instalada que respaldar.' : 'Guarda una copia de la versión instalada sin desplegar nada.';
   $('#history-versions').replaceChildren(...(a?.backups.length ? a.backups.map((b) => {
     const w = a.versions?.[b];
-    const back = need('operator', el('button', { textContent: 'Restaurar', disabled: locked || !!a?.user_protected, title: a?.user_protected ? 'Está protegida: quítale la protección para restaurar.' : i.running ? 'Vuelve a esta versión; la actual también se guarda.' : 'Inicia Tomcat para restaurar.' }));
+    const back = need('operator', el('button', { textContent: 'Restaurar', disabled: locked, title: i.running ? 'Vuelve a esta versión; la actual también se guarda.' : 'Inicia Tomcat para restaurar.' }));
     back.onclick = () => { $('#history-dialog').close(); restore(app, b, a.restart); };
     const get = need('operator', el('a', { className: 'button', textContent: 'Descargar', download: '',
       href: `/api/instances/${i.id}/apps/backups/download?app=${encodeURIComponent(app)}&stamp=${encodeURIComponent(b)}` }));
@@ -1433,7 +1382,7 @@ batchForm.addEventListener('submit', async (e) => {
     batchTargets = data.instances;
     $('#batch-war').textContent = `${data.app}: ${versionText(data.war)}, ${data.war.file} (${size(data.war.size)}). Marca dónde desplegarlo y ordénalas: va de arriba abajo.`;
     // Por defecto, las encendidas que ya tienen la app.
-    batchTargets.forEach((t) => { t.pick = t.installed && t.running && !t.protected; });
+    batchTargets.forEach((t) => { t.pick = t.installed && t.running; });
     renderBatchTargets();
     batchStep('pick');
   } catch (err) {
@@ -1449,12 +1398,12 @@ function renderBatchTargets() {
   $('#batch-go').textContent = n ? `Desplegar en ${n} ${n === 1 ? 'instancia' : 'instancias'}` : 'Desplegar';
   $('#batch-go').disabled = n < 2;
   $('#batch-targets').replaceChildren(...batchTargets.map((t, i) => {
-    const pick = el('input', { type: 'checkbox', checked: t.pick, disabled: !t.running || t.protected, ariaLabel: `Desplegar en ${t.name}` });
+    const pick = el('input', { type: 'checkbox', checked: t.pick, disabled: !t.running, ariaLabel: `Desplegar en ${t.name}` });
     pick.onchange = () => { t.pick = pick.checked; renderBatchTargets(); };
     const move = (d) => { const j = i + d; [batchTargets[i], batchTargets[j]] = [batchTargets[j], batchTargets[i]]; renderBatchTargets(); };
     const up = el('button', { type: 'button', className: 'link', textContent: '↑', ariaLabel: `Subir ${t.name}`, disabled: i === 0, onclick: () => move(-1) });
     const down = el('button', { type: 'button', className: 'link', textContent: '↓', ariaLabel: `Bajar ${t.name}`, disabled: i === batchTargets.length - 1, onclick: () => move(1) });
-    const now = t.protected ? 'Protegida aquí: quítale la protección para desplegar.' : !t.running ? 'Tomcat detenido: inícialo para desplegar aquí.' : t.installed ? (t.current ? `Instalada: ${versionText(t.current)}` : 'Instalada, con una versión que el panel no registró.') : 'No tiene la app: se crea.';
+    const now = !t.running ? 'Tomcat detenido: inícialo para desplegar aquí.' : t.installed ? (t.current ? `Instalada: ${versionText(t.current)}` : 'Instalada, con una versión que el panel no registró.') : 'No tiene la app: se crea.';
     return el('tr', { className: t.pick ? '' : 'muted' },
       el('td', {}, pick),
       el('td', {}, el('span', { textContent: t.name }), ...t.warnings.map((w) => el('small', { className: 'warn', textContent: w }))),
@@ -1995,33 +1944,9 @@ async function showAvailable(open = true) {
     return;
   }
   renderVersions();
-  loadArchive();
 }
 $('#versions-more').onclick = () => showAvailable($('#available-box').hidden);
 
-// Versiones anteriores de una rama, del archivo de Apache. Se piden al abrir y al cambiar de rama.
-const archiveForm = $('#archive-form');
-const archiveCache = {};
-async function loadArchive() {
-  const branch = archiveForm.elements.branch.value, pick = archiveForm.elements.version, button = archiveForm.querySelector('button');
-  pick.disabled = button.disabled = true;
-  pick.replaceChildren(el('option', { textContent: 'Consultando…' }));
-  try {
-    archiveCache[branch] ??= await api(`/versions/archive?branch=${encodeURIComponent(branch)}`);
-  } catch (e) {
-    pick.replaceChildren(el('option', { textContent: 'No se pudo consultar' }));
-    toast(e.message);
-    return;
-  }
-  if (archiveForm.elements.branch.value !== branch) return;
-  pick.replaceChildren(...archiveCache[branch].map((v) => el('option', { value: v, textContent: `Tomcat ${v}` })));
-  pick.disabled = button.disabled = archiveCache[branch].length === 0;
-}
-archiveForm.elements.branch.onchange = loadArchive;
-archiveForm.addEventListener('submit', (e) => {
-  e.preventDefault();
-  downloadVersion(archiveForm.elements.version.value);
-});
 
 const downloadVersion = attempt(async (v) => {
   await api(`/versions/${v}`, 'POST');
@@ -2032,86 +1957,6 @@ const removeVersion = attempt(async (v) => {
   if (!(await ask(`¿Borrar Tomcat ${v}?`, ['Se borran sus archivos de la carpeta del panel. Puedes volver a descargarla.'], 'Borrar', 'danger solid'))) return;
   await api(`/versions/${v}`, 'DELETE');
   renderVersions();
-});
-
-// ---------- Plantillas de instancia ----------
-
-const templateForm = $('#template-form');
-
-// «Tomcat 11.0.30 · Memoria 512 MB a 2 GB · Puertos desde 9080»
-function templateSummary(t) {
-  const heap = t.xms && t.xmx ? `${human(t.xms)} a ${human(t.xmx)}` : t.xmx ? `hasta ${human(t.xmx)}` : t.xms ? `desde ${human(t.xms)}` : '';
-  return [
-    t.version && `Tomcat ${t.version}`,
-    heap && `Memoria ${heap}`,
-    (t.http_port || t.shutdown_port) && `Puertos desde ${t.http_port ?? 8080} y ${t.shutdown_port ?? 8005}`,
-    t.java_opts && t.java_opts,
-  ].filter(Boolean).join(' · ') || 'Los valores por defecto.';
-}
-
-function resetTemplateForm() {
-  templateForm.reset();
-  templateForm.elements.id.value = '';
-  templateForm.querySelector('.form-error').textContent = '';
-  $('#template-form-title').textContent = 'Nueva plantilla';
-  $('#template-cancel').hidden = true;
-}
-
-const loadTemplates = attempt(async () => {
-  const [list, { installed }] = await Promise.all([api('/templates'), api('/versions')]);
-  loadJavaHomes();
-  const pick = templateForm.elements.version, before = pick.value;
-  pick.replaceChildren(el('option', { value: '', textContent: 'La que elija quien crea la instancia' }),
-    ...installed.map((v) => el('option', { value: v.version, textContent: `Tomcat ${v.version}` })));
-  pick.value = before;
-  $('#template-rows').replaceChildren(...(list.length ? list.map((t) => el('tr', {},
-    el('td', { textContent: t.name }),
-    el('td', { textContent: t.version ? `Tomcat ${t.version}` : 'A elegir', className: t.version ? '' : 'muted' }),
-    el('td', { textContent: t.xmx ? `${t.xms ? `${human(t.xms)} a ` : 'hasta '}${human(t.xmx)}` : t.xms ? `desde ${human(t.xms)}` : 'Por defecto' }),
-    el('td', { textContent: `${t.http_port ?? 8080} y ${t.shutdown_port ?? 8005}` }),
-    el('td', { className: 'row-actions' },
-      el('button', { textContent: 'Editar', onclick: () => editTemplate(t, installed) }),
-      el('button', { className: 'danger', textContent: 'Borrar', onclick: () => removeTemplate(t) }))))
-    : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Todavía no hay plantillas.' }))]));
-});
-
-function editTemplate(t, installed) {
-  resetTemplateForm();
-  const f = templateForm.elements;
-  if (t.version && !installed.some((v) => v.version === t.version)) {
-    f.version.append(el('option', { value: t.version, textContent: `Tomcat ${t.version} (no descargada)` }));
-  }
-  for (const k of ['id', 'name', 'version', 'java_home', 'java_opts']) f[k].value = t[k] ?? '';
-  for (const k of ['xms', 'xmx', 'http_port', 'shutdown_port']) f[k].value = t[k] ?? '';
-  $('#template-form-title').textContent = `Editar ${t.name}`;
-  $('#template-cancel').hidden = false;
-  f.name.focus();
-}
-$('#template-cancel').onclick = resetTemplateForm;
-
-templateForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const f = templateForm.elements, error = templateForm.querySelector('.form-error');
-  const num = (v) => (v === '' ? null : +v);
-  error.textContent = '';
-  try {
-    await api('/templates', 'POST', {
-      id: f.id.value, name: f.name.value, version: f.version.value, java_home: f.java_home.value, java_opts: f.java_opts.value,
-      xms: num(f.xms.value), xmx: num(f.xmx.value), http_port: num(f.http_port.value), shutdown_port: num(f.shutdown_port.value),
-    });
-    toast(f.id.value ? 'Plantilla guardada.' : 'Plantilla creada.');
-    resetTemplateForm();
-    loadTemplates();
-  } catch (err) {
-    error.textContent = err.message;
-  }
-});
-
-const removeTemplate = attempt(async (t) => {
-  if (!(await ask(`¿Borrar la plantilla ${t.name}?`, ['Las instancias creadas con ella no cambian.'], 'Borrar', 'danger solid'))) return;
-  await api(`/templates/${t.id}`, 'DELETE');
-  if (templateForm.elements.id.value === t.id) resetTemplateForm();
-  loadTemplates();
 });
 
 // ---------- Crear instancia ----------
@@ -2134,7 +1979,6 @@ createForm.elements.version.onchange = () => {
   $('#create-java').textContent = java ? `Necesita Java ${java} o superior.` : '';
 };
 
-let createTemplates = [];
 
 const openCreate = attempt(async (version) => {
   createForm.reset();
@@ -2142,24 +1986,10 @@ const openCreate = attempt(async (version) => {
   createForm.querySelector('.form-error').textContent = '';
   const { installed } = await api('/versions');
   fillCreateVersions(installed);
-  createTemplates = await api('/templates');
-  createForm.elements.template.replaceChildren(el('option', { value: '', textContent: 'Ninguna' }), ...createTemplates.map((t) => el('option', { value: t.id, textContent: t.name })));
-  $('#create-template-row').hidden = createTemplates.length === 0;
-  $('#create-template-info').textContent = '';
   if (typeof version === 'string') { createForm.elements.version.value = version; createForm.elements.version.onchange(); }
   $('#create-dialog').showModal();
 });
 
-// Elegir una plantilla rellena la versión y JAVA_HOME; la memoria y los puertos los pone el servidor.
-createForm.elements.template.onchange = () => {
-  const t = createTemplates.find((x) => x.id === createForm.elements.template.value);
-  $('#create-template-info').textContent = t ? templateSummary(t) : '';
-  if (!t) return;
-  const pick = createForm.elements.version;
-  if (t.version && [...pick.options].some((o) => o.value === t.version)) { pick.value = t.version; pick.onchange(); }
-  else if (t.version) $('#create-template-info').textContent += ` Tomcat ${t.version} no está descargado: elige otra versión.`;
-  createForm.elements.java_home.value = t.java_home;
-};
 $('#create-versions').onclick = async () => { $('#create-dialog').close(); await openConfig('versions'); showAvailable(true); };
 
 createForm.addEventListener('submit', async (e) => {
@@ -2170,7 +2000,7 @@ createForm.addEventListener('submit', async (e) => {
   button.disabled = true;
   button.textContent = 'Creando…';
   try {
-    const body = { name: createForm.elements.name.value, version: createForm.elements.version.value, java_home: createForm.elements.java_home.value, template: createForm.elements.template.value };
+    const body = { name: createForm.elements.name.value, version: createForm.elements.version.value, java_home: createForm.elements.java_home.value };
     const { id, port } = await api('/instances/create', 'POST', body);
     $('#create-dialog').close();
     current = null;
@@ -2738,13 +2568,10 @@ const loadUsers = attempt(async () => {
   users = data;
   const l = data.list;
   const note = $('#users-note');
-  note.hidden = l.writable && !l.unsupported && !l.can_enable;
-  note.className = `notice ${!l.writable || l.unsupported ? 'warn' : 'info'}`;
+  note.hidden = l.writable && !l.unsupported;
+  note.className = 'notice warn';
   if (!l.writable) note.textContent = 'El usuario con el que corre el panel no puede escribir conf/tomcat-users.xml.';
   else if (l.unsupported) note.textContent = `Este Tomcat guarda las claves con hash (${l.unsupported}) y el panel no sabe generarlas. Puedes cambiar roles; las claves se cambian en la pestaña Archivos.`;
-  else if (l.can_enable) note.replaceChildren(
-    el('span', { textContent: 'Las claves están en texto plano: cualquiera que pueda leer tomcat-users.xml las ve. ' }),
-    el('button', { className: 'link', textContent: 'Guardar las claves con hash', onclick: enableHashing }));
   $('#users-hint').textContent = 'Usuarios de conf/tomcat-users.xml. Tomcat los vuelve a leer en unos segundos, sin reiniciar.'
     + (l.hashed && !l.unsupported ? ' Las claves se guardan con hash.' : '');
   $('#user-add').disabled = !l.writable || !!l.unsupported;
@@ -2760,27 +2587,6 @@ const loadUsers = attempt(async () => {
         : el('span', { className: 'muted', textContent: 'Sin roles' })),
       actions);
   }) : [el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'No hay usuarios.' }))]));
-});
-
-const enableHashing = attempt(async () => {
-  const i = selected(), n = users?.list.users.length ?? 0;
-  const yes = await ask('¿Guardar las claves con hash?', [
-    `Las claves de ${n === 1 ? 'el usuario' : `los ${n} usuarios`} de tomcat-users.xml se guardan con PBKDF2 (SHA-512), y server.xml recibe el CredentialHandler para que Tomcat las compare así. Las claves no cambian: cada quien entra con la misma.`,
-    'Desde ahí el panel guarda cada clave nueva con hash. Para verlas en texto plano ya no habrá forma: si alguien olvida la suya, se le pone otra.',
-    i.running ? 'Tomcat está encendido: se reiniciará para leer el cambio. Antes, el panel comprueba que la configuración nueva funcione; si no, deja todo como estaba.'
-      : 'Tomcat está detenido: lo usará al iniciar.',
-  ], 'Guardar con hash', i.running ? 'warning solid' : 'primary');
-  if (!yes) return;
-  await api(`/instances/${i.id}/users/hash`, 'POST');
-  await refresh();
-  // Cuando termine, la lista vuelve a leer el estado de las claves.
-  const id = i.id;
-  const wait = setInterval(() => {
-    const now = instances.find((x) => x.id === id);
-    if (now?.op?.running) return;
-    clearInterval(wait);
-    if (current === id) loadUsers();
-  }, 1000);
 });
 
 const userForm = $('#user-form');
@@ -2957,8 +2763,6 @@ const loadSettings = attempt(async () => {
     if (r.key === 'shutdown' && r.port == null && !r.fixed) { input.placeholder = 'Desactivado'; help = 'Desactivado: Tomcat solo se puede detener forzando el cierre. Escribe un puerto para activarlo.'; }
     if (r.fixed) help = 'Usa una variable: cámbialo en la pestaña Archivos.';
     else if (r.key === 'shutdown' && d.running) { input.disabled = true; help = 'Detén Tomcat para cambiarlo: encendido escucha en este puerto.'; }
-    const cert = d.certs.find((c) => c.port === r.port);
-    if (cert) help = `Certificado${cert.subject ? ` de ${cert.subject}` : ''}${cert.self_signed ? ', autofirmado,' : ''} ${cert.days_left < 0 ? 'vencido el' : 'vence el'} ${cert.expires}${cert.days_left >= 0 ? ` (en ${cert.days_left} ${cert.days_left === 1 ? 'día' : 'días'})` : ''}.`.trim();
     return el('label', { className: 'port-row' }, el('span', { textContent: r.kind }), input, el('small', { textContent: help }));
   }));
   portsForm.querySelector('.primary').disabled = !d.writable;
@@ -3112,28 +2916,12 @@ const loadEnv = attempt(async (id) => {
   d.vars.forEach(addEnvRow);
   if (!d.vars.length) addEnvRow();
   envForm.querySelectorAll('input, button').forEach((b) => { b.disabled = d.service; });
-  envForm.elements.in_conf.checked = d.in_conf;
-  renderEnvRefs(d);
   const warn = [];
   if (d.service) warn.push('Este Tomcat corre como servicio: sus variables de entorno se configuran en el servicio, no en el panel.');
   if (d.overridden.length) warn.push(`bin/setenv también define ${d.overridden.join(', ')}: al iniciar, gana el valor de setenv.`);
-  const used = d.references.filter((r) => !r.default);
-  if (used.length && !d.in_conf) warn.push(`Los archivos de conf/ usan ${used.map((r) => '${' + r.name + '}').join(', ')}, pero Tomcat no los reemplaza: marca «Usarlas también en los archivos de conf/».`);
   $('#env-warn').hidden = !warn.length;
   $('#env-warn').textContent = warn.join(' ');
 });
-
-// Qué ${NOMBRE} usan los archivos de conf/ y si cada uno tiene su variable.
-function renderEnvRefs(d) {
-  const box = $('#env-refs');
-  box.hidden = !d.references.length;
-  if (!d.references.length) return;
-  box.replaceChildren(el('p', { className: 'hint', textContent: 'Usadas en los archivos de conf/:' }), el('ul', {}, ...d.references.map((r) => {
-    const state = r.defined ? 'definida' : r.default ? 'sin variable: usa su valor por defecto' : 'falta: Tomcat dejará el texto tal cual';
-    return el('li', { className: r.defined || r.default ? '' : 'missing' },
-      el('code', { textContent: `\${${r.name}}` }), ` · ${state} · `, el('span', { className: 'muted', textContent: r.files.join(', ') }));
-  })));
-}
 
 function addEnvRow(v = {}) {
   const saved = v.secret && v.name;  // un secreto guardado: su valor no está en el navegador
@@ -3193,7 +2981,7 @@ envForm.addEventListener('submit', async (e) => {
     return { name: name.value, original: row.original, value: value.value, secret: secret.checked };
   });
   try {
-    const r = await api(`/instances/${current}/env`, 'PUT', { vars, in_conf: envForm.elements.in_conf.checked });
+    const r = await api(`/instances/${current}/env`, 'PUT', { vars });
     await loadEnv(current);
     if (!r.changed) { toast('No había cambios.'); return; }
     settingsSaved(r, 'Variables de entorno guardadas.');
@@ -3441,15 +3229,14 @@ const DOLLAR = '\\$\\{[^}\\n]*\\}';
 const strWith = (vars) => (s) => `<span class="t-str">${lex(s, [[vars, 'var']])}</span>`;
 const xmlTag = (t) => lex(t, [['</?[\\w:.-]+', 'tag'], ['[\\w:.-]+(?=\\s*=)', 'attr'], ['"[^"]*"|\'[^\']*\'', strWith(DOLLAR)], ['/?>', 'tag']]);
 
-// .properties e .ini van por líneas: una línea que termina en \ sigue en la siguiente.
-function keyValue(src, ini) {
+// .properties va por líneas: una línea que termina en \ sigue en la siguiente.
+function properties(src) {
   let more = false;
   const value = (v) => lex(v, [[DOLLAR, 'var']]);
   const continues = (line) => /(?:^|[^\\])(?:\\\\)*\\$/.test(line);
   return src.split('\n').map((line) => {
     if (more) { more = continues(line); return value(line); }
-    if ((ini ? /^\s*[;#]/ : /^\s*[#!]/).test(line)) return tok('com', line);
-    if (ini && /^\s*\[.*\]\s*$/.test(line)) return tok('tag', line);
+    if (/^\s*[#!]/.test(line)) return tok('com', line);
     const m = line.match(/^(\s*)((?:\\.|[^\s=:\\])+)(\s*[=:]?\s*)(.*)$/);
     if (!m) return escHtml(line);
     more = continues(line);
@@ -3465,8 +3252,7 @@ const SYNTAX = {
     ['</?[\\w:.-]+(?:[^<>"\']|"[^"]*"|\'[^\']*\')*>', xmlTag],
     ['&[\\w#]+;', 'ent'],
   ]),
-  properties: (s) => keyValue(s, false),
-  ini: (s) => keyValue(s, true),
+  properties,
   sh: (s) => lex(s, [
     ['(?:^|(?<=\\s))#.*', 'com'],
     ['"(?:\\\\.|[^"\\\\])*"', strWith(`${DOLLAR}|\\$\\w+`)],
@@ -3488,25 +3274,10 @@ const SYNTAX = {
     ['\\b(?:grant|permission|codeBase|signedBy|principal|keystore)\\b', 'kw'],
     ['\\b[\\w.]+Permission\\b', 'tag'],
   ]),
-  json: (s) => lex(s, [
-    ['"(?:\\\\.|[^"\\\\])*"(?=\\s*:)', 'key'],
-    ['"(?:\\\\.|[^"\\\\])*"', 'str'],
-    ['-?\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b', 'num'],
-    ['\\b(?:true|false|null)\\b', 'kw'],
-  ]),
-  yaml: (s) => lex(s, [
-    ['(?:^|(?<=\\s))#.*', 'com'],
-    ['^(?:---|\\.\\.\\.)$', 'meta'],
-    ['^[ \\t]*(?:-[ \\t]+)?[^\\s#:\'"-][^:#\\n]*(?=:(?:\\s|$))', 'key'],
-    ['"(?:\\\\.|[^"\\\\])*"|\'[^\'\\n]*\'', 'str'],
-    [DOLLAR, 'var'],
-    ['\\b(?:true|false|null|yes|no)\\b', 'kw'],
-    ['-?\\b\\d+(?:\\.\\d+)?\\b', 'num'],
-  ]),
 };
 function syntaxOf(path = '') {
   const ext = path.split('.').pop().toLowerCase();
-  return { xsd: 'xml', yml: 'yaml', conf: 'ini' }[ext] ?? (SYNTAX[ext] ? ext : null);
+  return { xsd: 'xml' }[ext] ?? (SYNTAX[ext] ? ext : null);
 }
 
 const hl = $('#conf-hl');

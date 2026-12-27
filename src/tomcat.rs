@@ -51,12 +51,6 @@ pub struct Instance {
     /// Variables de entorno y secretos que el panel pasa a Tomcat al iniciarlo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<crate::envvars::EnvVar>,
-    /// Tomcat reemplaza ${NOMBRE} en server.xml y los context.xml por estas variables.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub env_in_conf: bool,
-    /// Apps protegidas a pedido en esta instancia (además de manager y host-manager).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub protected_apps: Vec<String>,
     /// Si se cae sin que nadie lo pida, el panel lo vuelve a iniciar.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_restart: bool,
@@ -147,8 +141,6 @@ impl Instance {
     pub fn server_xml(&self) -> Result<ServerXml, String> {
         let path = self.base_dir().join("conf").join("server.xml");
         let text = fs::read_to_string(&path).map_err(|e| format!("No pude leer {}: {e}", path.display()))?;
-        // Con las variables en conf/, Tomcat lee ${NOMBRE}: el panel también, para saber sus puertos.
-        let text = if self.env_in_conf { crate::envvars::expand(&text, &self.env) } else { text };
         parse_server_xml(&text, &self.base_dir()).map_err(|e| format!("{} no es válido: {e}", path.display()))
     }
 
@@ -185,12 +177,8 @@ impl Instance {
         if !self.java_home.is_empty() {
             cmd.env("JAVA_HOME", &self.java_home).env_remove("JRE_HOME");
         }
-        let mut opts = self.java_opts.clone();
-        if self.env_in_conf {
-            opts = format!("{opts} -D{}", crate::envvars::PROPERTY_SOURCE).trim().to_string();
-        }
-        if !opts.is_empty() {
-            cmd.env("CATALINA_OPTS", opts);
+        if !self.java_opts.is_empty() {
+            cmd.env("CATALINA_OPTS", &self.java_opts);
         }
         for v in &self.env {
             cmd.env(&v.name, &v.value);
