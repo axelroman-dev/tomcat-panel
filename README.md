@@ -1,6 +1,6 @@
 # Tomcat Panel
 
-Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o Windows. Es un solo ejecutable de unos 6 MB: la interfaz va incluida y no necesita base de datos ni internet.
+Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o Windows. Es un solo ejecutable de unos 12 MB: la interfaz va incluida y no necesita base de datos ni internet.
 
 - **Instancias:** registra los Tomcat que ya tienes o crea instancias nuevas desde Tomcat 9, 10.1 y 11, con puertos libres. Inicia, detiene y reinicia, y cambia una instancia de versión conservando su configuración.
 - **Apps:** despliega un WAR sin reiniciar Tomcat, con respaldo y vuelta atrás automática si no arranca. Recarga, detiene o quita una sola app y mira sus sesiones.
@@ -13,11 +13,34 @@ Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o W
 
 Es de uso libre, también en empresas, pero no se puede vender: mira [Licencia](#licencia).
 
-Los scripts de [Compilar](#ejecutables-para-linux-y-windows-desde-linux) dejan los ejecutables en `dist/`. Para un servidor Linux usa el estático (`tomcat-panel-VERSIÓN-linux-x86_64-musl`), que corre en cualquier distribución, también las antiguas. El normal (`…-linux-x86_64`) solo corre con la glibc del equipo donde se compiló o una más nueva.
+## Instalar
+
+Descarga el ejecutable de la última versión en [Releases](https://github.com/axelroman-dev/tomcat-panel/releases):
+
+| Archivo | Para |
+|---|---|
+| `tomcat-panel-VERSIÓN-linux-x86_64-musl` | Servidores Linux. Es estático: corre en cualquier distribución de 64 bits, también las antiguas. El recomendado |
+| `tomcat-panel-VERSIÓN-linux-x86_64` | Linux con una glibc reciente |
+| `tomcat-panel-VERSIÓN-windows-x86_64.exe` | Windows de 64 bits. No pide instalar nada más |
+| `SHA256SUMS.txt` | Las sumas SHA-256, para comprobar que la descarga llegó entera |
+
+En Linux:
+
+```
+curl -LO https://github.com/axelroman-dev/tomcat-panel/releases/download/v0.1.0/tomcat-panel-0.1.0-linux-x86_64-musl
+sha256sum -c --ignore-missing SHA256SUMS.txt   # opcional, con SHA256SUMS.txt descargado al lado
+chmod +x tomcat-panel-0.1.0-linux-x86_64-musl
+sudo mv tomcat-panel-0.1.0-linux-x86_64-musl /usr/local/bin/tomcat-panel
+tomcat-panel --data /opt/tomcat-panel
+```
+
+En Windows, copia el `.exe` a una carpeta, por ejemplo `C:\tomcat-panel`, y ejecútalo desde una terminal en esa carpeta.
+
+La primera vez muestra en la terminal la contraseña del usuario `admin`. Abre http://127.0.0.1:9090 en el mismo servidor, o por un túnel SSH desde tu equipo (ver [Acceso desde otro equipo](#acceso-desde-otro-equipo)). Ejecútalo con el mismo usuario que ejecuta Tomcat, y para que arranque con el equipo, mira [Dejarlo como servicio](#dejarlo-como-servicio).
 
 ## Compilar
 
-Necesitas [Rust](https://rustup.rs). En Windows, el instalador también pide las Build Tools de Visual Studio.
+Para compilarlo tú mismo necesitas [Rust](https://rustup.rs). En Windows, el instalador también pide las Build Tools de Visual Studio.
 
 ```
 cargo build --release
@@ -52,6 +75,17 @@ sudo apt install gcc-mingw-w64-x86-64 musl-tools                             # D
 ### Desde Windows
 
 `scripts\build.ps1` hace lo mismo en PowerShell 7 (`pwsh`), con las mismas opciones (`-l`, `-m`, `-w`, `-a`, `-t`, `-c`, `-s`, `-o`, o sus nombres largos `-Linux`, `-Musl`, …). Sin opciones compila solo Windows. `-d` (`-Doctor`) solo revisa qué está instalado y qué falta. El de Windows se compila con MSVC y la CRT estática (hacen falta las herramientas de C++ de Visual Studio); los de Linux, con [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (`winget install zig.zig` y `cargo install --locked cargo-zigbuild`). Si hay WSL, prueba que los de Linux arranquen.
+
+### Publicar una versión
+
+`.github/workflows/release.yml` publica sola cada versión en GitHub. Sube la versión en `Cargo.toml` (y `Cargo.lock` con `cargo build`), haz el commit y crea el tag con el mismo número:
+
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions revisa que el tag coincida con `Cargo.toml`, corre las pruebas, compila los tres ejecutables (Linux, Linux estático y Windows), arranca cada uno con `--help` y crea el release con los archivos, `SHA256SUMS.txt` y las notas generadas desde los commits. Las versiones `0.x` y las que llevan guion (`v1.0.0-rc1`) salen como *prerelease*. Si algo falla, no se publica nada: borra el tag (`git push origin :v0.1.0` y `git tag -d v0.1.0`), corrige y vuelve a crearlo.
 
 ## Usar
 

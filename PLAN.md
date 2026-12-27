@@ -7,7 +7,7 @@ Actualizado: 2026-12-27
 La versión 0.1 ya funciona: un panel web para administrar uno o varios Tomcat en el mismo servidor, Linux o Windows. El objetivo es una plataforma para Tomcat, al estilo de Coolify o Jenkins: instalar versiones, crear instancias, desplegar y administrar apps desde un solo lugar. Ya descarga Tomcat, crea instancias y edita sus archivos de configuración. Ya hay formularios para los usuarios de Tomcat, los puertos, la memoria y las variables de entorno con secretos, y las apps se despliegan sin reiniciar Tomcat.
 
 - **Tecnología:** Rust con Axum y Tokio. Se eligió Rust por el bajo uso de memoria.
-- **Entrega:** un solo ejecutable de unos 6 MB que incluye la interfaz web.
+- **Entrega:** un solo ejecutable de unos 12 MB que incluye la interfaz web.
 - **Control de Tomcat:** con `catalina.sh` o `catalina.bat`, o con el servicio del sistema si ya está instalado así.
 - **Acceso:** escucha en `127.0.0.1:9090` y pide contraseña.
 

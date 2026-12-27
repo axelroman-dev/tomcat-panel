@@ -1,0 +1,113 @@
+# Publica una versión: al subir un tag vX.Y.Z, corre las pruebas, compila los ejecutables de
+# Linux (normal y estático) y Windows, y los adjunta a un release de GitHub con sus sumas SHA-256.
+# Las versiones 0.x y las que llevan guion (v1.0.0-rc1) salen marcadas como prerelease.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Pruebas y versión
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: El tag coincide con Cargo.toml
+        id: version
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$version" != "$tag" ]; then
+            echo "::error::El tag es v$tag pero Cargo.toml dice $version. Cambia la versión en Cargo.toml o el tag."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Pruebas
+        run: cargo test --locked
+
+  build:
+    name: Compilar ${{ matrix.name }}
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            suffix: linux-x86_64
+          - name: Linux estático
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            suffix: linux-x86_64-musl
+          - name: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: windows-x86_64.exe
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Destino de Rust
+        run: rustup target add ${{ matrix.target }}
+      - name: Compilador de musl
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Compilar
+        shell: bash
+        run: |
+          if [ "${{ matrix.target }}" = x86_64-unknown-linux-musl ]; then export CC_x86_64_unknown_linux_musl=musl-gcc; fi
+          # En Windows, la biblioteca de C va dentro del .exe: así no pide instalar el
+          # Visual C++ Redistributable en el servidor.
+          if [ "${{ matrix.target }}" = x86_64-pc-windows-msvc ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+          cargo build --release --locked --target ${{ matrix.target }}
+          mkdir -p out
+          exe=tomcat-panel; [ "${{ matrix.target }}" = x86_64-pc-windows-msvc ] && exe=tomcat-panel.exe
+          cp "target/${{ matrix.target }}/release/$exe" "out/tomcat-panel-$VERSION-${{ matrix.suffix }}"
+      - name: Revisar el ejecutable
+        shell: bash
+        run: |
+          f="out/tomcat-panel-$VERSION-${{ matrix.suffix }}"
+          case "${{ matrix.target }}" in
+            x86_64-unknown-linux-musl)
+              file -b "$f" | grep -qE "statically linked|static-pie linked" || { echo "::error::El de musl no quedó estático."; exit 1; } ;;
+          esac
+          "$f" --help > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.suffix }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Publicar el release
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Sumas SHA-256
+        run: cd out && sha256sum tomcat-panel-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Crear el release
+        run: |
+          pre=""
+          case "$VERSION" in 0.*|*-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" out/* --title "Tomcat Panel $VERSION" --generate-notes --verify-tag $pre
