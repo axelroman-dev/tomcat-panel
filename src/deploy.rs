@@ -13,7 +13,9 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-const KEEP_BACKUPS: usize = 5;
+/// Respaldos por app si la instancia no dice otra cosa.
+pub const KEEP_BACKUPS: usize = 5;
+const MANUAL: &str = "Respaldo manual";
 const KEEP_HISTORY: usize = 200;
 
 /// Qué se despliega: lo que se sabe del WAR.
@@ -75,7 +77,8 @@ pub fn current(inst: &Instance, app: &str) -> Option<Entry> {
         if e.action == "Quitar" {
             return None;
         }
-        if e.result != "error" {
+        // Un respaldo manual no cambia lo instalado.
+        if e.result != "error" && e.action != MANUAL {
             return Some(e);
         }
     }
@@ -117,6 +120,8 @@ pub struct App {
     pub current: Option<WarInfo>,
     /// Qué versión guarda cada respaldo.
     pub versions: std::collections::HashMap<String, WarInfo>,
+    /// Lo que ocupa cada respaldo, por marca.
+    pub sizes: std::collections::HashMap<String, u64>,
     /// Estado según el Manager ("running", "stopped"); lo completa quien tenga acceso.
     pub state: Option<String>,
 }
@@ -148,6 +153,166 @@ fn valid_stamp(s: &str) -> bool {
 fn backups_dir(inst: &Instance, app: &str) -> PathBuf {
     // Dentro de CATALINA_BASE: al estar en el mismo disco, mover es inmediato.
     inst.base_dir().join("panel-backups").join(app)
+}
+
+/// Cuántos respaldos se guardan por app en esta instancia.
+pub fn keep(inst: &Instance) -> usize {
+    inst.keep_backups.map_or(KEEP_BACKUPS, |n| n.max(1) as usize)
+}
+
+/// Lo que ocupa una carpeta, con todo lo que tiene adentro.
+fn dir_size(path: &Path) -> u64 {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => fs::read_dir(path).into_iter().flatten().flatten().map(|e| dir_size(&e.path())).sum(),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }
+}
+
+/// Cada respaldo de una app con lo que ocupa, del más nuevo al más viejo.
+pub fn backup_sizes(inst: &Instance, app: &str) -> Vec<(String, u64)> {
+    list_backups(inst, app).into_iter().map(|s| (s.clone(), dir_size(&backups_dir(inst, app).join(&s)))).collect()
+}
+
+/// Respaldos por app de la instancia: (app, cantidad, bytes).
+pub fn backup_usage(inst: &Instance) -> Vec<(String, usize, u64)> {
+    let root = inst.base_dir().join("panel-backups");
+    let mut out: Vec<(String, usize, u64)> = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| valid_app(n))
+        .map(|n| {
+            let sizes = backup_sizes(inst, &n);
+            (n, sizes.len(), sizes.iter().map(|s| s.1).sum())
+        })
+        .filter(|r| r.1 > 0)
+        .collect();
+    out.sort_by_key(|r| std::cmp::Reverse(r.2));
+    out
+}
+
+/// Borra los respaldos que pasan del límite. Devuelve cuántos borró y cuánto liberó.
+pub fn prune(inst: &Instance, app: &str) -> (usize, u64) {
+    let (mut count, mut bytes) = (0, 0);
+    for old in list_backups(inst, app).into_iter().skip(keep(inst)) {
+        let dir = backups_dir(inst, app).join(&old);
+        let size = dir_size(&dir);
+        if fs::remove_dir_all(&dir).is_ok() {
+            count += 1;
+            bytes += size;
+        }
+    }
+    (count, bytes)
+}
+
+/// Borra un respaldo. Si era el último de una app quitada, la app sale de la lista.
+pub fn delete_backup(inst: &Instance, app: &str, stamp: &str) -> Result<u64, String> {
+    if !valid_stamp(stamp) {
+        return Err("Respaldo no válido.".into());
+    }
+    let dir = backups_dir(inst, app).join(stamp);
+    if !dir.is_dir() {
+        return Err("Ese respaldo ya no existe.".into());
+    }
+    let size = dir_size(&dir);
+    fs::remove_dir_all(&dir).map_err(|e| format!("No pude borrar el respaldo: {e}"))?;
+    Ok(size)
+}
+
+/// Copia la versión instalada a un respaldo nuevo, sin tocar la app. Devuelve su marca.
+pub fn backup_now(inst: &Instance, app: &str) -> Result<String, String> {
+    let app_base = inst.server_xml()?.app_base;
+    let (war, dir) = (app_base.join(format!("{app}.war")), app_base.join(app));
+    if !war.is_file() && !dir.is_dir() {
+        return Err(format!("La app {app} no está instalada: no hay nada que respaldar."));
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let backup = backups_dir(inst, app).join(&stamp);
+    fs::create_dir_all(&backup).map_err(|e| format!("No pude crear el respaldo: {e}"))?;
+    // Lo que el panel sabe de la versión instalada; si no la desplegó él, se lee del WAR.
+    let known = current(inst, app).or_else(|| {
+        let (_, info) = describe_war(&war, &format!("{app}.war"), None).ok()?;
+        Some(Entry { id: stamp.clone(), action: "Encontrada".into(), war: info, mode: String::new(), result: "ok".into(), detail: String::new(), user: String::new() })
+    });
+    if let Some(text) = known.as_ref().and_then(|e| serde_json::to_string(e).ok()) {
+        let _ = fs::write(backup.join("version.json"), text);
+    }
+    // Con el WAR alcanza: Tomcat vuelve a armar la carpeta al restaurarlo.
+    let copied = if war.is_file() {
+        fs::copy(&war, backup.join(format!("{app}.war"))).map(|_| ())
+    } else {
+        copy_dir(&dir, &backup.join(app))
+    };
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(&backup);
+        return Err(format!("No pude copiar la app al respaldo: {e}"));
+    }
+    prune(inst, app);
+    let war_info = known.map(|e| e.war).unwrap_or_default();
+    record(inst, app, &Entry { id: stamp.clone(), action: MANUAL.into(), war: war_info, mode: String::new(), result: "ok".into(), detail: format!("Respaldo {stamp}"), user: crate::current_user() });
+    Ok(stamp)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else if e.file_type()?.is_file() {
+            fs::copy(e.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// El WAR de un respaldo para descargarlo. Si el respaldo solo tiene la carpeta, la
+/// empaqueta en un WAR temporal: (ruta, es temporal).
+pub fn backup_war(inst: &Instance, app: &str, stamp: &str, temp_dir: &Path) -> Result<(PathBuf, bool), String> {
+    if !valid_stamp(stamp) {
+        return Err("Respaldo no válido.".into());
+    }
+    let dir = backups_dir(inst, app).join(stamp);
+    let war = dir.join(format!("{app}.war"));
+    if war.is_file() {
+        return Ok((war, false));
+    }
+    let folder = dir.join(app);
+    if !folder.is_dir() {
+        return Err("Ese respaldo ya no existe.".into());
+    }
+    fs::create_dir_all(temp_dir).map_err(|e| e.to_string())?;
+    let out = temp_dir.join(format!("{}.war", crate::random(16)));
+    let file = fs::File::create(&out).map_err(|e| format!("No pude armar el WAR: {e}"))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let result = (|| -> Result<(), String> {
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let mut stack = vec![folder.clone()];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() {
+                let path = e.path();
+                let name = path.strip_prefix(&folder).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+                if path.is_dir() {
+                    zip.add_directory(format!("{name}/"), options).map_err(|e| e.to_string())?;
+                    stack.push(path);
+                } else {
+                    zip.start_file(name, options).map_err(|e| e.to_string())?;
+                    let mut f = fs::File::open(&path).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&out);
+        return Err(format!("No pude armar el WAR: {e}"));
+    }
+    Ok((out, true))
 }
 
 fn list_backups(inst: &Instance, app: &str) -> Vec<String> {
@@ -201,6 +366,7 @@ pub fn list_apps(inst: &Instance) -> Result<Vec<App>, String> {
                 restart: hot_blocker(inst, &xml, &name, &Source::War(PathBuf::new())),
                 current: present.contains(&name).then(|| current(inst, &name).map(|e| e.war)).flatten(),
                 versions: list_backups(inst, &name).into_iter().filter_map(|s| Some((s.clone(), backup_info(inst, &name, &s)?))).collect(),
+                sizes: backup_sizes(inst, &name).into_iter().collect(),
                 state: None,
                 name,
             }
@@ -361,7 +527,7 @@ pub async fn remove(inst: &Instance, app: &str, forever: bool) -> Result<Option<
             return Err(format!("{e}. La app no se quitó."));
         }
     }
-    for old in list_backups(inst, app).into_iter().skip(KEEP_BACKUPS) {
+    for old in list_backups(inst, app).into_iter().skip(keep(inst)) {
         let _ = fs::remove_dir_all(backups_dir(inst, app).join(old));
     }
     let war = current(inst, app).map(|e| e.war).unwrap_or_default();
@@ -515,7 +681,7 @@ async fn hot(inst: &Instance, rep: &Reporter, app: &str, source: &Source, xml: &
             if let Source::Backup(old) = source {
                 let _ = fs::remove_dir_all(root.join(old));
             }
-            for old in list_backups(inst, app).into_iter().skip(KEEP_BACKUPS) {
+            for old in list_backups(inst, app).into_iter().skip(keep(inst)) {
                 let _ = fs::remove_dir_all(root.join(old));
             }
             Ok(health)
@@ -637,7 +803,7 @@ async fn install_inner(inst: &Instance, rep: &Reporter, app: &str, source: Sourc
         }
         return Err(format!("{e}. Se conservó la versión anterior."));
     }
-    for old in list_backups(inst, app).into_iter().skip(KEEP_BACKUPS) {
+    for old in list_backups(inst, app).into_iter().skip(keep(inst)) {
         let _ = fs::remove_dir_all(root.join(old));
     }
 

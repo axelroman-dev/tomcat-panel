@@ -479,7 +479,7 @@ document.querySelectorAll('[name=theme]').forEach((r) => (r.onchange = () => app
 let view = 'home';        // 'home', 'instances' o 'config'
 let before = 'home';      // a dónde vuelve «Volver» desde Configuración
 let section = 'general';
-const SECTIONS = ['general', 'accounts', 'versions', 'audit'];
+const SECTIONS = ['general', 'accounts', 'versions', 'audit', 'alerts', 'transfer'];
 const sectionAllowed = (name) => {
   const need = document.querySelector(`[data-section=${name}]`)?.dataset.need;
   return SECTIONS.includes(name) && (!need || can(need));
@@ -680,6 +680,7 @@ function showSection(name) {
   if (name === 'versions') openVersions();
   if (name === 'audit') loadAudit();
   if (name === 'alerts') loadAlerts();
+  if (name === 'transfer') resetImport();
 }
 
 // ---------- Alertas ----------
@@ -1226,13 +1227,33 @@ const openHistory = attempt(async (app) => {
     ? `Instalada: ${versionText(a.current)}, archivo ${a.current.file}.`
     : 'El panel todavía no tiene registrada la versión instalada: se anota desde el próximo despliegue.';
   const locked = !i.running || !!i.op?.running;
+  const keep = i.config.keep_backups ?? 5;
+  const total = (a?.backups ?? []).reduce((n, b) => n + (a.sizes?.[b] ?? 0), 0);
+  $('#history-keep').textContent = `Se guardan las últimas ${keep}${a?.backups.length ? `; estas ocupan ${size(total)}` : ''}. Volver a una reemplaza la actual, que también se guarda. Cuántas se guardan se cambia en Ajustes.`;
+  const now = $('#history-backup');
+  now.disabled = !a || a.removed || !!i.op?.running;
+  now.title = a?.removed ? 'La app está quitada: no hay versión instalada que respaldar.' : 'Guarda una copia de la versión instalada sin desplegar nada.';
   $('#history-versions').replaceChildren(...(a?.backups.length ? a.backups.map((b) => {
     const w = a.versions?.[b];
-    const back = need('operator', el('button', { textContent: 'Volver a esta versión', disabled: locked, title: i.running ? '' : 'Inicia Tomcat para restaurar.' }));
+    const back = need('operator', el('button', { textContent: 'Restaurar', disabled: locked, title: i.running ? 'Vuelve a esta versión; la actual también se guarda.' : 'Inicia Tomcat para restaurar.' }));
     back.onclick = () => { $('#history-dialog').close(); restore(app, b, a.restart); };
-    return el('tr', {}, el('td', { textContent: versionText(w) }), el('td', { textContent: w?.file ?? '—' }),
-      el('td', { textContent: stampDate(b) }), el('td', { className: 'row-actions' }, back));
-  }) : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Todavía no hay versiones guardadas: se guarda una cada vez que despliegas encima.' }))]));
+    const get = need('operator', el('a', { className: 'button', textContent: 'Descargar', download: '',
+      href: `/api/instances/${i.id}/apps/backups/download?app=${encodeURIComponent(app)}&stamp=${encodeURIComponent(b)}` }));
+    const drop = need('admin', el('button', { className: 'danger', textContent: 'Borrar', disabled: !!i.op?.running }));
+    drop.onclick = attempt(async () => {
+      const last = a.removed && a.backups.length === 1;
+      const lines = [`Se borra el respaldo del ${stampDate(b)} (${versionText(w)}, ${size(a.sizes?.[b] ?? 0)}). No se podrá volver a esa versión.`];
+      if (last) lines.push(el('p', { className: 'notice warn', textContent: 'Es el último respaldo de una app quitada: la app desaparece de Quitadas.' }));
+      if (!(await ask('¿Borrar este respaldo?', lines, 'Borrar', 'danger solid'))) return;
+      await api(`/instances/${i.id}/apps/backups?app=${encodeURIComponent(app)}&stamp=${encodeURIComponent(b)}`, 'DELETE');
+      toast('Respaldo borrado.');
+      await loadApps(i.id);
+      if (last) $('#history-dialog').close(); else openHistory(app);
+    });
+    return el('tr', {}, el('td', {}, el('span', { textContent: versionText(w) }), w?.file ? el('small', { textContent: w.file }) : null),
+      el('td', { textContent: stampDate(b) }), el('td', { className: 'num', textContent: size(a.sizes?.[b] ?? 0) }),
+      el('td', { className: 'row-actions' }, back, get, drop));
+  }) : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Todavía no hay versiones guardadas: se guarda una cada vez que despliegas encima, o con «Respaldar ahora».' }))]));
   const names = { ok: 'Bien', warn: 'Con aviso', error: 'Falló' };
   $('#history-rows').replaceChildren(...(rows.length ? rows.map((r) => el('tr', {},
     el('td', {}, stampDate(r.id), r.user ? el('small', { textContent: r.user }) : null),
@@ -1243,6 +1264,104 @@ const openHistory = attempt(async (app) => {
     : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Sin despliegues registrados todavía.' }))]));
   if (!$('#history-dialog').open) $('#history-dialog').showModal();
 });
+
+$('#history-backup').onclick = attempt(async () => {
+  const i = selected(), app = historyApp;
+  const b = $('#history-backup');
+  b.disabled = true;
+  try {
+    await api(`/instances/${i.id}/apps/backups/now?app=${encodeURIComponent(app)}`, 'POST');
+    toast(`Respaldo de ${app} guardado.`);
+    await loadApps(i.id);
+    openHistory(app);
+  } finally { b.disabled = false; }
+});
+
+// ---------- Exportar e importar la configuración ----------
+
+const exportForm = $('#export-form'), importForm = $('#import-form');
+exportForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = exportForm.querySelector('.form-error');
+  error.textContent = '';
+  const f = exportForm.elements;
+  if (f.passphrase.value !== f.again.value) { error.textContent = 'Las dos frases no coinciden.'; return; }
+  const send = async (retried) => {
+    const res = await fetch('/api/panel/export', { method: 'POST', headers: { 'x-panel': '1', 'content-type': 'application/json' }, body: JSON.stringify({ passphrase: f.passphrase.value }) });
+    if (res.status === 403 && !retried) {
+      const data = await res.clone().json().catch(() => ({}));
+      if (data.reauth) {
+        if (!(await reauth())) return null;
+        return send(true);
+      }
+    }
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Error ${res.status}`);
+    return res;
+  };
+  try {
+    const res = await send(false);
+    if (!res) return;
+    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || 'tomcat-panel.json';
+    const url = URL.createObjectURL(await res.blob());
+    const a = el('a', { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    exportForm.reset();
+    toast(`Se descargó ${name}. Guarda la frase en otro lado: sin ella no se puede importar.`);
+  } catch (err) {
+    error.textContent = err.message;
+  }
+});
+
+function resetImport() {
+  $('#import-preview').hidden = true;
+  $('#import-apply').hidden = true;
+  $('#import-check').hidden = false;
+  importForm.querySelector('.form-error').textContent = '';
+}
+importForm.elements.file.onchange = resetImport;
+importForm.elements.passphrase.oninput = resetImport;
+const importBody = async (apply) => ({ text: await importForm.elements.file.files[0].text(), passphrase: importForm.elements.passphrase.value, apply });
+importForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = importForm.querySelector('.form-error');
+  error.textContent = '';
+  try {
+    const d = await api('/panel/import', 'POST', await importBody(false));
+    const missing = d.instances.filter((x) => !x.exists);
+    const box = $('#import-preview');
+    box.replaceChildren(...[
+      el('p', { textContent: `Exportado el ${d.created} en ${d.host || 'otro servidor'}${d.panel_version ? `, con la versión ${d.panel_version} del panel` : ''}.` }),
+      el('div', { className: 'table-wrap' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', { textContent: 'Instancia' }), el('th', { textContent: 'Carpeta' }))),
+        el('tbody', {}, ...(d.instances.length ? d.instances.map((x) => el('tr', {}, el('td', { textContent: x.name }),
+          el('td', {}, el('code', { textContent: x.folder }), x.exists ? null : el('small', { className: 'error', textContent: 'No existe en este servidor' }))))
+          : [el('tr', {}, el('td', { colSpan: 2, className: 'muted', textContent: 'Sin instancias.' }))])))),
+      el('p', { textContent: `Usuarios: ${d.users.map((u) => `${u.username} (${u.role})`).join(', ')}.` }),
+      el('p', { textContent: `Alertas por correo: ${d.alerts ? 'activadas' : 'desactivadas'}.` }),
+      missing.length ? el('p', { className: 'notice warn', textContent: `${missing.length === 1 ? 'Una carpeta no existe' : `${missing.length} carpetas no existen`} en este servidor. Cópialas a la misma ruta antes de encender esas instancias, o quítalas después de importar.` }) : null,
+      el('p', { className: 'notice warn', textContent: 'Se reemplazan todas las instancias, usuarios y alertas de este panel. Se cierran las sesiones abiertas de los demás: entran de nuevo con la contraseña que tenían en el archivo.' })].filter(Boolean));
+    box.hidden = false;
+    $('#import-check').hidden = true;
+    $('#import-apply').hidden = false;
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
+});
+$('#import-apply').onclick = async () => {
+  const error = importForm.querySelector('.form-error');
+  error.textContent = '';
+  if (!(await ask('¿Reemplazar la configuración de este panel?', ['Se reemplazan instancias, usuarios del panel y alertas por las del archivo. Conviene exportar la actual antes, por si necesitas volver.'], 'Importar y reemplazar', 'danger solid'))) return;
+  try {
+    await api('/panel/import', 'POST', await importBody(true));
+    toast('Configuración importada.');
+    setTimeout(() => location.reload(), 1200);
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
+};
 
 const reloadApp = attempt(async (app) => {
   const i = selected();
@@ -2040,6 +2159,37 @@ recoveryForm.addEventListener('submit', async (e) => {
   }
 });
 
+const backupsForm = $('#backups-form');
+let backupsData = null;
+const loadBackups = attempt(async (id) => {
+  const d = await api(`/instances/${id}/backups`);
+  if (id !== current) return;
+  backupsData = d;
+  backupsForm.elements.keep.value = d.keep;
+  backupsForm.querySelector('.form-error').textContent = '';
+  const rows = d.apps.map((r) => el('tr', {}, el('td', { textContent: r.app }), el('td', { className: 'num', textContent: r.count }), el('td', { className: 'num', textContent: size(r.bytes) })));
+  if (d.apps.length > 1) rows.push(el('tr', { className: 'total' }, el('td', { textContent: 'Total' }), el('td', { className: 'num', textContent: d.apps.reduce((n, r) => n + r.count, 0) }), el('td', { className: 'num', textContent: size(d.total) })));
+  $('#backups-rows').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'Todavía no hay respaldos.' }))]));
+  backupsForm.querySelector('.primary').disabled = !can('admin');
+  backupsForm.elements.keep.disabled = !can('admin');
+});
+backupsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = backupsForm.querySelector('.form-error');
+  error.textContent = '';
+  const keep = Number(backupsForm.elements.keep.value);
+  const extra = (backupsData?.apps ?? []).reduce((n, r) => n + Math.max(0, r.count - keep), 0);
+  if (extra > 0 && !(await ask(`¿Guardar solo ${keep} por app?`, [`Se borran ahora ${extra} ${extra === 1 ? 'respaldo' : 'respaldos'}, los más viejos de cada app. No se podrá volver a esas versiones.`], 'Guardar y borrar', 'danger solid'))) return;
+  try {
+    const r = await api(`/instances/${current}/settings/backups`, 'PUT', { keep });
+    toast(r.deleted ? `Se guardan ${keep} por app. Se borraron ${r.deleted} y se liberaron ${size(r.freed)}.` : `Se guardan ${keep} respaldos por app.`);
+    await refresh();
+    loadBackups(current);
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
+});
+
 const loadSettings = attempt(async () => {
   const id = current;
   settingsFor = id;
@@ -2062,6 +2212,7 @@ const loadSettings = attempt(async () => {
 
   fillGeneral();
   loadEnv(id);
+  loadBackups(id);
   recoveryForm.elements.auto_restart.checked = d.recovery.auto_restart;
   recoveryForm.elements.start_with_panel.checked = d.recovery.start_with_panel;
   recoveryForm.querySelector('.form-error').textContent = '';

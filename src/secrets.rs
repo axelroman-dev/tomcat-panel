@@ -23,11 +23,11 @@ pub fn is_sealed(value: &str) -> bool {
     value.starts_with(PREFIX)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;
     }
@@ -38,6 +38,14 @@ impl Vault {
     fn from_bytes(bytes: &[u8]) -> Result<Vault, String> {
         let key = UnboundKey::new(&AES_256_GCM, bytes).map_err(|_| "La clave de cifrado no tiene 32 bytes.".to_string())?;
         Ok(Vault { key: LessSafeKey::new(key) })
+    }
+
+    /// Una clave derivada de una frase (PBKDF2-HMAC-SHA256), para los archivos exportados.
+    pub fn from_passphrase(passphrase: &str, salt: &[u8], iterations: u32) -> Result<Vault, String> {
+        let rounds = std::num::NonZeroU32::new(iterations).ok_or("Iteraciones no válidas.")?;
+        let mut bytes = [0u8; 32];
+        ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256, rounds, salt, passphrase.as_bytes(), &mut bytes);
+        Vault::from_bytes(&bytes)
     }
 
     /// Lee la clave, o la crea si no existe. `needed` = config.json ya tiene valores cifrados:

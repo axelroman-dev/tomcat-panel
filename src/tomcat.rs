@@ -57,6 +57,9 @@ pub struct Instance {
     /// Al arrancar el panel, lo enciende si está apagado.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub start_with_panel: bool,
+    /// Respaldos que se guardan por app. Sin valor: 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_backups: Option<u16>,
 }
 
 #[derive(Clone, Serialize)]

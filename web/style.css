@@ -494,3 +494,18 @@ label.check.top small { font-weight: 400; color: var(--muted); }
 .multi-line { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart-tip.multi { text-align: left; transform: translate(-50%, 0); gap: 3px; }
 .chart-tip .tip-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+
+/* Respaldos y exportación */
+.backup-usage th.num, .backup-usage td.num, #history-dialog th.num, #history-dialog td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.backup-usage tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
+#history-dialog .section-head h4 { margin: 0 auto 0 0; }
+#history-dialog .row-actions a.button { min-height: 32px; }
+#history-versions td small { display: block; color: var(--muted); }
+#history-versions .row-actions { flex-wrap: nowrap; }
+#import-preview { display: grid; gap: 8px; }
+#import-preview p { margin: 0; }
+#import-preview td small { display: block; }
+#import-preview code { overflow-wrap: anywhere; white-space: normal; }
+#import-preview table { table-layout: fixed; width: 100%; }
+#import-preview th:first-child { width: 30%; }
+small.error { color: var(--error); }

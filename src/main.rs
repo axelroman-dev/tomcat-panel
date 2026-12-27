@@ -11,6 +11,7 @@ mod provision;
 mod secrets;
 mod sessions;
 mod tls;
+mod transfer;
 mod settings;
 mod tomcat;
 mod users;
@@ -1630,6 +1631,9 @@ struct AppQuery {
     app: String,
     #[serde(default)]
     forever: bool,
+    /// Un respaldo en particular (marca de tiempo).
+    #[serde(default)]
+    stamp: String,
 }
 
 /// Quita una app: va a un respaldo y se puede restaurar desde la lista.
@@ -1661,6 +1665,20 @@ async fn purge_app(State(app): State<Shared>, Path(id): Path<String>, Query(q): 
     if !deploy::valid_app(&q.app) {
         return Err("Nombre de app no válido.".to_string().into());
     }
+    // Con una marca, solo ese respaldo.
+    if !q.stamp.is_empty() {
+        let action = format!("Borrar un respaldo de {}", q.app);
+        return match deploy::delete_backup(&inst, &q.app, &q.stamp) {
+            Ok(bytes) => {
+                app.log_action(&inst.name, &action, "ok", &format!("{} · liberó {}", q.stamp, human_bytes(bytes)));
+                Ok(Json(json!({ "ok": true, "freed": bytes })))
+            }
+            Err(e) => {
+                app.log_action(&inst.name, &action, "error", &e);
+                Err(e.into())
+            }
+        };
+    }
     let action = format!("Borrar respaldos de {}", q.app);
     match deploy::purge(&inst, &q.app) {
         Ok(()) => {
@@ -1672,6 +1690,180 @@ async fn purge_app(State(app): State<Shared>, Path(id): Path<String>, Query(q): 
             Err(e.into())
         }
     }
+}
+
+fn human_bytes(b: u64) -> String {
+    match b {
+        b if b >= 1 << 30 => format!("{:.2} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b => format!("{} KB", b.div_ceil(1024)),
+    }
+}
+
+/// Guarda una copia de la versión instalada, sin desplegar nada.
+async fn backup_app_now(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&q.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    let busy = app.ops.lock().unwrap().get(&inst.id).is_some_and(|o| o.running);
+    if busy {
+        return Err(Fail(StatusCode::CONFLICT, "Hay otra operación en curso en esta instancia: espera a que termine.".into()));
+    }
+    let (i, name, who) = (inst.clone(), q.app.clone(), WHO.try_with(|w| w.clone()).unwrap_or_default());
+    let result = tokio::task::spawn_blocking(move || WHO.sync_scope(who, || deploy::backup_now(&i, &name))).await.map_err(|_| "Error interno del panel.".to_string())?;
+    let action = format!("Respaldar {}", q.app);
+    match result {
+        Ok(stamp) => {
+            app.log_action(&inst.name, &action, "ok", &format!("Respaldo {stamp}"));
+            Ok(Json(json!({ "stamp": stamp, "keep": deploy::keep(&inst) })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
+/// Descarga el WAR de un respaldo.
+async fn download_backup(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<AppQuery>) -> Res<Response> {
+    let inst = app.instance(&id)?;
+    if !deploy::valid_app(&q.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    let (i, name, stamp, staging) = (inst.clone(), q.app.clone(), q.stamp.clone(), app.dir.join("staging"));
+    let (path, temp) = tokio::task::spawn_blocking(move || deploy::backup_war(&i, &name, &stamp, &staging)).await.map_err(|_| "Error interno del panel.".to_string())??;
+    let file = tokio::fs::File::open(&path).await.map_err(|e| format!("No pude abrir el respaldo: {e}"))?;
+    let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    if temp {
+        // Abierto ya se puede borrar en Linux; en Windows se borra al limpiar staging.
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    app.log_action(&inst.name, &format!("Descargar respaldo de {}", q.app), "ok", &q.stamp);
+    let stream = futures_util::stream::unfold(file, |mut f| async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 64 * 1024];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    });
+    let name = format!("{}-{}.war", q.app.replace('#', "_"), q.stamp);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/java-archive".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            (header::CONTENT_LENGTH, len.to_string()),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
+
+/// Respaldos de la instancia: cuántos se guardan y cuánto ocupa cada app.
+async fn backups_summary(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let i = inst.clone();
+    let usage = tokio::task::spawn_blocking(move || deploy::backup_usage(&i)).await.map_err(|_| "Error interno del panel.".to_string())?;
+    let rows: Vec<Value> = usage.iter().map(|(a, n, b)| json!({ "app": a, "count": n, "bytes": b })).collect();
+    Ok(Json(json!({ "keep": deploy::keep(&inst), "default": deploy::KEEP_BACKUPS, "apps": rows, "total": usage.iter().map(|r| r.2).sum::<u64>() })))
+}
+
+#[derive(Deserialize)]
+struct KeepBody {
+    keep: u16,
+}
+
+/// Cambia cuántos respaldos se guardan por app y borra los que sobran.
+async fn save_backups_keep(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<KeepBody>) -> Res<Json<Value>> {
+    if !(1..=50).contains(&b.keep) {
+        return Err("Se pueden guardar entre 1 y 50 respaldos por app.".to_string().into());
+    }
+    let inst = {
+        let mut config = app.config.lock().unwrap();
+        let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or(Fail(StatusCode::NOT_FOUND, "Esa instancia ya no está registrada.".into()))?;
+        slot.keep_backups = (b.keep as usize != deploy::KEEP_BACKUPS).then_some(b.keep);
+        let inst = slot.clone();
+        app.save(&config)?;
+        inst
+    };
+    let i = inst.clone();
+    let (count, bytes) = tokio::task::spawn_blocking(move || {
+        deploy::backup_usage(&i).iter().map(|(a, _, _)| deploy::prune(&i, a)).fold((0, 0), |acc, x| (acc.0 + x.0, acc.1 + x.1))
+    })
+    .await
+    .map_err(|_| "Error interno del panel.".to_string())?;
+    let detail = if count > 0 { format!("{} por app · borró {count} y liberó {}", b.keep, human_bytes(bytes)) } else { format!("{} por app", b.keep) };
+    app.log_action(&inst.name, "Cambiar respaldos", "ok", &detail);
+    Ok(Json(json!({ "keep": b.keep, "deleted": count, "freed": bytes })))
+}
+
+// ---------- Exportar e importar la configuración ----------
+
+#[derive(Deserialize)]
+struct ExportBody {
+    passphrase: String,
+}
+
+/// Descarga la configuración del panel con los secretos cifrados con la frase.
+async fn export_config(State(app): State<Shared>, Json(b): Json<ExportBody>) -> Res<Response> {
+    let config = serde_json::to_value(&*app.config.lock().unwrap()).map_err(|e| e.to_string())?;
+    let counts = (config["instances"].as_array().map_or(0, |a| a.len()), config["users"].as_array().map_or(0, |a| a.len()));
+    let host = alerts::host_name();
+    let text = tokio::task::spawn_blocking(move || transfer::export(config, &b.passphrase, &host)).await.map_err(|_| "Error interno del panel.".to_string())??;
+    app.log_action("", "Exportar configuración", "ok", &format!("{} instancias · {} usuarios", counts.0, counts.1));
+    let name = format!("tomcat-panel-{}-{}.json", alerts::host_name(), chrono::Local::now().format("%Y-%m-%d"));
+    Ok(([(header::CONTENT_TYPE, "application/json".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))], text).into_response())
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    text: String,
+    passphrase: String,
+    /// Sin esto, solo muestra lo que se importaría.
+    #[serde(default)]
+    apply: bool,
+}
+
+/// Lee un archivo exportado: primero muestra qué trae, y con `apply` reemplaza la
+/// configuración. Las carpetas de las instancias no viajan: hay que copiarlas aparte.
+async fn import_config(State(app): State<Shared>, headers: HeaderMap, Json(b): Json<ImportBody>) -> Res<Json<Value>> {
+    let (text, pass) = (b.text, b.passphrase);
+    let opened = tokio::task::spawn_blocking(move || transfer::open(&text, &pass)).await.map_err(|_| "Error interno del panel.".to_string())??;
+    let imported: Config = serde_json::from_value(opened.config).map_err(|e| format!("El archivo tiene una configuración que este panel no entiende: {e}"))?;
+    let me = current_user();
+    if !imported.users.iter().any(|a| a.username == me && a.role == Role::Admin && !a.disabled) {
+        return Err(format!("El archivo no tiene a «{me}» como admin activo: después de importarlo no podrías volver a entrar. Impórtalo con un usuario que sea admin en el archivo.").into());
+    }
+    let instances: Vec<Value> = imported
+        .instances
+        .iter()
+        .map(|i| json!({ "name": i.name, "folder": i.base_dir().display().to_string(), "exists": i.base_dir().join("conf").is_dir() }))
+        .collect();
+    let summary = json!({
+        "created": opened.created, "host": opened.host, "panel_version": opened.panel_version,
+        "instances": instances,
+        "users": imported.users.iter().map(|a| json!({ "username": a.username, "role": a.role.name() })).collect::<Vec<_>>(),
+        "alerts": imported.alerts.enabled,
+    });
+    if !b.apply {
+        return Ok(Json(summary));
+    }
+    let detail = format!("{} instancias · {} usuarios · exportada el {} en {}", imported.instances.len(), imported.users.len(), opened.created, opened.host);
+    {
+        let mut config = app.config.lock().unwrap();
+        *config = imported;
+        app.save(&config)?;
+    }
+    // Las contraseñas y los roles ahora son los del archivo: solo queda abierta esta sesión.
+    let mine = session_of(&headers);
+    app.sessions.lock().unwrap().retain(|token, _| Some(token) == mine.as_ref());
+    app.log_action("", "Importar configuración", "ok", &detail);
+    Ok(Json(summary))
 }
 
 /// Detiene o inicia una sola app con el Manager, sin tocar Tomcat ni las demás apps.
@@ -2914,6 +3106,12 @@ async fn main() {
         .route("/instances/{id}/apps/history", get(app_history))
         .route("/instances/{id}/sessions/expire", post(expire_sessions))
         .route("/instances/{id}/apps/backups", delete(purge_app))
+        .route("/instances/{id}/apps/backups/now", post(backup_app_now))
+        .route("/instances/{id}/apps/backups/download", get(download_backup))
+        .route("/instances/{id}/backups", get(backups_summary))
+        .route("/panel/export", post(export_config))
+        .route("/panel/import", post(import_config))
+        .route("/instances/{id}/settings/backups", put(save_backups_keep))
         .route("/instances/{id}/env", get(get_env).put(save_env))
         .route("/instances/{id}/upload", put(upload))
         .route("/instances/{id}/upload/{token}", post(confirm).delete(discard))

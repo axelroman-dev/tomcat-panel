@@ -156,6 +156,10 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
         ["instances", id] if *method == Method::DELETE => !matches!(*id, "create" | "unregistered" | "recover"),
         ["instances", _, "apps"] if *method == Method::DELETE => query.split('&').any(|p| p == "forever=true" || p == "forever"),
         ["instances", _, "conf", "file"] if *method == Method::DELETE => true,
+        // La configuración entera: usuarios, instancias y secretos.
+        ["panel", "export" | "import"] => true,
+        // Borrar respaldos no se deshace.
+        ["instances", _, "apps", "backups"] if *method == Method::DELETE => true,
         ["instances", _, "env"] => true,
         // Acortar la retención borra historial.
         ["audit", "retention"] => true,
@@ -182,11 +186,12 @@ pub fn required(method: &Method, path: &str, query: &str) -> Role {
     let rest: &[&str] = if parts.first() == Some(&"instances") && parts.len() > 2 { &parts[2..] } else { &[] };
     if method == Method::GET || method == Method::HEAD {
         // Los archivos de conf/ pueden tener contraseñas (tomcat-users.xml, almacenes de claves).
-        return if rest.first() == Some(&"conf") { Role::Operator } else { Role::Viewer };
+        // Un respaldo descargado lleva el código de la app y lo que tenga adentro.
+        return if rest.first() == Some(&"conf") || rest == ["apps", "backups", "download"] { Role::Operator } else { Role::Viewer };
     }
     let operator = match rest {
         ["action", _] | ["apps", "reload"] | ["apps", "power", _] | ["sessions", "expire"] | ["configtest"] => true,
-        ["upload"] | ["upload", _] | ["restore"] => true,
+        ["upload"] | ["upload", _] | ["restore"] | ["apps", "backups", "now"] => true,
         // Quitar una app guarda un respaldo; borrarla para siempre es de admin.
         ["apps"] if *method == Method::DELETE => !query.split('&').any(|p| p == "forever=true" || p == "forever"),
         _ => false,

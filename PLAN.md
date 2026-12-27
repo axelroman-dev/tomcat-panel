@@ -49,7 +49,7 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 45 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas el límite del reinicio automático, el promedio de las métricas y la lectura de certificados.
+Hay 46 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas el límite del reinicio automático, el promedio de las métricas y la lectura de certificados.
 
 ## Pendiente
 
@@ -146,11 +146,11 @@ Después del MVP:
 
 ### Fase 6: respaldos y restauración
 
-- [ ] Elegir cuántos respaldos guardar por app (hoy son 5 fijos)
-- [ ] Crear un respaldo manual sin desplegar
-- [ ] Descargar un respaldo
-- [ ] Ver cuánto espacio ocupan los respaldos y borrar los que sobren
-- [ ] Exportar e importar la configuración del panel (`panel-data`) para moverlo a otro servidor o recuperarlo
+- [x] Elegir cuántos respaldos guardar por app (por defecto 5, entre 1 y 50)
+- [x] Crear un respaldo manual sin desplegar
+- [x] Descargar un respaldo
+- [x] Ver cuánto espacio ocupan los respaldos y borrar los que sobren
+- [x] Exportar e importar la configuración del panel para moverlo a otro servidor o recuperarlo, con los secretos cifrados con una frase
 
 ### Fase 7: despliegue continuo
 

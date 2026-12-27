@@ -302,7 +302,7 @@ Si falta alguna, o algo falla antes de tocar la app, reinicia Tomcat como antes 
 
 Al recargar sin reiniciar, Tomcat vuelve a expandir el WAR: los archivos que la app haya guardado dentro de su carpeta expandida se pierden. El contexto de la app en `conf/Catalina/localhost/APP.xml` se conserva, y el panel guarda una copia en el respaldo.
 
-- Se guardan los últimos 5 respaldos de cada app. Los más antiguos se borran.
+- Se guardan los últimos 5 respaldos de cada app, o los que elijas en *Ajustes → Respaldos de las apps*. Los más antiguos se borran.
 - La carpeta expandida se reemplaza. Si tu app guarda archivos de usuarios ahí dentro, no pasan a la versión nueva.
 - Los respaldos no incluyen la base de datos.
 - Para actualizar una app usa su botón *Actualizar*: conserva el nombre aunque el archivo se llame distinto. *Subir WAR nuevo* usa el nombre del archivo, y si ya hay una app con ese nombre lo avisa antes de reemplazarla.
@@ -322,12 +322,43 @@ Cada app tiene *Reiniciar* y *Actualizar* a la vista, y en *Más* lo que se usa 
 
 *Más → Historial y versiones* muestra:
 
-- **Versiones guardadas:** los últimos 5 respaldos, con su versión y archivo, y *Volver a esta versión*.
+- **Versiones guardadas:** los respaldos, con su versión, archivo y tamaño. Cada uno se puede *Restaurar*, *Descargar* como WAR o *Borrar*.
+- **Respaldar ahora** guarda una copia de la versión instalada sin desplegar nada, por ejemplo antes de tocar algo a mano.
 - **Despliegues:** cada despliegue, restauración y quitada, con la fecha, el archivo, la versión, si fue sin reiniciar o reiniciando Tomcat, y el resultado.
 
 La versión se lee del WAR: la de Maven (`META-INF/maven/.../pom.properties`) o, si no hay, `Implementation-Version` de `MANIFEST.MF`. Si el WAR no declara ninguna, se muestran el comienzo de su SHA-256 y el nombre del archivo. La versión instalada aparece también bajo el nombre de la app.
 
 El historial se guarda en `CATALINA_BASE/panel-backups/.deploys/APP.jsonl`, con las últimas 200 entradas, y cada respaldo guarda en `version.json` qué versión contiene. *Borrar para siempre* borra también el historial de la app.
+
+### Respaldos de las apps
+
+En *Ajustes → Respaldos de las apps* de cada instancia:
+
+- **Respaldos por app:** entre 1 y 50; por defecto 5. Si lo bajas, el panel pide confirmar y borra enseguida los más viejos que sobren.
+- **Cuánto ocupan:** cada app con su cantidad de respaldos y su tamaño, ordenadas de la que más ocupa a la que menos.
+
+Quién puede hacer qué:
+
+- *Respaldar ahora* y *Descargar* son de operador. Un respaldo descargado lleva el código de la app y lo que tenga adentro, por eso un visor no lo baja.
+- *Borrar* un respaldo y cambiar cuántos se guardan son de admin, y borrar pide confirmar la contraseña.
+- Si el respaldo tiene solo la carpeta de la app, sin el WAR, el panel la empaqueta en un WAR al descargarla.
+
+## Exportar e importar la configuración
+
+*Configuración → Exportar e importar*, solo para admin, sirve para mover el panel a otro servidor o recuperarlo si este falla.
+
+- **Exportar** descarga un archivo JSON con las instancias y sus ajustes y variables, los usuarios del panel y las alertas.
+- Los secretos van cifrados con una frase que eliges al exportar, de al menos 10 caracteres: las claves del Manager, las variables secretas y la clave del correo. La clave del servidor (`secret.key`) no sale de él. Sin la frase el archivo no se puede importar.
+- **Importar** primero muestra qué trae el archivo: de qué servidor y fecha viene, las instancias con su carpeta (y si existe en este servidor), los usuarios y si tiene alertas. Nada cambia hasta que confirmas.
+- Al importar, la configuración de este panel se reemplaza entera. Los secretos se vuelven a cifrar con la clave de este servidor, y se cierran las sesiones de los demás usuarios.
+- Solo se puede importar si tu usuario está en el archivo como admin activo: si no, después no podrías volver a entrar.
+- Las dos acciones piden confirmar la contraseña y quedan en el historial del panel.
+
+El archivo no lleva las carpetas de Tomcat, las apps ni los respaldos, ni el historial del panel ni las métricas. Para mover todo a otro servidor:
+
+1. Copia las carpetas de las instancias a la misma ruta en el servidor nuevo.
+2. Exporta la configuración en el servidor viejo.
+3. Importa el archivo en el panel nuevo, entrando con un usuario admin que esté en el archivo.
 
 ## Puerto de apagado desactivado
 
@@ -444,6 +475,7 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/secrets.rs`: secretos cifrados en `config.json`
 - `src/alerts.rs`: alertas por correo y monitoreo
 - `src/metrics.rs`: muestras de CPU y memoria para las gráficas
+- `src/transfer.rs`: exportar e importar la configuración del panel, con los secretos cifrados con una frase
 - `src/certs.rs`: lectura del vencimiento de los certificados HTTPS de Tomcat
 - `src/settings.rs`: formulario de puertos y memoria
 - `src/envvars.rs`: variables de entorno y secretos
