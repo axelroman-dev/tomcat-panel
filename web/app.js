@@ -748,6 +748,37 @@ function syncAlerts() {
   sw.closest('label').title = why;
   $('#alerts-missing').textContent = why;
   $('#alerts-missing').hidden = !why;
+  for (const [c, box] of CHANNELS) {
+    const [text, kind] = channelStatus(c, f[box].checked);
+    const status = f.querySelector(`.channel[data-channel=${c}] .channel-status`);
+    status.textContent = text;
+    status.className = `channel-status ${kind}`;
+  }
+}
+
+// La línea bajo el nombre de cada canal: a dónde avisa, o qué le falta.
+function channelStatus(channel, on) {
+  const f = alertsForm, missing = channelMissing(channel);
+  if (missing) return on ? [`Falta ${missing}`, 'warn'] : ['Sin configurar', ''];
+  let where;
+  if (channel === 'email') {
+    const to = f.recipients.value.split(/[\n,;]/).map((r) => r.trim()).filter(Boolean);
+    where = `A ${to[0]}${to.length > 1 ? ` y ${to.length - 1} más` : ''}`;
+  } else if (channel === 'webhook') {
+    const kind = f.webhook_kind.selectedOptions[0]?.textContent.split(' (')[0];
+    const host = (() => { try { return new URL(f.webhook_url.value).host; } catch { return alertsSaved.urlHost; } })();
+    where = `${kind}${host ? ` · ${host}` : ''}`;
+  } else {
+    where = `Chat ${f.telegram_chat.value.trim()}`;
+  }
+  return on ? [where, 'on'] : [`${where} · sin activar`, ''];
+}
+
+// Activar un canal al que le falta algo lo abre, para completarlo ahí mismo.
+for (const [c, box] of CHANNELS) {
+  alertsForm[box].addEventListener('change', (e) => {
+    if (e.target.checked && channelMissing(c)) e.target.closest('.channel').open = true;
+  });
 }
 
 // Al cambiar el cifrado, el puerto de siempre para ese tipo (si no se había cambiado a mano).
@@ -791,10 +822,10 @@ alertsForm.addEventListener('submit', async (e) => {
 });
 $('#alerts-enabled').onchange = () => alertsForm.requestSubmit();
 
-// Cada canal se prueba con lo que hay en el formulario, sin guardarlo. El error queda en su tarjeta.
+// Cada canal se prueba con lo que hay en el formulario, sin guardarlo. El error queda en su fila.
 for (const b of alertsForm.querySelectorAll('.alerts-test')) {
   b.onclick = async () => {
-    const card = b.closest('fieldset');
+    const card = b.closest('.channel');
     let error = card.querySelector('.channel-error');
     if (!error) {
       error = el('p', { className: 'form-error channel-error', role: 'alert' });

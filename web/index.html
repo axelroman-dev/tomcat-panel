@@ -238,63 +238,71 @@
           <p class="hint">Un aviso cuando algo necesita atención, por correo, por un webhook (Slack, Teams u otro sistema) o por Telegram. El panel revisa las instancias cada 20 segundos, el disco cada 5 minutos y los certificados HTTPS cada 6 horas, y no repite el mismo aviso en 10 minutos. Cada envío queda en el historial.</p>
           <p id="alerts-missing" class="hint" hidden></p>
         </div>
-        <form id="alerts-form" class="cards" novalidate>
-          <fieldset class="card channel">
-            <legend class="sr">Correo</legend>
-            <div class="section-head">
-              <h4 aria-hidden="true">Correo</h4>
-              <label class="check"><input type="checkbox" name="email"> Enviar por correo</label>
-            </div>
-            <div class="fields two">
-              <label class="span2">Servidor SMTP <input name="host" placeholder="smtp.empresa.com" autocomplete="off" spellcheck="false"></label>
-              <label>Puerto <input name="port" type="number" min="1" max="65535" value="587"></label>
-              <label>Cifrado
-                <select name="security">
-                  <option value="starttls">STARTTLS (587)</option>
-                  <option value="tls">TLS (465)</option>
-                  <option value="none">Sin cifrar (25)</option>
-                </select>
-              </label>
-              <label>Usuario <input name="username" placeholder="Si el servidor lo pide" autocomplete="off" spellcheck="false"></label>
-              <label>Contraseña <input name="password" type="password" autocomplete="new-password"></label>
-              <label class="span2">Remitente <input name="from" type="email" placeholder="tomcat-panel@empresa.com" autocomplete="off" spellcheck="false"></label>
-              <label class="span2">Destinatarios, uno por línea <textarea name="recipients" rows="3" placeholder="ops@empresa.com" spellcheck="false"></textarea></label>
-            </div>
-            <p id="alerts-plain" class="notice warn" hidden>Sin cifrar, la contraseña y los correos viajan en texto plano. Úsalo solo con un servidor en este equipo o en la red interna.</p>
-            <div class="buttons"><button type="button" class="alerts-test" data-channel="email">Enviar correo de prueba</button></div>
-          </fieldset>
-          <div class="stack">
-            <fieldset class="card channel">
-              <legend class="sr">Webhook</legend>
-              <div class="section-head">
-                <h4 aria-hidden="true">Webhook</h4>
-                <label class="check"><input type="checkbox" name="webhook_enabled"> Enviar por webhook</label>
+        <form id="alerts-form" class="alerts" novalidate>
+          <div class="channels" role="list" aria-label="Canales">
+            <details class="channel" data-channel="email" role="listitem">
+              <summary>
+                <span class="channel-name"><strong>Correo</strong><small class="channel-status"></small></span>
+                <label class="check switch"><input type="checkbox" name="email"> Activo</label>
+              </summary>
+              <div class="channel-body">
+                <div class="fields two">
+                  <label class="span2">Servidor SMTP <input name="host" placeholder="smtp.empresa.com" autocomplete="off" spellcheck="false"></label>
+                  <label>Puerto <input name="port" type="number" min="1" max="65535" value="587"></label>
+                  <label>Cifrado
+                    <select name="security">
+                      <option value="starttls">STARTTLS (587)</option>
+                      <option value="tls">TLS (465)</option>
+                      <option value="none">Sin cifrar (25)</option>
+                    </select>
+                  </label>
+                  <label>Usuario <input name="username" placeholder="Si el servidor lo pide" autocomplete="off" spellcheck="false"></label>
+                  <label>Contraseña <input name="password" type="password" autocomplete="new-password"></label>
+                  <label class="span2">Remitente <input name="from" type="email" placeholder="tomcat-panel@empresa.com" autocomplete="off" spellcheck="false"></label>
+                  <label class="span2">Destinatarios, uno por línea <textarea name="recipients" rows="3" placeholder="ops@empresa.com" spellcheck="false"></textarea></label>
+                </div>
+                <p id="alerts-plain" class="notice warn" hidden>Sin cifrar, la contraseña y los correos viajan en texto plano. Úsalo solo con un servidor en este equipo o en la red interna.</p>
+                <div class="buttons"><button type="button" class="alerts-test" data-channel="email">Enviar correo de prueba</button></div>
               </div>
-              <label>Servicio
-                <select name="webhook_kind">
-                  <option value="slack">Slack</option>
-                  <option value="teams">Microsoft Teams (Workflows)</option>
-                  <option value="json">Otro: JSON propio</option>
-                </select>
-              </label>
-              <label>URL del webhook <input name="webhook_url" type="password" autocomplete="off" spellcheck="false" placeholder="https://hooks.slack.com/services/…">
-                <small id="webhook-help"></small></label>
-              <div class="buttons"><button type="button" class="alerts-test" data-channel="webhook">Probar webhook</button></div>
-            </fieldset>
-            <fieldset class="card channel">
-              <legend class="sr">Telegram</legend>
-              <div class="section-head">
-                <h4 aria-hidden="true">Telegram</h4>
-                <label class="check"><input type="checkbox" name="telegram_enabled"> Enviar por Telegram</label>
+            </details>
+            <details class="channel" data-channel="webhook" role="listitem">
+              <summary>
+                <span class="channel-name"><strong>Webhook</strong><small class="channel-status"></small></span>
+                <label class="check switch"><input type="checkbox" name="webhook_enabled"> Activo</label>
+              </summary>
+              <div class="channel-body">
+                <div class="fields two">
+                  <label>Servicio
+                    <select name="webhook_kind">
+                      <option value="slack">Slack</option>
+                      <option value="teams">Microsoft Teams (Workflows)</option>
+                      <option value="json">Otro: JSON propio</option>
+                    </select>
+                  </label>
+                  <label>URL del webhook <input name="webhook_url" type="password" autocomplete="off" spellcheck="false" placeholder="https://hooks.slack.com/services/…"></label>
+                  <small id="webhook-help" class="span2 muted"></small>
+                </div>
+                <div class="buttons"><button type="button" class="alerts-test" data-channel="webhook">Probar webhook</button></div>
               </div>
-              <label>Token del bot <input name="telegram_token" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AAH…">
-                <small>Créalo con @BotFather en Telegram: te da el token.</small></label>
-              <label>Chat <input name="telegram_chat" autocomplete="off" spellcheck="false" placeholder="123456789, -1001234567890 o @mi_canal">
-                <small>Tu chat con el bot, un grupo (número negativo) o un canal. Escríbele algo al bot o agrégalo al grupo y abre https://api.telegram.org/bot&lt;token&gt;/getUpdates: el número está en «chat» → «id». En un canal, el bot tiene que ser administrador.</small></label>
-              <div class="buttons"><button type="button" class="alerts-test" data-channel="telegram">Probar Telegram</button></div>
-            </fieldset>
+            </details>
+            <details class="channel" data-channel="telegram" role="listitem">
+              <summary>
+                <span class="channel-name"><strong>Telegram</strong><small class="channel-status"></small></span>
+                <label class="check switch"><input type="checkbox" name="telegram_enabled"> Activo</label>
+              </summary>
+              <div class="channel-body">
+                <div class="fields two">
+                  <label>Token del bot <input name="telegram_token" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AAH…">
+                    <small>Créalo con @BotFather en Telegram: te da el token.</small></label>
+                  <label>Chat <input name="telegram_chat" autocomplete="off" spellcheck="false" placeholder="123456789, -1001234567890 o @mi_canal">
+                    <small>Tu chat con el bot, un grupo (número negativo) o un canal.</small></label>
+                  <small class="span2 muted">Para saber el número, escríbele algo al bot o agrégalo al grupo y abre https://api.telegram.org/bot&lt;token&gt;/getUpdates: está en «chat» → «id». En un canal, el bot tiene que ser administrador.</small>
+                </div>
+                <div class="buttons"><button type="button" class="alerts-test" data-channel="telegram">Probar Telegram</button></div>
+              </div>
+            </details>
           </div>
-          <fieldset class="card wide-card">
+          <fieldset class="card events">
             <legend class="sr">Qué avisa</legend>
             <h4 aria-hidden="true">Qué avisa</h4>
             <p class="hint">Por todos los canales activos.</p>
@@ -304,11 +312,9 @@
             <label class="check"><input type="checkbox" name="disk"> El disco pasa del <input name="disk_percent" type="number" min="50" max="99" class="inline-num" aria-label="Porcentaje del disco"> %</label>
             <label class="check"><input type="checkbox" name="cert"> El certificado HTTPS de un Tomcat vence en menos de <input name="cert_days" type="number" min="1" max="90" class="inline-num" aria-label="Días antes del vencimiento"> días</label>
           </fieldset>
-          <div class="card wide-card">
+          <div class="alerts-save">
             <p class="form-error" role="alert"></p>
-            <div class="buttons">
-              <button type="submit" class="primary">Guardar</button>
-            </div>
+            <button type="submit" class="primary">Guardar</button>
           </div>
         </form>
       </section>
