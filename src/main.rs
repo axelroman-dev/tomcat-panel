@@ -2231,8 +2231,23 @@ async fn download_backup(State(app): State<Shared>, Path(id): Path<String>, Quer
         let _ = tokio::fs::remove_file(&path).await;
     }
     app.log_action(&inst.name, &format!("Descargar respaldo de {}", q.app), "ok", &q.stamp);
-    let stream = futures_util::stream::unfold(file, |mut f| async move {
-        use tokio::io::AsyncReadExt;
+    let name = format!("{}-{}.war", q.app.replace('#', "_"), q.stamp);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/java-archive".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            (header::CONTENT_LENGTH, len.to_string()),
+        ],
+        file_body(file, len),
+    )
+        .into_response())
+}
+
+/// Manda un archivo en trozos, sin cargarlo entero, y nunca más de `len` bytes: así coincide
+/// con el Content-Length aunque el archivo crezca mientras tanto (un log en uso).
+fn file_body(file: tokio::fs::File, len: u64) -> Body {
+    use tokio::io::AsyncReadExt;
+    let stream = futures_util::stream::unfold(file.take(len), |mut f| async move {
         let mut buf = vec![0u8; 64 * 1024];
         match f.read(&mut buf).await {
             Ok(0) => None,
@@ -2243,16 +2258,7 @@ async fn download_backup(State(app): State<Shared>, Path(id): Path<String>, Quer
             Err(e) => Some((Err(e), f)),
         }
     });
-    let name = format!("{}-{}.war", q.app.replace('#', "_"), q.stamp);
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/java-archive".to_string()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
-            (header::CONTENT_LENGTH, len.to_string()),
-        ],
-        Body::from_stream(stream),
-    )
-        .into_response())
+    Body::from_stream(stream)
 }
 
 /// Respaldos de la instancia: cuántos se guardan y cuánto ocupa cada app.
@@ -3184,19 +3190,70 @@ async fn save_memory(State(app): State<Shared>, Path(id): Path<String>, Json(b):
 
 // ---------- Logs ----------
 
-fn log_files(inst: &Instance) -> Vec<String> {
+struct LogEntry {
+    name: String,
+    size: u64,
+    modified: std::time::SystemTime,
+}
+
+fn compressed(name: &str) -> bool {
+    name.ends_with(".gz") || name.ends_with(".zip")
+}
+
+/// Los archivos sueltos de logs/, el más reciente primero. Sin subcarpetas: solo se puede
+/// pedir un archivo que salga de aquí.
+fn log_entries(inst: &Instance) -> Vec<LogEntry> {
     let mut files: Vec<_> = fs::read_dir(inst.logs_dir())
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let meta = fs::metadata(e.path()).ok().filter(|m| m.is_file())?;
-            let name = e.file_name().into_string().ok()?;
-            (!name.ends_with(".gz") && !name.ends_with(".zip")).then_some((meta.modified().ok()?, name))
+            Some(LogEntry { name: e.file_name().into_string().ok()?, size: meta.len(), modified: meta.modified().ok()? })
         })
         .collect();
-    files.sort_by(|a, b| b.cmp(a));
-    files.into_iter().map(|(_, n)| n).collect()
+    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.name.cmp(&a.name)));
+    files
+}
+
+/// Los que se pueden ver en la consola: los comprimidos no.
+fn log_files(inst: &Instance) -> Vec<String> {
+    log_entries(inst).into_iter().filter(|f| !compressed(&f.name)).map(|f| f.name).collect()
+}
+
+async fn log_list(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let files: Vec<Value> = log_entries(&inst)
+        .into_iter()
+        .map(|f| {
+            let modified = f.modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            json!({ "name": f.name, "size": f.size, "modified": modified, "compressed": compressed(&f.name) })
+        })
+        .collect();
+    Ok(Json(json!({ "files": files, "folder": tomcat::plain_path(&inst.logs_dir().to_string_lossy()) })))
+}
+
+async fn log_download(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<LogQuery>) -> Res<Response> {
+    let inst = app.instance(&id)?;
+    // Solo nombres que salen del listado: no se puede pedir otra ruta.
+    if !log_entries(&inst).iter().any(|f| f.name == q.file) {
+        return Err(Fail(StatusCode::NOT_FOUND, "Ese log no existe.".into()));
+    }
+    let file = tokio::fs::File::open(inst.logs_dir().join(&q.file)).await.map_err(|e| format!("No pude abrir el log: {e}"))?;
+    // El tamaño de ahora: lo que Tomcat escriba mientras se descarga queda para la próxima.
+    let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    app.log_action(&inst.name, "Descargar log", "ok", &q.file);
+    let kind = if q.file.ends_with(".gz") { "application/gzip" } else if q.file.ends_with(".zip") { "application/zip" } else { "text/plain; charset=utf-8" };
+    let name: String = q.file.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind.to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            (header::CONTENT_LENGTH, len.to_string()),
+        ],
+        file_body(file, len),
+    )
+        .into_response())
 }
 
 async fn logs(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
@@ -3647,6 +3704,8 @@ async fn main() {
         .route("/instances/{id}/metrics", get(instance_metrics))
         .route("/metrics/overview", get(metrics_overview))
         .route("/instances/{id}/logs/stream", get(log_stream))
+        .route("/instances/{id}/logs/files", get(log_list))
+        .route("/instances/{id}/logs/download", get(log_download))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()
         .route("/", asset("text/html; charset=utf-8", "index.html", include_str!("../web/index.html")))
@@ -3743,5 +3802,27 @@ async fn serve_tls(listener: tokio::net::TcpListener, router: Router, config: Ar
             let service = TowerToHyperService::new(router.layer(axum::Extension(ConnectInfo(addr))));
             let _ = auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(stream), service).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archivos_de_log() {
+        let dir = std::env::temp_dir().join(format!("tp-logs-{}", rand::random::<u64>()));
+        fs::create_dir_all(dir.join("logs").join("viejos")).unwrap();
+        for (name, text) in [("catalina.2026-12-26.log", "a"), ("catalina.2026-12-20.log.gz", "bb"), ("viejos.zip", "ccc")] {
+            fs::write(dir.join("logs").join(name), text).unwrap();
+        }
+        let inst = Instance { home: dir.to_string_lossy().into_owned(), ..Default::default() };
+        let mut all: Vec<(String, u64)> = log_entries(&inst).into_iter().map(|f| (f.name, f.size)).collect();
+        all.sort();
+        // Los comprimidos se pueden descargar; las subcarpetas no aparecen.
+        assert_eq!(all, [("catalina.2026-12-20.log.gz".to_string(), 2), ("catalina.2026-12-26.log".to_string(), 1), ("viejos.zip".to_string(), 3)]);
+        // En la consola solo los de texto.
+        assert_eq!(log_files(&inst), ["catalina.2026-12-26.log"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

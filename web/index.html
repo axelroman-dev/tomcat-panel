@@ -415,6 +415,8 @@
         <select id="log-date" aria-label="Fecha del log" hidden></select>
         <input id="log-filter" type="search" placeholder="Filtrar líneas" aria-label="Filtrar líneas">
         <button id="log-clear">Limpiar vista</button>
+        <a id="log-download" class="button" download title="Descarga el archivo completo, no solo lo que se ve">Descargar</a>
+        <button id="log-files">Todos los archivos</button>
       </div>
       <div id="log" class="log" tabindex="0" aria-label="Salida del log"></div>
       <button id="log-bottom" class="log-bottom" hidden>Ir a lo más reciente</button>
@@ -738,6 +740,16 @@
     <button data-close>Seguir editando</button>
     <button id="diff-save" class="primary">Guardar</button>
   </div>
+</dialog>
+
+<dialog id="logs-dialog" class="wide">
+  <h3>Archivos de log</h3>
+  <p id="logs-hint" class="hint"></p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Archivo</th><th>Modificado</th><th class="num">Tamaño</th><th><span class="sr">Acciones</span></th></tr></thead>
+    <tbody id="logs-rows"></tbody>
+  </table></div>
+  <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 
 <dialog id="conf-history-dialog">

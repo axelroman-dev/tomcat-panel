@@ -212,6 +212,8 @@ mod tests {
         let post = Method::POST;
         assert_eq!(required(&get, "/instances", ""), Role::Viewer);
         assert_eq!(required(&get, "/instances/a/logs/stream", "file=x"), Role::Viewer);
+        assert_eq!(required(&get, "/instances/a/logs/files", ""), Role::Viewer);
+        assert_eq!(required(&get, "/instances/a/logs/download", "file=x"), Role::Viewer);
         assert_eq!(required(&get, "/instances/a/conf/file", "path=conf/tomcat-users.xml"), Role::Operator);
         assert_eq!(required(&get, "/panel-users", ""), Role::Admin);
         assert_eq!(required(&post, "/me/password", ""), Role::Viewer);

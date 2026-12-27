@@ -2170,6 +2170,7 @@ const loadLogFiles = attempt(async (id) => {
   fillLogDates(want);
   if (!logFile()) log.replaceChildren(el('div', { className: 'muted', textContent: 'Todavía no hay logs. Aparecerán cuando inicies Tomcat.' }));
   else if (!stream || logFile() !== before) openLog();
+  syncLogDownload();
 });
 
 function closeLog() {
@@ -2181,6 +2182,7 @@ function closeLog() {
 function openLog() {
   closeLog();
   const file = logFile();
+  syncLogDownload();
   if (!file) return;
   follow = true;
   stream = new EventSource(`/api/instances/${current}/logs/stream?file=${encodeURIComponent(file)}`);
@@ -2212,6 +2214,28 @@ log.addEventListener('scroll', () => {
 $('#log-bottom').onclick = () => { log.scrollTop = log.scrollHeight; };
 $('#log-type').onchange = () => { fillLogDates(); openLog(); };
 $('#log-date').onchange = openLog;
+
+const logUrl = (id, file) => `/api/instances/${id}/logs/download?file=${encodeURIComponent(file)}`;
+// El enlace de descarga sigue al log que está abierto.
+function syncLogDownload() {
+  const file = logFile(), a = $('#log-download');
+  a.hidden = !file;
+  if (file) a.href = logUrl(current, file);
+}
+
+$('#log-files').onclick = attempt(async () => {
+  const id = current;
+  const data = await api(`/instances/${id}/logs/files`);
+  const total = data.files.reduce((n, f) => n + f.size, 0);
+  $('#logs-hint').textContent = `Lo que hay en ${data.folder}: ${data.files.length} ${data.files.length === 1 ? 'archivo' : 'archivos'}, ${size(total)}. Los comprimidos no se pueden ver en la consola, pero sí descargar.`;
+  $('#logs-rows').replaceChildren(...(data.files.length ? data.files.map((f) => el('tr', {},
+    el('td', {}, el('span', { textContent: f.name }), LOG_NAMES[logKind(f.name).type] ? el('small', { textContent: LOG_NAMES[logKind(f.name).type] }) : null),
+    el('td', { textContent: new Date(f.modified * 1000).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' }) }),
+    el('td', { className: 'num', textContent: size(f.size) }),
+    el('td', { className: 'row-actions' }, el('a', { className: 'button', textContent: 'Descargar', download: '', href: logUrl(id, f.name) }))))
+    : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Todavía no hay logs. Aparecerán cuando inicies Tomcat.' }))]));
+  $('#logs-dialog').showModal();
+});
 $('#log-clear').onclick = () => log.replaceChildren();
 $('#log-filter').oninput = (e) => {
   const f = e.target.value.toLowerCase();

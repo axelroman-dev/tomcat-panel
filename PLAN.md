@@ -175,7 +175,7 @@ Después del MVP:
 
 ### Fase 9: otras mejoras
 
-- [ ] Descargar archivos de log
+- [x] Descargar archivos de log, uno por uno, también los comprimidos
 - [ ] Consola: leer `journalctl` en los Tomcat instalados como paquete
 - [ ] Consola: mostrar cada excepción junto con su traza, con «solo errores», «siguiente error» y pausa
 - [ ] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`

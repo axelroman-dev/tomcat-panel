@@ -221,7 +221,7 @@ Cada persona entra con su usuario. Hay tres roles:
 
 | Rol | Qué puede hacer |
 |---|---|
-| Solo lectura | Ver las instancias, las apps, las sesiones, los logs y el historial |
+| Solo lectura | Ver las instancias, las apps, las sesiones, los logs (y descargarlos) y el historial |
 | Operador | Además, iniciar, detener y reiniciar Tomcat y las apps, desplegar y restaurar WAR, quitar apps (con respaldo), cerrar sesiones y ver los archivos de configuración |
 | Admin | Todo: agregar, crear y configurar instancias, editar archivos, usuarios de Tomcat y variables, descargar versiones, borrar para siempre, administrar los usuarios del panel y los tokens de despliegue |
 
@@ -309,6 +309,8 @@ Cada 6 horas, y cada vez que una instancia se enciende, el panel se conecta a lo
 ## Consola
 
 La pestaña *Consola* muestra los logs de la instancia en vivo. Primero se elige el tipo de log: la consola de Tomcat, `catalina`, los errores de las apps (`localhost`), los accesos, el Manager… Si ese tipo rota por día, aparece una segunda lista con las fechas, con la más reciente primero. El filtro deja ver solo las líneas que contienen un texto, y los errores y avisos se marcan en color.
+
+*Descargar* baja el archivo completo que está abierto, no solo las líneas que se ven. *Todos los archivos* lista lo que hay en `logs/`, con su fecha y tamaño, también los logs viejos comprimidos (`.gz` o `.zip`), que no se pueden ver en la consola pero sí descargar. Cada descarga queda en el historial. Lo que Tomcat escriba mientras se descarga queda para la próxima.
 
 ## Cómo despliega un WAR
 
