@@ -235,6 +235,7 @@
             <label class="check switch"><input id="alerts-enabled" type="checkbox" form="alerts-form"> Enviar alertas</label>
           </div>
           <p class="hint">Un correo cuando algo necesita atención. El panel revisa las instancias cada 20 segundos, el disco cada 5 minutos y los certificados HTTPS cada 6 horas, y no repite el mismo aviso en 10 minutos. Cada envío queda en el historial.</p>
+          <p id="alerts-missing" class="hint" hidden></p>
         </div>
         <form id="alerts-form" class="cards" novalidate>
           <div class="card">

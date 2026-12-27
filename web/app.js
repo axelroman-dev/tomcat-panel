@@ -711,6 +711,15 @@ function syncAlerts() {
   f.password.disabled = !f.username.value.trim();
   f.disk_percent.disabled = !f.disk.checked;
   f.cert_days.disabled = !f.cert.checked;
+  // Sin servidor, remitente y destinatarios no hay cómo ni a quién avisar: no se puede encender
+  // (sí apagar, si ya lo estaba).
+  const sw = $('#alerts-enabled');
+  const missing = [!f.host.value.trim() && 'el servidor SMTP', !f.from.value.trim() && 'el remitente', !f.recipients.value.trim() && 'algún destinatario'].filter(Boolean);
+  sw.disabled = missing.length > 0 && !sw.checked;
+  const why = sw.disabled ? `Para activarlas falta${missing.length > 1 ? 'n' : ''} ${missing.join(', ').replace(/, ([^,]*)$/, ' y $1')}.` : '';
+  sw.closest('label').title = why;
+  $('#alerts-missing').textContent = why;
+  $('#alerts-missing').hidden = !why;
 }
 
 // Al cambiar el cifrado, el puerto de siempre para ese tipo (si no se había cambiado a mano).
@@ -720,6 +729,7 @@ alertsForm.security.onchange = () => {
   syncAlerts();
 };
 alertsForm.username.oninput = syncAlerts;
+for (const k of ['host', 'from', 'recipients']) alertsForm[k].addEventListener('input', syncAlerts);
 alertsForm.disk.onchange = syncAlerts;
 alertsForm.cert.onchange = syncAlerts;
 
@@ -745,6 +755,9 @@ alertsForm.addEventListener('submit', async (e) => {
     loadAlerts();
   } catch (err) {
     if (!err.cancelled) error.textContent = err.message;
+    // Lo envió el interruptor y no se guardó: vuelve a como estaba.
+    if (!e.submitter) $('#alerts-enabled').checked = !$('#alerts-enabled').checked;
+    syncAlerts();
   }
 });
 $('#alerts-enabled').onchange = () => alertsForm.requestSubmit();
