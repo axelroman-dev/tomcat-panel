@@ -238,7 +238,7 @@ function tourSteps() {
     admin && { at: '#add', title: 'Agregar instancia', text: 'Crea un Tomcat nuevo desde una versión que el panel descarga de Apache, con puertos libres y acceso al Manager ya configurado. También puedes registrar uno que ya tengas instalado.' },
     any && { at: '#home-cards .inst-card', title: 'Cada instancia', text: operator ? 'Su estado y sus datos principales. Con Abrir entras a ella; ahí están Iniciar, Detener y Reiniciar.' : 'Su estado y sus datos principales. Con Abrir entras a ella para ver sus apps y su consola.' },
     { at: '.home-activity', title: admin ? 'Actividad reciente' : 'Tu actividad reciente', text: admin ? 'Lo último que se hizo en el panel: quién, qué y con qué resultado. El historial completo está en Configuración.' : 'Lo último que hiciste en el panel. Tu historial completo está en Configuración.' },
-    { at: '#settings', title: 'Configuración', text: admin ? 'Tu cuenta y el tema claro u oscuro. Como administrador, también los usuarios del panel, las versiones de Tomcat, las alertas por correo y el historial.' : 'Tu cuenta, el tema claro u oscuro y tu historial.' },
+    { at: '#settings', title: 'Configuración', text: admin ? 'Tu cuenta y el tema claro u oscuro. Como administrador, también los usuarios del panel, las versiones de Tomcat, las alertas (correo, webhook y Telegram) y el historial.' : 'Tu cuenta, el tema claro u oscuro y tu historial.' },
     { at: '#me', title: 'Tu sesión', text: 'La sesión se cierra tras 30 minutos sin actividad. Las acciones delicadas, como detener Tomcat, te piden la contraseña otra vez.' },
     { title: 'Listo', text: 'Ya puedes empezar. Si quieres volver a ver este recorrido, está en Configuración → General.' },
   ].filter(Boolean);
@@ -686,24 +686,48 @@ function showSection(name) {
 
 // ---------- Alertas ----------
 const alertsForm = $('#alerts-form');
-let alertsPasswordSet = false;
+// Lo guardado que el navegador no ve: la contraseña SMTP, la URL del webhook y el token del bot.
+let alertsSaved = { password: false, url: false, urlHost: '', token: false };
+
+const WEBHOOK_HELP = {
+  slack: 'En Slack: una app con «Incoming Webhooks», o «Agregar un webhook entrante» en el canal. La URL empieza con https://hooks.slack.com/services/.',
+  teams: 'En el canal de Teams: Flujos de trabajo → «Enviar alertas webhook a un canal» (o un flujo con el desencadenador «Al recibir una solicitud de webhook de Teams»). Los webhooks viejos de conectores (webhook.office.com) ya no funcionan.',
+  json: 'El panel manda un POST con JSON: source, event (down, start, deploy, disk, cert o test), instance, title, text, host y time.',
+};
 
 const loadAlerts = attempt(async () => {
   const a = await api('/alerts');
   const f = alertsForm;
+  f.email.checked = a.email;
   f.host.value = a.smtp.host; f.port.value = a.smtp.port; f.security.value = a.smtp.security;
   f.username.value = a.smtp.username; f.from.value = a.smtp.from;
-  f.password.value = '';
-  alertsPasswordSet = a.smtp.password_set;
-  f.password.placeholder = alertsPasswordSet ? 'Guardada; escribe otra para cambiarla' : '';
   f.recipients.value = a.recipients.join('\n');
+  f.webhook_enabled.checked = a.webhook.enabled;
+  f.webhook_kind.value = a.webhook.kind;
+  f.telegram_enabled.checked = a.telegram.enabled;
+  f.telegram_chat.value = a.telegram.chat_id;
+  alertsSaved = { password: a.smtp.password_set, url: a.webhook.url_set, urlHost: a.webhook.url_host, token: a.telegram.token_set };
+  for (const k of ['password', 'webhook_url', 'telegram_token']) f[k].value = '';
+  f.password.placeholder = alertsSaved.password ? 'Guardada; escribe otra para cambiarla' : '';
+  f.webhook_url.placeholder = alertsSaved.url ? `Guardada (${alertsSaved.urlHost}); escribe otra para cambiarla` : 'https://…';
+  f.telegram_token.placeholder = alertsSaved.token ? 'Guardado; escribe otro para cambiarlo' : '123456789:AAH…';
   for (const k of ['down', 'start', 'deploy', 'disk', 'cert']) f[k].checked = a.events[k];
   f.disk_percent.value = a.disk_percent;
   f.cert_days.value = a.cert_days;
   $('#alerts-enabled').checked = a.enabled;
   f.querySelector('.form-error').textContent = '';
+  for (const p of f.querySelectorAll('.channel-error')) p.textContent = '';
   syncAlerts();
 });
+
+// Lo que le falta a cada canal, igual que lo revisa el servidor.
+function channelMissing(channel) {
+  const f = alertsForm, has = (k) => !!f[k].value.trim();
+  if (channel === 'email') return has('host') && has('from') && has('recipients') ? '' : 'el servidor SMTP, el remitente o algún destinatario';
+  if (channel === 'webhook') return has('webhook_url') || alertsSaved.url ? '' : 'la URL del webhook';
+  return (has('telegram_token') || alertsSaved.token) && has('telegram_chat') ? '' : 'el token del bot o el chat de Telegram';
+}
+const CHANNELS = [['email', 'email', 'correo'], ['webhook', 'webhook_enabled', 'webhook'], ['telegram', 'telegram_enabled', 'Telegram']];
 
 function syncAlerts() {
   const f = alertsForm;
@@ -711,12 +735,15 @@ function syncAlerts() {
   f.password.disabled = !f.username.value.trim();
   f.disk_percent.disabled = !f.disk.checked;
   f.cert_days.disabled = !f.cert.checked;
-  // Sin servidor, remitente y destinatarios no hay cómo ni a quién avisar: no se puede encender
-  // (sí apagar, si ya lo estaba).
+  $('#webhook-help').textContent = WEBHOOK_HELP[f.webhook_kind.value];
+  // Sin un canal activo y completo no hay cómo avisar: no se puede encender (sí apagar).
+  const on = CHANNELS.filter(([, box]) => f[box].checked);
+  const incomplete = on.find(([c]) => channelMissing(c));
   const sw = $('#alerts-enabled');
-  const missing = [!f.host.value.trim() && 'el servidor SMTP', !f.from.value.trim() && 'el remitente', !f.recipients.value.trim() && 'algún destinatario'].filter(Boolean);
-  sw.disabled = missing.length > 0 && !sw.checked;
-  const why = sw.disabled ? `Para activarlas falta${missing.length > 1 ? 'n' : ''} ${missing.join(', ').replace(/, ([^,]*)$/, ' y $1')}.` : '';
+  sw.disabled = (!on.length || !!incomplete) && !sw.checked;
+  const why = !sw.disabled ? '' : !on.length
+    ? 'Para activarlas, elige al menos un canal: correo, webhook o Telegram.'
+    : `Para enviar por ${incomplete[2]} falta ${channelMissing(incomplete[0])}.`;
   sw.closest('label').title = why;
   $('#alerts-missing').textContent = why;
   $('#alerts-missing').hidden = !why;
@@ -728,17 +755,18 @@ alertsForm.security.onchange = () => {
   if (Object.values(ports).includes(f.port.value)) f.port.value = ports[f.security.value];
   syncAlerts();
 };
-alertsForm.username.oninput = syncAlerts;
-for (const k of ['host', 'from', 'recipients']) alertsForm[k].addEventListener('input', syncAlerts);
-alertsForm.disk.onchange = syncAlerts;
-alertsForm.cert.onchange = syncAlerts;
+alertsForm.addEventListener('input', syncAlerts);
+alertsForm.addEventListener('change', syncAlerts);
 
 function alertsBody() {
   const f = alertsForm;
   return {
     enabled: $('#alerts-enabled').checked,
+    email: f.email.checked,
     smtp: { host: f.host.value, port: Number(f.port.value) || 0, security: f.security.value, username: f.username.value, password: f.password.value, from: f.from.value },
     recipients: f.recipients.value.split(/[\n,;]/).map((r) => r.trim()).filter(Boolean),
+    webhook: { enabled: f.webhook_enabled.checked, kind: f.webhook_kind.value, url: f.webhook_url.value },
+    telegram: { enabled: f.telegram_enabled.checked, token: f.telegram_token.value, chat_id: f.telegram_chat.value },
     events: { down: f.down.checked, start: f.start.checked, deploy: f.deploy.checked, disk: f.disk.checked, cert: f.cert.checked },
     disk_percent: Number(f.disk_percent.value) || 0,
     cert_days: Number(f.cert_days.value) || 0,
@@ -762,21 +790,30 @@ alertsForm.addEventListener('submit', async (e) => {
 });
 $('#alerts-enabled').onchange = () => alertsForm.requestSubmit();
 
-$('#alerts-test').onclick = async () => {
-  const b = $('#alerts-test'), error = alertsForm.querySelector('.form-error');
-  error.textContent = '';
-  b.disabled = true;
-  b.textContent = 'Enviando…';
-  try {
-    const r = await api('/alerts/test', 'POST', alertsBody());
-    toast(`Correo de prueba enviado a ${r.to.join(', ')}.`);
-  } catch (err) {
-    if (!err.cancelled) error.textContent = err.message;
-  } finally {
-    b.disabled = false;
-    b.textContent = 'Enviar correo de prueba';
-  }
-};
+// Cada canal se prueba con lo que hay en el formulario, sin guardarlo. El error queda en su tarjeta.
+for (const b of alertsForm.querySelectorAll('.alerts-test')) {
+  b.onclick = async () => {
+    const card = b.closest('fieldset');
+    let error = card.querySelector('.channel-error');
+    if (!error) {
+      error = el('p', { className: 'form-error channel-error', role: 'alert' });
+      b.closest('.buttons').before(error);
+    }
+    error.textContent = '';
+    const label = b.textContent;
+    b.disabled = true;
+    b.textContent = 'Enviando…';
+    try {
+      const r = await api(`/alerts/test?channel=${b.dataset.channel}`, 'POST', alertsBody());
+      toast(`Prueba enviada: ${r.to}.`);
+    } catch (err) {
+      if (!err.cancelled) error.textContent = err.message;
+    } finally {
+      b.disabled = false;
+      b.textContent = label;
+    }
+  };
+}
 
 $('#settings').onclick = () => openConfig();
 $('#config-close').onclick = closeConfig;
@@ -1547,7 +1584,7 @@ importForm.addEventListener('submit', async (e) => {
           el('td', {}, el('code', { textContent: x.folder }), x.exists ? null : el('small', { className: 'error', textContent: 'No existe en este servidor' }))))
           : [el('tr', {}, el('td', { colSpan: 2, className: 'muted', textContent: 'Sin instancias.' }))])))),
       el('p', { textContent: `Usuarios: ${d.users.map((u) => `${u.username} (${u.role})`).join(', ')}.` }),
-      el('p', { textContent: `Alertas por correo: ${d.alerts ? 'activadas' : 'desactivadas'}.` }),
+      el('p', { textContent: `Alertas: ${d.alerts ? 'activadas' : 'desactivadas'}.` }),
       missing.length ? el('p', { className: 'notice warn', textContent: `${missing.length === 1 ? 'Una carpeta no existe' : `${missing.length} carpetas no existen`} en este servidor. Cópialas a la misma ruta antes de encender esas instancias, o quítalas después de importar.` }) : null,
       el('p', { className: 'notice warn', textContent: 'Se reemplazan todas las instancias, usuarios y alertas de este panel. Se cierran las sesiones abiertas de los demás: entran de nuevo con la contraseña que tenían en el archivo.' })].filter(Boolean));
     box.hidden = false;

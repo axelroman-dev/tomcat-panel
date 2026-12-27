@@ -259,25 +259,50 @@ En *Ajustes → Recuperación* de cada instancia (solo admins) hay dos opciones,
 - **Reiniciar si se cae:** si Tomcat se detiene sin que nadie lo pida desde el panel, el panel lo vuelve a iniciar. Lo nota en unos 20 segundos y comprueba la configuración antes de iniciarlo. Si no queda encendido, lo intenta otra vez al minuto, hasta 3 veces en 15 minutos. Después se rinde y avisa, hasta que alguien inicie la instancia. Detenerla desde el panel corta los reintentos.
 - **Encender al iniciar el panel:** al arrancar, el panel enciende las instancias marcadas que estén apagadas, de a una.
 
-Cada intento queda en el historial como usuario `sistema`, y las alertas por correo avisan de la caída, de cuando vuelve y de cuando el reinicio se rinde.
+Cada intento queda en el historial como usuario `sistema`, y las alertas avisan de la caída, de cuando vuelve y de cuando el reinicio se rinde.
 
 Para que un Tomcat vuelva solo después de un reinicio del servidor, el panel tiene que arrancar con el equipo: mira [Dejarlo como servicio](#dejarlo-como-servicio). Un Tomcat que corre como servicio del sistema no lo necesita, porque lo inicia el propio sistema.
 
-## Alertas por correo
+## Alertas
 
-En *Configuración → Alertas* (solo admins) se configura el servidor de correo y qué eventos avisan:
+En *Configuración → Alertas* (solo admins) se elige por dónde llegan los avisos y cuáles. Hay tres canales, que se pueden usar a la vez; cada uno tiene su interruptor y su botón de prueba. El interruptor general *Enviar alertas* no se puede encender hasta que haya al menos un canal activo y completo.
 
-- **Servidor SMTP:** dirección, puerto, cifrado (STARTTLS en el 587, TLS en el 465 o sin cifrar), usuario y contraseña si el servidor los pide, y remitente. La contraseña se guarda cifrada con los demás secretos y no vuelve al navegador. Sin cifrar solo conviene con un servidor en el mismo equipo o la red interna.
+### Correo
+
+- **Servidor SMTP:** dirección, puerto, cifrado (STARTTLS en el 587, TLS en el 465 o sin cifrar), usuario y contraseña si el servidor los pide, y remitente. Sin cifrar solo conviene con un servidor en el mismo equipo o la red interna.
 - **Destinatarios:** uno por línea, también con nombre (`Ana Pérez <ana@empresa.com>`).
-- **Qué avisa:**
-    - un Tomcat encendido se detuvo sin que nadie lo pidiera desde el panel, y otro aviso cuando vuelve;
-    - iniciar o reiniciar desde el panel falló;
-    - un despliegue o una restauración falló;
-    - el disco de una instancia o de `panel-data` pasa del límite (90 % por defecto);
-    - el certificado HTTPS de un Tomcat vence en menos de 21 días (se puede cambiar), con un recordatorio diario.
-- **Enviar correo de prueba** usa lo que está en el formulario, sin guardarlo, y muestra el error del servidor con una pista si falla.
 
-El panel revisa las instancias cada 20 segundos, el disco cada 5 minutos y los certificados HTTPS cada 6 horas. Detener, reiniciar o desplegar desde el panel no cuenta como caída. El mismo aviso no se repite en 10 minutos, y un disco que sigue lleno se recuerda una vez al día. Cada envío queda en el historial como usuario `sistema`, con su resultado. Cambiar la configuración o enviar el correo de prueba pide la contraseña otra vez.
+### Webhook: Slack, Teams u otro sistema
+
+Se pega la URL del webhook y se elige el servicio, porque cada uno espera otra forma de mensaje:
+
+- **Slack:** un *Incoming Webhook* del canal (`https://hooks.slack.com/services/…`). El mensaje va con el título en negrita.
+- **Microsoft Teams:** un flujo de *Flujos de trabajo* (Workflows) con el desencadenador «Al recibir una solicitud de webhook de Teams», por ejemplo la plantilla «Enviar alertas webhook a un canal». El panel manda una Adaptive Card. Los webhooks viejos de conectores (`webhook.office.com`) Microsoft los retiró en 2026 y ya no funcionan.
+- **Otro: JSON propio:** un `POST` con `{"source": "tomcat-panel", "event", "instance", "title", "text", "host", "time"}`. `event` es `down`, `start`, `deploy`, `disk`, `cert` o `test`.
+
+### Telegram
+
+1. Crea un bot con [@BotFather](https://t.me/BotFather): te da el token (`123456789:AAH…`).
+2. Elige a dónde escribe: tu chat con el bot (escríbele algo primero, porque un bot no puede empezar la conversación), un grupo donde lo agregues o un canal donde sea administrador.
+3. Para saber el número del chat, abre `https://api.telegram.org/bot<token>/getUpdates` después de escribirle: está en `chat` → `id`. Los grupos tienen números negativos. Un canal público también se puede poner como `@nombre_del_canal`.
+
+Los mensajes van en texto plano, para que ningún carácter de un log rompa el formato, y se cortan si pasan del largo que permite Telegram.
+
+### Qué avisa
+
+Por todos los canales activos:
+
+- un Tomcat encendido se detuvo sin que nadie lo pidiera desde el panel, y otro aviso cuando vuelve;
+- iniciar o reiniciar desde el panel falló;
+- un despliegue o una restauración falló;
+- el disco de una instancia o de `panel-data` pasa del límite (90 % por defecto);
+- el certificado HTTPS de un Tomcat vence en menos de 21 días (se puede cambiar), con un recordatorio diario.
+
+El panel revisa las instancias cada 20 segundos, el disco cada 5 minutos y los certificados HTTPS cada 6 horas. Detener, reiniciar o desplegar desde el panel no cuenta como caída. El mismo aviso no se repite en 10 minutos, y un disco que sigue lleno se recuerda una vez al día. Cada envío, por cada canal, queda en el historial como usuario `sistema`, con su resultado.
+
+Los botones de prueba usan lo que está en el formulario, sin guardarlo, y muestran en la tarjeta del canal el error con una pista si falla. Cambiar la configuración o enviar una prueba pide la contraseña otra vez.
+
+La contraseña SMTP, la URL del webhook (lleva el token del canal) y el token del bot se guardan cifrados con los demás secretos y no vuelven al navegador: para cambiarlos se escribe otro. Tampoco aparecen en los errores ni en el historial, que solo muestran el servidor del webhook y el número del chat.
 
 ## Métricas
 
@@ -588,7 +613,8 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 - `src/users.rs`: usuarios y roles de `tomcat-users.xml`
 - `src/credentials.rs`: claves con hash en el formato de Tomcat
 - `src/secrets.rs`: secretos cifrados en `config.json`
-- `src/alerts.rs`: alertas por correo y monitoreo
+- `src/alerts.rs`: configuración de las alertas, envío por correo y monitoreo
+- `src/channels.rs`: alertas por webhook (Slack, Teams, JSON) y por Telegram
 - `src/metrics.rs`: muestras de CPU y memoria para las gráficas
 - `src/tokens.rs`: tokens para desplegar desde CI/CD
 - `src/transfer.rs`: exportar e importar la configuración del panel, con los secretos cifrados con una frase

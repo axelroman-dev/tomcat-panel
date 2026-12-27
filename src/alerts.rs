@@ -1,5 +1,6 @@
-//! Alertas por correo: la configuración de SMTP, el envío y el estado del monitoreo
-//! (qué instancias estaban encendidas, qué ya se avisó) para no repetir avisos.
+//! Alertas: la configuración de los canales (correo, webhook y Telegram), el envío por correo
+//! y el estado del monitoreo (qué instancias estaban encendidas, qué ya se avisó) para no
+//! repetir avisos. El envío por webhook y Telegram está en channels.rs.
 
 use lettre::{
     message::{header::ContentType, Mailbox},
@@ -86,14 +87,68 @@ impl Default for Events {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Alerts {
+/// A qué servicio va el webhook: cambia la forma del mensaje.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WebhookKind {
+    #[default]
+    Slack,
+    /// Un flujo de Workflows («Al recibir una solicitud de webhook de Teams»): una Adaptive Card.
+    Teams,
+    /// JSON con el evento, la instancia, el título y el texto, para otro sistema.
+    Json,
+}
+
+impl WebhookKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            WebhookKind::Slack => "Slack",
+            WebhookKind::Teams => "Teams",
+            WebhookKind::Json => "webhook",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Webhook {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub kind: WebhookKind,
+    /// Lleva el token del canal: se guarda cifrada y nunca vuelve al navegador.
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Telegram {
+    #[serde(default)]
+    pub enabled: bool,
+    /// El token del bot, de @BotFather: se guarda cifrado y nunca vuelve al navegador.
+    #[serde(default)]
+    pub token: String,
+    /// El chat, grupo o canal: un número (los grupos son negativos) o @nombre_del_canal.
+    #[serde(default)]
+    pub chat_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Alerts {
+    /// El interruptor general: sin él no sale nada por ningún canal.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Si las alertas van por correo. Falta en las configuraciones de antes de los otros
+    /// canales, cuando el correo era el único: ahí vale sí.
+    #[serde(default = "yes")]
+    pub email: bool,
     #[serde(default)]
     pub smtp: Smtp,
     #[serde(default)]
     pub recipients: Vec<String>,
+    #[serde(default)]
+    pub webhook: Webhook,
+    #[serde(default)]
+    pub telegram: Telegram,
     #[serde(default)]
     pub events: Events,
     /// Porcentaje de uso del disco desde el que se avisa.
@@ -114,7 +169,36 @@ fn default_disk() -> u8 {
 
 impl Default for Alerts {
     fn default() -> Self {
-        Alerts { enabled: false, smtp: Smtp::default(), recipients: Vec::new(), events: Events::default(), disk_percent: 90, cert_days: 21 }
+        Alerts {
+            enabled: false,
+            email: false,
+            smtp: Smtp::default(),
+            recipients: Vec::new(),
+            webhook: Webhook::default(),
+            telegram: Telegram::default(),
+            events: Events::default(),
+            disk_percent: 90,
+            cert_days: 21,
+        }
+    }
+}
+
+/// Por dónde sale una alerta.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Email,
+    Webhook,
+    Telegram,
+}
+
+impl Channel {
+    pub fn name(self) -> &'static str {
+        match self {
+            Channel::Email => "correo",
+            Channel::Webhook => "webhook",
+            Channel::Telegram => "Telegram",
+        }
     }
 }
 
@@ -127,10 +211,44 @@ pub enum Event {
     Cert,
 }
 
+impl Event {
+    /// Para el JSON del webhook genérico.
+    pub fn name(self) -> &'static str {
+        match self {
+            Event::Down => "down",
+            Event::Start => "start",
+            Event::Deploy => "deploy",
+            Event::Disk => "disk",
+            Event::Cert => "cert",
+        }
+    }
+}
+
 impl Alerts {
+    /// Lo que le falta a un canal para poder enviar, o nada si está completo.
+    pub fn missing(&self, channel: Channel) -> Option<&'static str> {
+        match channel {
+            Channel::Email if self.smtp.host.is_empty() || self.smtp.from.is_empty() || self.recipients.is_empty() => {
+                Some("el servidor SMTP, el remitente o algún destinatario")
+            }
+            Channel::Webhook if self.webhook.url.is_empty() => Some("la URL del webhook"),
+            Channel::Telegram if self.telegram.token.is_empty() || self.telegram.chat_id.is_empty() => Some("el token del bot o el chat de Telegram"),
+            _ => None,
+        }
+    }
+
+    /// Los canales encendidos y completos.
+    pub fn channels(&self) -> Vec<Channel> {
+        [(self.email, Channel::Email), (self.webhook.enabled, Channel::Webhook), (self.telegram.enabled, Channel::Telegram)]
+            .into_iter()
+            .filter(|(on, c)| *on && self.missing(*c).is_none())
+            .map(|(_, c)| c)
+            .collect()
+    }
+
     pub fn wants(&self, event: Event) -> bool {
         self.enabled
-            && !self.recipients.is_empty()
+            && !self.channels().is_empty()
             && match event {
                 Event::Down => self.events.down,
                 Event::Start => self.events.start,
@@ -175,11 +293,51 @@ impl Alerts {
         if !(1..=90).contains(&self.cert_days) {
             return Err("El aviso del certificado va entre 1 y 90 días antes.".into());
         }
-        if self.enabled && (s.host.is_empty() || s.from.is_empty() || self.recipients.is_empty()) {
-            return Err("Para enviar alertas faltan el servidor SMTP, el remitente o algún destinatario.".into());
+        let w = &mut self.webhook;
+        w.url = w.url.trim().to_string();
+        if !w.url.is_empty() {
+            let rest = w.url.strip_prefix("https://").or_else(|| w.url.strip_prefix("http://"));
+            if rest.is_none_or(|r| r.is_empty() || r.starts_with('/') || r.contains(char::is_whitespace)) {
+                return Err("La URL del webhook empieza con https:// y va sin espacios.".into());
+            }
+        }
+        let t = &mut self.telegram;
+        t.token = t.token.trim().to_string();
+        t.chat_id = t.chat_id.trim().to_string();
+        if !t.token.is_empty() && !valid_bot_token(&t.token) {
+            return Err("El token del bot tiene la forma 123456789:AAH…, como lo da @BotFather.".into());
+        }
+        if !t.chat_id.is_empty() && !valid_chat(&t.chat_id) {
+            return Err("El chat de Telegram es un número, como 123456789 o -1001234567890, o @nombre_del_canal.".into());
+        }
+        if self.enabled {
+            let on = [(self.email, Channel::Email), (self.webhook.enabled, Channel::Webhook), (self.telegram.enabled, Channel::Telegram)];
+            if !on.iter().any(|(enabled, _)| *enabled) {
+                return Err("Para enviar alertas, activa al menos un canal: correo, webhook o Telegram.".into());
+            }
+            for (enabled, channel) in on {
+                if let Some(what) = self.missing(channel).filter(|_| enabled) {
+                    return Err(format!("Para enviar por {} falta {what}.", channel.name()));
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// 123456789:AAH… : el número del bot, dos puntos y el secreto.
+fn valid_bot_token(token: &str) -> bool {
+    token.split_once(':').is_some_and(|(id, secret)| {
+        !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && secret.len() >= 20 && secret.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    })
+}
+
+fn valid_chat(chat: &str) -> bool {
+    if let Some(name) = chat.strip_prefix('@') {
+        return name.len() >= 4 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
+    let digits = chat.strip_prefix('-').unwrap_or(chat);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Envía un correo de texto a los destinatarios configurados.
@@ -377,12 +535,54 @@ mod tests {
         a.recipients.push("no es correo".into());
         assert!(a.validate().unwrap_err().contains("no es correo"));
         let mut b = Alerts { enabled: true, ..Default::default() };
-        assert!(b.validate().unwrap_err().contains("faltan"));
+        assert!(b.validate().unwrap_err().contains("al menos un canal"));
+        b.email = true;
+        assert!(b.validate().unwrap_err().contains("Para enviar por correo falta"));
         b.disk_percent = 100;
         b.enabled = false;
         assert!(b.validate().is_err());
         let mut w = Watch::default();
         assert!(w.allow("x") && !w.allow("x") && w.allow("y"));
         assert!(!Alerts::default().wants(Event::Down));
+    }
+
+    #[test]
+    fn canales() {
+        // Una configuración de antes de los otros canales: el correo sigue activo.
+        let old: Alerts = serde_json::from_str(r#"{"enabled": true, "smtp": {"host": "smtp.x", "from": "p@x.com"}, "recipients": ["a@x.com"]}"#).unwrap();
+        assert!(old.email && old.channels() == [Channel::Email] && old.wants(Event::Down));
+        // Una nueva empieza sin canales.
+        assert!(!Alerts::default().email);
+
+        let mut a = Alerts { enabled: true, ..Default::default() };
+        a.telegram = Telegram { enabled: true, token: " 123456789:AAHabcdefghijklmnopqrstuvwxyz_-12 ".into(), chat_id: "-1001234567890".into() };
+        a.validate().unwrap();
+        assert_eq!(a.telegram.token, "123456789:AAHabcdefghijklmnopqrstuvwxyz_-12");
+        assert_eq!(a.channels(), [Channel::Telegram]);
+        for bad in ["123", "abc:AAHabcdefghijklmnopqrstuvwxyz", "123:corto"] {
+            a.telegram.token = bad.into();
+            assert!(a.validate().unwrap_err().contains("token"), "{bad}");
+        }
+        a.telegram.token = "123456789:AAHabcdefghijklmnopqrstuvwxyz".into();
+        for (chat, ok) in [("123456789", true), ("@mi_canal", true), ("-100", true), ("mi canal", false), ("@ab", false), ("--1", false)] {
+            a.telegram.chat_id = chat.into();
+            assert_eq!(a.validate().is_ok(), ok, "{chat}");
+        }
+        a.telegram.chat_id = "123".into();
+
+        a.webhook = Webhook { enabled: true, kind: WebhookKind::Teams, url: String::new() };
+        assert!(a.validate().unwrap_err().contains("Para enviar por webhook falta la URL"));
+        for bad in ["hooks.slack.com/x", "ftp://x", "https://", "https:// x"] {
+            a.webhook.url = bad.into();
+            assert!(a.validate().unwrap_err().contains("https://"), "{bad}");
+        }
+        a.webhook.url = " https://prod-12.westus.logic.azure.com/workflows/abc ".into();
+        a.validate().unwrap();
+        assert_eq!(a.channels(), [Channel::Webhook, Channel::Telegram]);
+        // Apagadas, un canal incompleto no impide guardar.
+        a.enabled = false;
+        a.email = true;
+        a.validate().unwrap();
+        assert_eq!(a.missing(Channel::Email), Some("el servidor SMTP, el remitente o algún destinatario"));
     }
 }

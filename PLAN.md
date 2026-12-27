@@ -165,7 +165,7 @@ Después del MVP:
 - [x] Configurar SMTP desde el panel: servidor, puerto, cifrado (STARTTLS o TLS), usuario, contraseña y remitente, con botón de correo de prueba
 - [x] Alertas por correo cuando un Tomcat se cae (y cuando vuelve), no arranca, el disco se llena o un despliegue falla
 - [x] Elegir destinatarios y qué eventos avisan
-- [ ] Alertas por webhook (Slack o Teams), opcional
+- [x] Alertas por webhook (Slack, Teams o JSON propio) y por Telegram, con prueba por canal y los tokens cifrados
 - [x] Reinicio automático opcional si un Tomcat se cae, y encender las instancias al iniciar el panel
 - [x] Gráficas de CPU y memoria en el tiempo (1, 6 o 24 horas)
 - [x] Gráfica de sesiones en el tiempo, con el detalle por app
@@ -191,5 +191,5 @@ Después del MVP:
 - **Mismo usuario que Tomcat.** Con otro usuario, el panel puede no reconocer el proceso o no tener permisos.
 - **Acceso remoto.** Quien entra al panel puede ejecutar código en el servidor. Usar túnel SSH o HTTPS, nunca abierto a internet.
 - **Ejecutable de Linux.** El normal (`-l`) solo corre con la glibc del equipo donde se compiló o una más nueva. Para servidores conviene el estático (`-m`, con musl), que corre en cualquier distribución, también las antiguas.
-- **Credenciales guardadas.** La clave del Manager, la contraseña SMTP y los tokens de la API quedan en `panel-data`. Hay que protegerlos con permisos de archivo y no mostrarlos en la interfaz.
+- **Credenciales guardadas.** La clave del Manager, la contraseña SMTP, la URL del webhook, el token del bot de Telegram y los tokens de la API quedan en `panel-data`. Hay que protegerlos con permisos de archivo y no mostrarlos en la interfaz.
 - **El editor de configuración da mucho poder.** Quien edita `server.xml` o `setenv` puede ejecutar código en el servidor. Solo los administradores deben poder usarlo.

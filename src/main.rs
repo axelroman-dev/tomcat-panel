@@ -1,6 +1,7 @@
 mod accounts;
 mod alerts;
 mod certs;
+mod channels;
 mod logs;
 mod metrics;
 mod audit;
@@ -345,22 +346,35 @@ where
 // ---------- Alertas ----------
 
 /// Manda una alerta si ese evento está activado, sin repetir la misma en 10 minutos.
-/// El envío va aparte: quien avisa no espera al servidor de correo.
+/// El envío va aparte: quien avisa no espera al servidor de correo ni al webhook. Sale por cada
+/// canal activo, y cada envío queda en el historial con su resultado.
 fn notify(app: &Shared, event: alerts::Event, key: &str, instance: &str, subject: &str, body: &str) {
     let cfg = app.config.lock().unwrap().alerts.clone();
     if !cfg.wants(event) || !app.watch.lock().unwrap().allow(key) {
         return;
     }
-    let (app, instance, subject) = (app.clone(), instance.to_string(), format!("[Tomcat Panel] {subject}"));
-    let body = format!("{body}\n\n—\nServidor: {}\nFecha: {}\nEnviado por Tomcat Panel. Las alertas se configuran en Configuración → Alertas.", alerts::host_name(), chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
-    tokio::spawn(async move {
-        let result = alerts::send(&cfg, &subject, &body).await;
-        let (outcome, detail) = match &result {
-            Ok(()) => ("ok", format!("{subject} → {}", cfg.recipients.join(", "))),
-            Err(e) => ("error", format!("{subject}: {e}")),
-        };
-        app.log_as("sistema", &instance, "Enviar alerta", outcome, &detail);
-    });
+    let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let body = format!("{body}\n\n—\nServidor: {}\nFecha: {time}\nEnviado por Tomcat Panel. Las alertas se configuran en Configuración → Alertas.", alerts::host_name());
+    for channel in cfg.channels() {
+        let (app, cfg, instance, subject, body, time) = (app.clone(), cfg.clone(), instance.to_string(), subject.to_string(), body.clone(), time.clone());
+        tokio::spawn(async move {
+            let message = channels::Message { event: event.name(), instance: &instance, title: &subject, body: &body };
+            let (outcome, detail) = match deliver(&cfg, channel, &message, &time).await {
+                Ok(to) => ("ok", format!("{subject} → {to}")),
+                Err(e) => ("error", format!("{subject} ({}): {e}", channel.name())),
+            };
+            app.log_as("sistema", &instance, "Enviar alerta", outcome, &detail);
+        });
+    }
+}
+
+/// Manda una alerta por un canal. Devuelve a dónde fue, sin secretos, para el historial.
+async fn deliver(cfg: &alerts::Alerts, channel: alerts::Channel, m: &channels::Message<'_>, time: &str) -> Result<String, String> {
+    match channel {
+        alerts::Channel::Email => alerts::send(cfg, &format!("[Tomcat Panel] {}", m.title), m.body).await.map(|()| format!("correo a {}", cfg.recipients.join(", "))),
+        alerts::Channel::Webhook => channels::send_webhook(&cfg.webhook, m, &alerts::host_name(), time).await,
+        alerts::Channel::Telegram => channels::send_telegram(&cfg.telegram, m).await,
+    }
 }
 
 /// Cada 20 segundos: instancias que se cayeron o volvieron, y discos llenos.
@@ -750,12 +764,16 @@ struct AlertsBody {
     alerts: alerts::Alerts,
 }
 
-/// Lo que ve el navegador: todo menos la contraseña.
+/// Lo que ve el navegador: todo menos la contraseña, la URL del webhook y el token del bot.
 fn alerts_json(a: &alerts::Alerts) -> Value {
     let mut v = json!(a);
-    let set = !a.smtp.password.is_empty();
     v["smtp"]["password"] = json!("");
-    v["smtp"]["password_set"] = json!(set);
+    v["smtp"]["password_set"] = json!(!a.smtp.password.is_empty());
+    v["webhook"]["url"] = json!("");
+    v["webhook"]["url_set"] = json!(!a.webhook.url.is_empty());
+    v["webhook"]["url_host"] = json!(channels::shown_host(&a.webhook.url));
+    v["telegram"]["token"] = json!("");
+    v["telegram"]["token_set"] = json!(!a.telegram.token.is_empty());
     v
 }
 
@@ -764,22 +782,44 @@ async fn get_alerts(State(app): State<Shared>) -> Res<Json<Value>> {
     Ok(Json(alerts_json(&cfg)))
 }
 
-/// Lo del formulario, con la contraseña guardada si se dejó vacía.
+/// Lo del formulario, con la contraseña, la URL y el token guardados si se dejaron vacíos.
 fn alerts_from(app: &App, b: AlertsBody) -> Result<alerts::Alerts, String> {
     let mut a = b.alerts;
+    let saved = app.config.lock().unwrap().alerts.clone();
     if a.smtp.password.is_empty() {
-        a.smtp.password = app.config.lock().unwrap().alerts.smtp.password.clone();
+        a.smtp.password = saved.smtp.password;
     }
     if a.smtp.username.trim().is_empty() {
         a.smtp.password.clear();
+    }
+    if a.webhook.url.trim().is_empty() {
+        a.webhook.url = saved.webhook.url;
+    }
+    if a.telegram.token.trim().is_empty() {
+        a.telegram.token = saved.telegram.token;
     }
     a.validate()?;
     Ok(a)
 }
 
+/// Para el historial: por dónde salen, sin secretos.
+fn channels_text(a: &alerts::Alerts) -> String {
+    let mut parts = Vec::new();
+    if a.email {
+        parts.push(format!("correo por {}:{} a {} {}", a.smtp.host, a.smtp.port, a.recipients.len(), if a.recipients.len() == 1 { "destinatario" } else { "destinatarios" }));
+    }
+    if a.webhook.enabled {
+        parts.push(format!("{} ({})", a.webhook.kind.label(), channels::shown_host(&a.webhook.url)));
+    }
+    if a.telegram.enabled {
+        parts.push(format!("Telegram (chat {})", a.telegram.chat_id));
+    }
+    if parts.is_empty() { "sin canales".into() } else { parts.join(" · ") }
+}
+
 async fn save_alerts(State(app): State<Shared>, Json(b): Json<AlertsBody>) -> Res<Json<Value>> {
     let a = alerts_from(&app, b)?;
-    let detail = format!("{} · {}:{} · {} {}", if a.enabled { "activadas" } else { "desactivadas" }, a.smtp.host, a.smtp.port, a.recipients.len(), if a.recipients.len() == 1 { "destinatario" } else { "destinatarios" });
+    let detail = format!("{} · {}", if a.enabled { "activadas" } else { "desactivadas" }, channels_text(&a));
     {
         let mut config = app.config.lock().unwrap();
         config.alerts = a.clone();
@@ -789,23 +829,33 @@ async fn save_alerts(State(app): State<Shared>, Json(b): Json<AlertsBody>) -> Re
     Ok(Json(alerts_json(&a)))
 }
 
-/// Correo de prueba con lo que está en el formulario, sin guardarlo.
-async fn test_alerts(State(app): State<Shared>, Json(b): Json<AlertsBody>) -> Res<Json<Value>> {
-    let mut a = alerts_from(&app, b)?;
-    a.enabled = true;
+#[derive(Deserialize)]
+struct TestQuery {
+    channel: Option<alerts::Channel>,
+}
+
+/// Mensaje de prueba por un canal, con lo que está en el formulario y sin guardarlo.
+async fn test_alerts(State(app): State<Shared>, Query(q): Query<TestQuery>, Json(b): Json<AlertsBody>) -> Res<Json<Value>> {
+    let channel = q.channel.unwrap_or(alerts::Channel::Email);
+    let a = alerts_from(&app, b)?;
+    if let Some(what) = a.missing(channel) {
+        return Err(format!("Para probar por {} falta {what}.", channel.name()).into());
+    }
+    let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let body = format!(
-        "Este es un correo de prueba de Tomcat Panel, enviado por {}.\n\nSi lo recibes, las alertas van a llegar a esta dirección.\n\nServidor: {}\nFecha: {}",
+        "Es una prueba de Tomcat Panel, enviada por {}. Si la recibes, las alertas van a llegar aquí.\n\nServidor: {}\nFecha: {time}",
         current_user(),
         alerts::host_name(),
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
     );
-    match alerts::send(&a, "[Tomcat Panel] Correo de prueba", &body).await {
-        Ok(()) => {
-            app.log_action("", "Enviar correo de prueba", "ok", &a.recipients.join(", "));
-            Ok(Json(json!({ "ok": true, "to": a.recipients })))
+    let message = channels::Message { event: "test", instance: "", title: "Mensaje de prueba", body: &body };
+    let action = format!("Probar alertas por {}", channel.name());
+    match deliver(&a, channel, &message, &time).await {
+        Ok(to) => {
+            app.log_action("", &action, "ok", &to);
+            Ok(Json(json!({ "ok": true, "to": to })))
         }
         Err(e) => {
-            app.log_action("", "Enviar correo de prueba", "error", &e);
+            app.log_action("", &action, "error", &e);
             Err(e.into())
         }
     }
