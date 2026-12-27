@@ -9,6 +9,7 @@ mod confedit;
 mod credentials;
 mod deploy;
 mod envvars;
+mod java;
 mod provision;
 mod secrets;
 mod sessions;
@@ -16,7 +17,9 @@ mod tls;
 mod tokens;
 mod transfer;
 mod settings;
+mod templates;
 mod tomcat;
+mod upgrade;
 mod users;
 mod versions;
 
@@ -75,6 +78,9 @@ struct Config {
     /// Tokens para desplegar desde CI/CD.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tokens: Vec<tokens::ApiToken>,
+    /// Plantillas para crear instancias.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    templates: Vec<templates::Template>,
 }
 
 /// Quién hace la petición en curso y desde dónde, para anotarlo en los historiales.
@@ -1475,12 +1481,14 @@ fn owned_base(app: &App, inst: &Instance) -> Option<PathBuf> {
     if inst.base.is_empty() {
         return None;
     }
-    let base = fs::canonicalize(&inst.base).ok()?;
+    // Sin el prefijo \\?\ de Windows, como app.dir: si no, nunca coinciden.
+    let real = |p: &std::path::Path| fs::canonicalize(p).ok().map(|r| PathBuf::from(tomcat::plain_path(&r.to_string_lossy())));
+    let base = real(std::path::Path::new(&inst.base))?;
     if base.parent()? != app.dir.join("instances") {
         return None;
     }
     let shared = app.config.lock().unwrap().instances.iter().any(|i| {
-        i.id != inst.id && fs::canonicalize(i.base_dir()).is_ok_and(|b| b == base)
+        i.id != inst.id && real(&i.base_dir()).is_some_and(|b| b == base)
     });
     (!shared).then_some(base)
 }
@@ -2550,6 +2558,16 @@ async fn available_versions() -> Res<Json<Value>> {
     Ok(Json(json!(list.into_iter().map(|(v, java)| json!({ "version": v, "java": java })).collect::<Vec<_>>())))
 }
 
+#[derive(Deserialize)]
+struct ArchiveQuery {
+    branch: String,
+}
+
+/// Todas las versiones de una rama, también las anteriores a la última.
+async fn archived_versions(Query(q): Query<ArchiveQuery>) -> Res<Json<Value>> {
+    Ok(Json(json!(versions::archived(&q.branch).await?)))
+}
+
 async fn download_version(State(app): State<Shared>, Path(version): Path<String>) -> Res<Json<Value>> {
     if !versions::valid(&version) || versions::java_needed(&version).is_none() {
         return Err("Esa versión no se ofrece.".to_string().into());
@@ -2579,12 +2597,70 @@ async fn remove_version(State(app): State<Shared>, Path(version): Path<String>) 
     Ok(Json(json!({ "ok": true })))
 }
 
+// ---------- Versiones de Java ----------
+
+fn java_users(app: &App, home: &std::path::Path) -> Vec<String> {
+    let real = |p: &std::path::Path| fs::canonicalize(p).unwrap_or(p.to_path_buf());
+    let home = real(home);
+    app.config.lock().unwrap().instances.iter()
+        .filter(|i| !i.java_home.is_empty() && real(std::path::Path::new(&i.java_home)) == home)
+        .map(|i| i.name.clone())
+        .collect()
+}
+
+async fn list_java(State(app): State<Shared>) -> Json<Value> {
+    let installed: Vec<Value> = java::installed(&app.dir)
+        .into_iter()
+        .map(|j| json!({
+            "folder": j.folder,
+            "path": tomcat::plain_path(&j.path.to_string_lossy()),
+            "version": j.version,
+            "major": j.major,
+            "used_by": java_users(&app, &j.path),
+        }))
+        .collect();
+    Json(json!({ "installed": installed, "downloads": java::downloads() }))
+}
+
+async fn available_java() -> Res<Json<Value>> {
+    Ok(Json(json!(java::available().await?)))
+}
+
+/// POST con la versión mayor (17) descarga; DELETE con la carpeta borra.
+async fn download_java(State(app): State<Shared>, Path(major): Path<String>) -> Res<Json<Value>> {
+    let major: u32 = major.parse().ok().filter(|m| (8..100).contains(m)).ok_or("Versión de Java no válida.".to_string())?;
+    if java::downloads().get(&major.to_string()).is_some_and(|d| d.state != "error") {
+        return Err(Fail(StatusCode::CONFLICT, "Esa versión ya se está descargando.".into()));
+    }
+    app.log_action("", &format!("Descargar Java {major}"), "ok", "Eclipse Temurin, de Adoptium");
+    java::mark_started(major);
+    tokio::spawn(java::install(app.dir.clone(), major));
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn remove_java(State(app): State<Shared>, Path(folder): Path<String>) -> Res<Json<Value>> {
+    if !java::valid_folder(&folder) {
+        return Err("Carpeta no válida.".to_string().into());
+    }
+    let used = java_users(&app, &java::root(&app.dir).join(&folder));
+    if !used.is_empty() {
+        return Err(Fail(StatusCode::CONFLICT, format!("La usan estas instancias: {}. Cámbiales JAVA_HOME primero.", used.join(", "))));
+    }
+    java::remove(&app.dir, &folder)?;
+    app.log_action("", &format!("Borrar Java {folder}"), "ok", "");
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 struct NewInstance {
     name: String,
     version: String,
     #[serde(default)]
     java_home: String,
+    /// Plantilla de la que salen las opciones de Java y los puertos. La versión y JAVA_HOME
+    /// los rellena la interfaz con los de la plantilla, y se pueden cambiar.
+    #[serde(default)]
+    template: String,
 }
 
 /// Crea una instancia completa desde una versión descargada, con puertos libres y acceso al Manager.
@@ -2618,16 +2694,29 @@ async fn create_instance(State(app): State<Shared>, Json(body): Json<NewInstance
             taken.extend(x.connectors.iter().map(|c| c.port).chain(x.shutdown));
         }
     }
+    let template = if body.template.is_empty() {
+        None
+    } else {
+        Some(app.config.lock().unwrap().templates.iter().find(|t| t.id == body.template).cloned().ok_or("Esa plantilla ya no existe.".to_string())?)
+    };
+    let java_opts = match &template {
+        Some(t) => t.java_options(total_memory_mb())?,
+        None => String::new(),
+    };
+    let start = (
+        template.as_ref().and_then(|t| t.http_port).unwrap_or(templates::DEFAULT_HTTP),
+        template.as_ref().and_then(|t| t.shutdown_port).unwrap_or(templates::DEFAULT_SHUTDOWN),
+    );
     let id = random(10);
     let base = app.dir.join("instances").join(&id);
-    let created = provision::create_base(&home, &base, &taken).await?;
+    let created = provision::create_base(&home, &base, &taken, start).await?;
     let inst = Instance {
         id: id.clone(),
         name: name.clone(),
         home: home.to_string_lossy().into_owned(),
         base: created.base.to_string_lossy().into_owned(),
         java_home,
-        java_opts: String::new(),
+        java_opts: java_opts.clone(),
         service: String::new(),
         manager_user: provision::PANEL_USER.into(),
         manager_password: created.password,
@@ -2648,9 +2737,51 @@ async fn create_instance(State(app): State<Shared>, Json(body): Json<NewInstance
             return Err(e.into());
         }
     }
-    provision::write_meta(&base, &provision::Meta { name: name.clone(), version: body.version.clone(), java_home: body.java_home.trim().into(), java_opts: String::new() });
-    app.log_action(&name, "Crear instancia", "ok", &format!("Tomcat {}, puerto {}", body.version, created.http));
+    provision::write_meta(&base, &provision::Meta { name: name.clone(), version: body.version.clone(), java_home: body.java_home.trim().into(), java_opts });
+    let from = template.map(|t| format!(", plantilla {}", t.name)).unwrap_or_default();
+    app.log_action(&name, "Crear instancia", "ok", &format!("Tomcat {}, puerto {}{from}", body.version, created.http));
     Ok(Json(json!({ "id": id, "port": created.http })))
+}
+
+// ---------- Plantillas de instancia ----------
+
+async fn list_templates(State(app): State<Shared>) -> Json<Value> {
+    Json(json!(app.config.lock().unwrap().templates))
+}
+
+/// Crea una plantilla, o la reemplaza si trae el id de una que existe.
+async fn save_template(State(app): State<Shared>, Json(t): Json<templates::Template>) -> Res<Json<Value>> {
+    let mut t = t.clean()?;
+    t.java_options(total_memory_mb())?;
+    let mut config = app.config.lock().unwrap();
+    if config.templates.iter().any(|o| o.id != t.id && o.name.eq_ignore_ascii_case(&t.name)) {
+        return Err(Fail(StatusCode::CONFLICT, format!("Ya hay una plantilla llamada {}.", t.name)));
+    }
+    let action = match config.templates.iter_mut().find(|o| !t.id.is_empty() && o.id == t.id) {
+        Some(slot) => {
+            *slot = t.clone();
+            "Cambiar plantilla"
+        }
+        None => {
+            t.id = random(10);
+            config.templates.push(t.clone());
+            "Crear plantilla"
+        }
+    };
+    app.save(&config)?;
+    drop(config);
+    app.log_action("", action, "ok", &t.name);
+    Ok(Json(json!(t)))
+}
+
+async fn remove_template(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let mut config = app.config.lock().unwrap();
+    let at = config.templates.iter().position(|t| t.id == id).ok_or(Fail(StatusCode::NOT_FOUND, "Esa plantilla ya no existe.".into()))?;
+    let removed = config.templates.remove(at);
+    app.save(&config)?;
+    drop(config);
+    app.log_action("", "Borrar plantilla", "ok", &removed.name);
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- Instancias del panel sin registrar ----------
@@ -2785,6 +2916,145 @@ async fn setup_manager_user(State(app): State<Shared>, Path(id): Path<String>) -
     let detail = format!("Respaldo en {}", backup.display());
     app.log_action(&inst.name, "Configurar usuario del Manager", "ok", &detail);
     Ok(Json(json!({ "backup": backup, "manager_installed": manager, "running": tomcat::is_running(&inst).await })))
+}
+
+// ---------- Cambiar de versión de Tomcat ----------
+
+/// Por qué una instancia no puede cambiar de versión desde el panel, si es el caso.
+fn upgrade_blocker(inst: &Instance) -> Option<String> {
+    if !inst.service.is_empty() {
+        return Some("Este Tomcat corre como servicio: su CATALINA_HOME está en la configuración del servicio, no en el panel.".into());
+    }
+    let same = inst.base.is_empty() || fs::canonicalize(&inst.base).ok() == fs::canonicalize(&inst.home).ok();
+    if same {
+        return Some("Esta instancia tiene Tomcat y su configuración en la misma carpeta (sin un CATALINA_BASE aparte), así que no se puede cambiar de versión desde el panel.".into());
+    }
+    if inst.version().is_none() {
+        return Some("No pude leer la versión actual de Tomcat de esta instancia.".into());
+    }
+    None
+}
+
+#[derive(Deserialize)]
+struct UpgradeQuery {
+    #[serde(default)]
+    version: String,
+}
+
+/// Lo que pasaría al cambiar a otra versión, sin tocar nada.
+async fn upgrade_preview(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<UpgradeQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let current = inst.version().unwrap_or_default();
+    let candidates: Vec<Value> = versions::installed(&app.dir)
+        .into_iter()
+        .filter(|v| v.version != current)
+        .map(|v| json!({ "version": v.version, "java": versions::java_needed(&v.version) }))
+        .collect();
+    let mut out = json!({
+        "current": current,
+        "candidates": candidates,
+        "blocker": upgrade_blocker(&inst),
+        "running": tomcat::is_running(&inst).await,
+    });
+    if !q.version.is_empty() && out["blocker"].is_null() {
+        let (new_home, plan) = upgrade_plan(&app, &inst, &q.version)?;
+        let needed = versions::java_needed(&q.version).unwrap_or(8);
+        let found = provision::java_major(&inst.java_home).await;
+        out["plan"] = json!(plan);
+        out["java"] = json!({ "needed": needed, "found": found, "ok": found.is_some_and(|f| f >= needed) });
+        out["home"] = json!(tomcat::plain_path(&new_home.to_string_lossy()));
+    }
+    Ok(Json(out))
+}
+
+fn upgrade_plan(app: &App, inst: &Instance, version: &str) -> Result<(PathBuf, upgrade::Plan), String> {
+    if !versions::valid(version) {
+        return Err("Versión no válida.".into());
+    }
+    let new_home = versions::root(&app.dir).join(version);
+    if !new_home.join("lib").join("catalina.jar").is_file() {
+        return Err(format!("Tomcat {version} no está descargado. Descárgalo en Configuración → Versiones de Tomcat."));
+    }
+    let current = inst.version().ok_or("No pude leer la versión actual de Tomcat de esta instancia.")?;
+    if current == version {
+        return Err(format!("La instancia ya usa Tomcat {version}."));
+    }
+    let app_base = inst.server_xml().map(|x| x.app_base).unwrap_or_else(|_| inst.base_dir().join("webapps"));
+    let plan = upgrade::plan(std::path::Path::new(&inst.home), &new_home, &inst.base_dir(), &app_base, &current, version);
+    Ok((new_home, plan))
+}
+
+#[derive(Deserialize)]
+struct UpgradeBody {
+    version: String,
+}
+
+/// Cambia la instancia a otra versión descargada. Tomcat tiene que estar detenido.
+async fn upgrade_instance(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<UpgradeBody>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if let Some(why) = upgrade_blocker(&inst) {
+        return Err(why.into());
+    }
+    upgrade_plan(&app, &inst, &b.version)?;
+    let shared = app.clone();
+    run_op(&app, inst, format!("Cambiar a Tomcat {}", b.version), move |inst, rep| async move {
+        let app = shared;
+        if tomcat::is_running(&inst).await {
+            return Err("Detén Tomcat antes de cambiar de versión.".into());
+        }
+        let needed = versions::java_needed(&b.version).unwrap_or(8);
+        match provision::java_major(&inst.java_home).await {
+            None => return Err("No encontré la Java de esta instancia. Revisa JAVA_HOME en Ajustes.".into()),
+            Some(found) if found < needed => {
+                return Err(format!("Tomcat {} necesita Java {needed} o superior, y esta instancia usa la {found}. Cambia JAVA_HOME en Ajustes primero.", b.version))
+            }
+            Some(_) => {}
+        }
+        let (new_home, plan) = upgrade_plan(&app, &inst, &b.version)?;
+        let base = inst.base_dir();
+        let backup = upgrade::backup_dir(&base, &plan.from, &plan.to);
+        rep.step(&format!("Respaldando conf/ en {}", tomcat::plain_path(&backup.to_string_lossy())));
+        rep.step("Actualizando conf/ y el Manager");
+        upgrade::apply(&plan, &new_home, &base, &backup)?;
+        // Las JSP compiladas con la versión anterior no sirven.
+        logs::empty(&base.join("work"));
+        let home_text = new_home.to_string_lossy().into_owned();
+        let saved = {
+            let mut config = app.config.lock().unwrap();
+            match config.instances.iter_mut().find(|i| i.id == inst.id) {
+                Some(slot) => {
+                    slot.home = home_text.clone();
+                    let updated = slot.clone();
+                    app.save(&config).map(|_| updated)
+                }
+                None => Err("La instancia ya no está registrada.".to_string()),
+            }
+        };
+        let updated = match saved {
+            Ok(u) => u,
+            Err(e) => {
+                upgrade::undo(&plan, &base, &backup);
+                return Err(e);
+            }
+        };
+        if let Some(owned) = owned_base(&app, &updated) {
+            provision::write_meta(&owned, &provision::Meta { name: updated.name.clone(), version: b.version.clone(), java_home: updated.java_home.clone(), java_opts: updated.java_opts.clone() });
+        }
+        let mut summary = format!("De Tomcat {} a {}.", plan.from, plan.to);
+        if !plan.conf.keep.is_empty() {
+            summary.push_str(&format!(" Se conservaron tus cambios en {}.", plan.conf.keep.join(", ")));
+        }
+        rep.step("Comprobando la configuración con la versión nueva");
+        match tomcat::configtest(&updated).await {
+            tomcat::Check::Failed(lines) => {
+                let first = lines.first().cloned().unwrap_or_default();
+                rep.config_errors(lines);
+                Ok(Health::Warn(format!("{summary} La configuración tiene errores con la versión nueva y Tomcat no arrancaría: {first}. Corrígelos o vuelve a Tomcat {}.", plan.from)))
+            }
+            _ if !plan.apps.is_empty() => Ok(Health::Warn(format!("{summary} Revisa las apps: {}", plan.apps.join(" ")))),
+            _ => Ok(Health::Ok(format!("{summary} Ya puedes iniciarla."))),
+        }
+    })
 }
 
 // ---------- Sesiones ----------
@@ -3777,6 +4047,7 @@ async fn main() {
     }
     let data_dir = dir.clone();
     versions::clean_partial(&dir);
+    java::clean_partial(&dir);
     if let Err(e) = audit::migrate(&dir) {
         eprintln!("No pude separar el historial por mes: {e}");
     }
@@ -3865,8 +4136,15 @@ async fn main() {
         .route("/instances/{id}/restore", post(restore))
         .route("/versions", get(list_versions))
         .route("/versions/available", get(available_versions))
+        .route("/versions/archive", get(archived_versions))
         .route("/versions/{version}", post(download_version).delete(remove_version))
+        .route("/java", get(list_java))
+        .route("/java/available", get(available_java))
+        .route("/java/{x}", post(download_java).delete(remove_java))
+        .route("/templates", get(list_templates).post(save_template))
+        .route("/templates/{id}", delete(remove_template))
         .route("/instances/create", post(create_instance))
+        .route("/instances/{id}/upgrade", get(upgrade_preview).post(upgrade_instance))
         .route("/instances/unregistered", get(unregistered))
         .route("/instances/recover", post(recover_instance))
         .route("/instances/{id}/manager-user", post(setup_manager_user))

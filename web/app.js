@@ -479,7 +479,7 @@ document.querySelectorAll('[name=theme]').forEach((r) => (r.onchange = () => app
 let view = 'home';        // 'home', 'instances' o 'config'
 let before = 'home';      // a dónde vuelve «Volver» desde Configuración
 let section = 'general';
-const SECTIONS = ['general', 'accounts', 'versions', 'audit', 'alerts', 'tokens', 'transfer'];
+const SECTIONS = ['general', 'accounts', 'versions', 'templates', 'audit', 'alerts', 'tokens', 'transfer'];
 const sectionAllowed = (name) => {
   const need = document.querySelector(`[data-section=${name}]`)?.dataset.need;
   return SECTIONS.includes(name) && (!need || can(need));
@@ -490,7 +490,7 @@ function setView(next) {
   if (next === 'config' && view !== 'config') before = view;
   view = next;
   if (next !== 'config') {
-    clearTimeout(versionsTimer);
+    clearTimeout(versionsTimer); clearTimeout(javaTimer);
     // Con el inicio de sesión a la vista se conserva, para volver ahí después de entrar.
     if (location.hash.startsWith('#config') && !$('#panel').hidden) history.replaceState(null, '', location.pathname + location.search);
   }
@@ -666,7 +666,7 @@ function closeConfig() {
 
 function showSection(name) {
   section = name;
-  if (name !== 'versions') clearTimeout(versionsTimer);
+  if (name !== 'versions') { clearTimeout(versionsTimer); clearTimeout(javaTimer); }
   document.querySelectorAll('[data-section]').forEach((b) => {
     if (b.dataset.section === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
@@ -682,6 +682,7 @@ function showSection(name) {
   if (name === 'alerts') loadAlerts();
   if (name === 'transfer') resetImport();
   if (name === 'tokens') loadTokens();
+  if (name === 'templates') loadTemplates();
 }
 
 // ---------- Alertas ----------
@@ -906,8 +907,9 @@ function renderDetail(i) {
   document.querySelectorAll('#apps button, #apps select').forEach((b) => { b.disabled = locked; b.title = why; });
 
   if (!uploading) renderOp(i);
-  if (tabNow() === 'settings' && settingsData && settingsData.running !== i.running && !busy
-      && !$('#settings-panel').contains(document.activeElement)) loadSettings();
+  // También si cambió la versión de Tomcat: el formulario General guardaría la carpeta vieja.
+  if (tabNow() === 'settings' && settingsData && !busy && (settingsData.home !== i.config.home
+      || (settingsData.running !== i.running && !$('#settings-panel').contains(document.activeElement)))) loadSettings();
   const key = [i.id, busy, i.op?.kind, i.op?.outcome, i.op?.message].join('|');
   if (key !== appsKey && !busy) {
     appsKey = key;
@@ -1807,11 +1809,25 @@ let available = null; // última versión de cada rama, pedida a Apache una vez 
 
 function mb(n) { return `${(n / 1048576).toFixed(1)} MB`; }
 
+const DOWNLOAD_STATES = { preparando: 'Preparando', descargando: 'Descargando', verificando: 'Verificando el hash', descomprimiendo: 'Descomprimiendo' };
+
+// Estado de una descarga en una celda: avance, o el botón para empezarla o reintentarla.
+function downloadCell(cell, d, start) {
+  if (d && d.state !== 'error') {
+    cell.append(el('span', { textContent: DOWNLOAD_STATES[d.state] ?? d.state }));
+    if (d.state === 'descargando') cell.append(d.total
+      ? el('progress', { max: d.total, value: d.done, title: `${mb(d.done)} de ${mb(d.total)}` })
+      : el('span', { className: 'muted', textContent: mb(d.done) }));
+    return;
+  }
+  if (d?.error) cell.append(el('span', { className: 'form-error', textContent: d.error }));
+  cell.append(el('button', { className: 'primary', textContent: d?.error ? 'Reintentar' : 'Descargar', onclick: start }));
+}
+
 const renderVersions = attempt(async () => {
   clearTimeout(versionsTimer);
   const { installed, downloads } = await api('/versions');
   const have = new Set(installed.map((v) => v.version));
-  const states = { preparando: 'Preparando', descargando: 'Descargando', verificando: 'Verificando SHA-512', descomprimiendo: 'Descomprimiendo' };
 
   $('#installed-rows').replaceChildren(...(installed.length ? installed.map((v) => el('tr', {},
     el('td', { textContent: `Tomcat ${v.version}` }),
@@ -1825,20 +1841,16 @@ const renderVersions = attempt(async () => {
   if (!installed.length && $('#available-box').hidden && view === 'config' && section === 'versions') showAvailable(true);
 
   if (available) {
-    $('#available-rows').replaceChildren(...available.map((v) => {
-      const d = downloads[v.version];
+    const javaOf = (v) => available.find((a) => v.startsWith(a.version.split('.').slice(0, 2).join('.') + '.'))?.java;
+    // Las de la lista y, debajo, las versiones anteriores que se están descargando.
+    const listed = available.map((v) => v.version);
+    const extra = Object.keys(downloads).filter((v) => !listed.includes(v) && !have.has(v));
+    $('#available-rows').replaceChildren(...[...listed, ...extra].map((version) => {
+      const d = downloads[version];
       const cell = el('td', { className: 'row-actions' });
-      if (have.has(v.version)) cell.append(el('span', { className: 'muted', textContent: 'Descargada' }));
-      else if (d && d.state !== 'error') {
-        cell.append(el('span', { textContent: states[d.state] ?? d.state }));
-        if (d.state === 'descargando') cell.append(d.total
-          ? el('progress', { max: d.total, value: d.done, title: `${mb(d.done)} de ${mb(d.total)}` })
-          : el('span', { className: 'muted', textContent: mb(d.done) }));
-      } else {
-        if (d?.error) cell.append(el('span', { className: 'form-error', textContent: d.error }));
-        cell.append(el('button', { className: 'primary', textContent: d?.error ? 'Reintentar' : 'Descargar', onclick: () => downloadVersion(v.version) }));
-      }
-      return el('tr', {}, el('td', { textContent: `Tomcat ${v.version}` }), el('td', { textContent: `Java ${v.java}` }), cell);
+      if (have.has(version)) cell.append(el('span', { className: 'muted', textContent: 'Descargada' }));
+      else downloadCell(cell, d, () => downloadVersion(version));
+      return el('tr', {}, el('td', { textContent: `Tomcat ${version}` }), el('td', { textContent: `Java ${javaOf(version) ?? '?'}` }), cell);
     }));
   }
   const busy = Object.values(downloads).some((d) => d.state !== 'error');
@@ -1849,7 +1861,77 @@ const renderVersions = attempt(async () => {
 // Al abrir la sección solo se muestran las descargadas; las de Apache se piden al pulsar el botón.
 function openVersions() {
   renderVersions();
+  renderJava();
 }
+
+// ---------- Versiones de Java ----------
+
+let javaTimer = null;
+let javaAvailable = null;
+
+// Las Java del panel como sugerencias en cada campo JAVA_HOME.
+function fillJavaHomes(installed) {
+  $('#java-homes').replaceChildren(...installed.map((j) => el('option', { value: j.path, label: `Java ${j.version} (descargada por el panel)` })));
+}
+const loadJavaHomes = async () => { try { fillJavaHomes((await api('/java')).installed); } catch { /* sin sugerencias */ } };
+
+const renderJava = attempt(async () => {
+  clearTimeout(javaTimer);
+  const { installed, downloads } = await api('/java');
+  fillJavaHomes(installed);
+  $('#java-rows').replaceChildren(...(installed.length ? installed.map((j) => el('tr', {},
+    el('td', { textContent: `Java ${j.version}` }),
+    el('td', {}, el('code', { textContent: j.path })),
+    el('td', { textContent: j.used_by.length ? j.used_by.join(', ') : 'Ninguna instancia', className: j.used_by.length ? '' : 'muted' }),
+    el('td', { className: 'row-actions' }, el('button', {
+      className: 'danger', textContent: 'Borrar', disabled: j.used_by.length > 0,
+      title: j.used_by.length ? 'Cámbiales JAVA_HOME primero a las instancias que la usan.' : '',
+      onclick: () => removeJava(j),
+    }))))
+    : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'El panel todavía no descargó ninguna Java: las instancias usan la del servidor o la de su JAVA_HOME.' }))]));
+  if (javaAvailable) {
+    const have = new Set(installed.map((j) => j.major));
+    $('#java-available-rows').replaceChildren(...javaAvailable.map((j) => {
+      const cell = el('td', { className: 'row-actions' });
+      const d = downloads[j.major];
+      const plain = j.version.split(/[+-]/)[0];
+      const same = installed.some((x) => x.version === plain);
+      if (same && !d) cell.append(el('span', { className: 'muted', textContent: 'Descargada' }));
+      else downloadCell(cell, d, () => downloadJava(j.major));
+      const label = `Java ${j.major} (${plain})${have.has(j.major) && !same ? ', más nueva que la descargada' : ''}`;
+      return el('tr', {}, el('td', { textContent: label }), el('td', { textContent: mb(j.size) }), cell);
+    }));
+  }
+  const busy = Object.values(downloads).some((d) => d.state !== 'error');
+  if (busy && view === 'config' && section === 'versions') javaTimer = setTimeout(renderJava, 1000);
+});
+
+async function showJavaAvailable(open) {
+  $('#java-available-box').hidden = !open;
+  $('#java-more').setAttribute('aria-expanded', String(open));
+  $('#java-more').textContent = open ? 'Ocultar disponibles' : 'Descargar Java';
+  if (!open || javaAvailable) { renderJava(); return; }
+  $('#java-available-rows').replaceChildren(el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'Consultando Adoptium…' })));
+  try {
+    javaAvailable = await api('/java/available');
+  } catch (e) {
+    $('#java-available-rows').replaceChildren(el('tr', {}, el('td', { colSpan: 3, className: 'form-error', textContent: e.message })));
+    return;
+  }
+  renderJava();
+}
+$('#java-more').onclick = () => showJavaAvailable($('#java-available-box').hidden);
+
+const downloadJava = attempt(async (major) => {
+  await api(`/java/${major}`, 'POST');
+  renderJava();
+});
+
+const removeJava = attempt(async (j) => {
+  if (!(await ask(`¿Borrar Java ${j.version}?`, ['Se borra su carpeta de la carpeta del panel. Puedes volver a descargarla.'], 'Borrar', 'danger solid'))) return;
+  await api(`/java/${encodeURIComponent(j.folder)}`, 'DELETE');
+  renderJava();
+});
 
 async function showAvailable(open = true) {
   $('#available-box').hidden = !open;
@@ -1865,8 +1947,33 @@ async function showAvailable(open = true) {
     return;
   }
   renderVersions();
+  loadArchive();
 }
 $('#versions-more').onclick = () => showAvailable($('#available-box').hidden);
+
+// Versiones anteriores de una rama, del archivo de Apache. Se piden al abrir y al cambiar de rama.
+const archiveForm = $('#archive-form');
+const archiveCache = {};
+async function loadArchive() {
+  const branch = archiveForm.elements.branch.value, pick = archiveForm.elements.version, button = archiveForm.querySelector('button');
+  pick.disabled = button.disabled = true;
+  pick.replaceChildren(el('option', { textContent: 'Consultando…' }));
+  try {
+    archiveCache[branch] ??= await api(`/versions/archive?branch=${encodeURIComponent(branch)}`);
+  } catch (e) {
+    pick.replaceChildren(el('option', { textContent: 'No se pudo consultar' }));
+    toast(e.message);
+    return;
+  }
+  if (archiveForm.elements.branch.value !== branch) return;
+  pick.replaceChildren(...archiveCache[branch].map((v) => el('option', { value: v, textContent: `Tomcat ${v}` })));
+  pick.disabled = button.disabled = archiveCache[branch].length === 0;
+}
+archiveForm.elements.branch.onchange = loadArchive;
+archiveForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  downloadVersion(archiveForm.elements.version.value);
+});
 
 const downloadVersion = attempt(async (v) => {
   await api(`/versions/${v}`, 'POST');
@@ -1877,6 +1984,86 @@ const removeVersion = attempt(async (v) => {
   if (!(await ask(`¿Borrar Tomcat ${v}?`, ['Se borran sus archivos de la carpeta del panel. Puedes volver a descargarla.'], 'Borrar', 'danger solid'))) return;
   await api(`/versions/${v}`, 'DELETE');
   renderVersions();
+});
+
+// ---------- Plantillas de instancia ----------
+
+const templateForm = $('#template-form');
+
+// «Tomcat 11.0.30 · Memoria 512 MB a 2 GB · Puertos desde 9080»
+function templateSummary(t) {
+  const heap = t.xms && t.xmx ? `${human(t.xms)} a ${human(t.xmx)}` : t.xmx ? `hasta ${human(t.xmx)}` : t.xms ? `desde ${human(t.xms)}` : '';
+  return [
+    t.version && `Tomcat ${t.version}`,
+    heap && `Memoria ${heap}`,
+    (t.http_port || t.shutdown_port) && `Puertos desde ${t.http_port ?? 8080} y ${t.shutdown_port ?? 8005}`,
+    t.java_opts && t.java_opts,
+  ].filter(Boolean).join(' · ') || 'Los valores por defecto.';
+}
+
+function resetTemplateForm() {
+  templateForm.reset();
+  templateForm.elements.id.value = '';
+  templateForm.querySelector('.form-error').textContent = '';
+  $('#template-form-title').textContent = 'Nueva plantilla';
+  $('#template-cancel').hidden = true;
+}
+
+const loadTemplates = attempt(async () => {
+  const [list, { installed }] = await Promise.all([api('/templates'), api('/versions')]);
+  loadJavaHomes();
+  const pick = templateForm.elements.version, before = pick.value;
+  pick.replaceChildren(el('option', { value: '', textContent: 'La que elija quien crea la instancia' }),
+    ...installed.map((v) => el('option', { value: v.version, textContent: `Tomcat ${v.version}` })));
+  pick.value = before;
+  $('#template-rows').replaceChildren(...(list.length ? list.map((t) => el('tr', {},
+    el('td', { textContent: t.name }),
+    el('td', { textContent: t.version ? `Tomcat ${t.version}` : 'A elegir', className: t.version ? '' : 'muted' }),
+    el('td', { textContent: t.xmx ? `${t.xms ? `${human(t.xms)} a ` : 'hasta '}${human(t.xmx)}` : t.xms ? `desde ${human(t.xms)}` : 'Por defecto' }),
+    el('td', { textContent: `${t.http_port ?? 8080} y ${t.shutdown_port ?? 8005}` }),
+    el('td', { className: 'row-actions' },
+      el('button', { textContent: 'Editar', onclick: () => editTemplate(t, installed) }),
+      el('button', { className: 'danger', textContent: 'Borrar', onclick: () => removeTemplate(t) }))))
+    : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Todavía no hay plantillas.' }))]));
+});
+
+function editTemplate(t, installed) {
+  resetTemplateForm();
+  const f = templateForm.elements;
+  if (t.version && !installed.some((v) => v.version === t.version)) {
+    f.version.append(el('option', { value: t.version, textContent: `Tomcat ${t.version} (no descargada)` }));
+  }
+  for (const k of ['id', 'name', 'version', 'java_home', 'java_opts']) f[k].value = t[k] ?? '';
+  for (const k of ['xms', 'xmx', 'http_port', 'shutdown_port']) f[k].value = t[k] ?? '';
+  $('#template-form-title').textContent = `Editar ${t.name}`;
+  $('#template-cancel').hidden = false;
+  f.name.focus();
+}
+$('#template-cancel').onclick = resetTemplateForm;
+
+templateForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = templateForm.elements, error = templateForm.querySelector('.form-error');
+  const num = (v) => (v === '' ? null : +v);
+  error.textContent = '';
+  try {
+    await api('/templates', 'POST', {
+      id: f.id.value, name: f.name.value, version: f.version.value, java_home: f.java_home.value, java_opts: f.java_opts.value,
+      xms: num(f.xms.value), xmx: num(f.xmx.value), http_port: num(f.http_port.value), shutdown_port: num(f.shutdown_port.value),
+    });
+    toast(f.id.value ? 'Plantilla guardada.' : 'Plantilla creada.');
+    resetTemplateForm();
+    loadTemplates();
+  } catch (err) {
+    error.textContent = err.message;
+  }
+});
+
+const removeTemplate = attempt(async (t) => {
+  if (!(await ask(`¿Borrar la plantilla ${t.name}?`, ['Las instancias creadas con ella no cambian.'], 'Borrar', 'danger solid'))) return;
+  await api(`/templates/${t.id}`, 'DELETE');
+  if (templateForm.elements.id.value === t.id) resetTemplateForm();
+  loadTemplates();
 });
 
 // ---------- Crear instancia ----------
@@ -1899,14 +2086,32 @@ createForm.elements.version.onchange = () => {
   $('#create-java').textContent = java ? `Necesita Java ${java} o superior.` : '';
 };
 
+let createTemplates = [];
+
 const openCreate = attempt(async (version) => {
   createForm.reset();
+  loadJavaHomes();
   createForm.querySelector('.form-error').textContent = '';
   const { installed } = await api('/versions');
   fillCreateVersions(installed);
+  createTemplates = await api('/templates');
+  createForm.elements.template.replaceChildren(el('option', { value: '', textContent: 'Ninguna' }), ...createTemplates.map((t) => el('option', { value: t.id, textContent: t.name })));
+  $('#create-template-row').hidden = createTemplates.length === 0;
+  $('#create-template-info').textContent = '';
   if (typeof version === 'string') { createForm.elements.version.value = version; createForm.elements.version.onchange(); }
   $('#create-dialog').showModal();
 });
+
+// Elegir una plantilla rellena la versión y JAVA_HOME; la memoria y los puertos los pone el servidor.
+createForm.elements.template.onchange = () => {
+  const t = createTemplates.find((x) => x.id === createForm.elements.template.value);
+  $('#create-template-info').textContent = t ? templateSummary(t) : '';
+  if (!t) return;
+  const pick = createForm.elements.version;
+  if (t.version && [...pick.options].some((o) => o.value === t.version)) { pick.value = t.version; pick.onchange(); }
+  else if (t.version) $('#create-template-info').textContent += ` Tomcat ${t.version} no está descargado: elige otra versión.`;
+  createForm.elements.java_home.value = t.java_home;
+};
 $('#create-versions').onclick = async () => { $('#create-dialog').close(); await openConfig('versions'); showAvailable(true); };
 
 createForm.addEventListener('submit', async (e) => {
@@ -1917,7 +2122,7 @@ createForm.addEventListener('submit', async (e) => {
   button.disabled = true;
   button.textContent = 'Creando…';
   try {
-    const body = { name: createForm.elements.name.value, version: createForm.elements.version.value, java_home: createForm.elements.java_home.value };
+    const body = { name: createForm.elements.name.value, version: createForm.elements.version.value, java_home: createForm.elements.java_home.value, template: createForm.elements.template.value };
     const { id, port } = await api('/instances/create', 'POST', body);
     $('#create-dialog').close();
     current = null;
@@ -2566,6 +2771,7 @@ const loadSettings = attempt(async () => {
   const d = await api(`/instances/${id}/settings`);
   if (id !== current) return;
   settingsData = d;
+  settingsData.home = selected()?.config.home;
   for (const f of [portsForm, memoryForm]) f.querySelector('.form-error').textContent = '';
 
   $('#ports-rows').replaceChildren(...d.ports.map((r) => {
@@ -2583,6 +2789,8 @@ const loadSettings = attempt(async () => {
   fillGeneral();
   loadEnv(id);
   loadBackups(id);
+  loadUpgrade(id);
+  loadJavaHomes();
   recoveryForm.elements.auto_restart.checked = d.recovery.auto_restart;
   recoveryForm.elements.start_with_panel.checked = d.recovery.start_with_panel;
   recoveryForm.querySelector('.form-error').textContent = '';
@@ -2650,6 +2858,66 @@ memoryForm.addEventListener('submit', async (e) => {
     settingsSaved(r, 'Opciones de Java guardadas.');
   } catch (err) {
     error.textContent = err.message;
+  }
+});
+
+// ---------- Cambiar de versión de Tomcat ----------
+
+const upgradeForm = $('#upgrade-form');
+
+const loadUpgrade = attempt(async (id) => {
+  const d = await api(`/instances/${id}/upgrade`);
+  if (id !== current) return;
+  upgradeForm.querySelector('.form-error').textContent = '';
+  $('#upgrade-info').textContent = d.current ? `Ahora usa Tomcat ${d.current}.` : '';
+  const pick = upgradeForm.elements.version;
+  pick.replaceChildren(...d.candidates.map((v) => el('option', { value: v.version, textContent: `Tomcat ${v.version} (Java ${v.java ?? '?'} o superior)` })));
+  const note = d.blocker || (!d.candidates.length ? 'No hay otra versión descargada. Descarga una en Configuración → Versiones de Tomcat.' : '');
+  $('#upgrade-note').textContent = note;
+  $('#upgrade-note').hidden = !note;
+  pick.disabled = upgradeForm.querySelector('.primary').disabled = Boolean(note);
+});
+
+// Lo que el cambio va a hacer, en frases cortas para el diálogo de confirmación.
+function upgradeLines(d) {
+  const p = d.plan, lines = [];
+  const list = (title, items) => el('div', {}, el('p', { textContent: title }), el('ul', {}, ...items.map((t) => el('li', { textContent: t }))));
+  if (d.running) lines.push(el('p', { className: 'notice warn', textContent: 'Tomcat está encendido: detenlo antes de cambiar de versión.' }));
+  if (!d.java.ok) lines.push(el('p', { className: 'notice warn', textContent: d.java.found
+    ? `Tomcat ${p.to} necesita Java ${d.java.needed} o superior, y esta instancia usa la ${d.java.found}. Cambia JAVA_HOME en General primero.`
+    : 'No encontré la Java de esta instancia. Revisa JAVA_HOME en General.' }));
+  if (p.namespace_change) lines.push(el('p', { className: 'notice warn', textContent: p.to.split('.')[0] >= 10
+    ? 'Tomcat 10 en adelante usa jakarta.servlet en lugar de javax.servlet: las apps hechas para Tomcat 9 no funcionan sin migrarlas.'
+    : 'Tomcat 9 usa javax.servlet: las apps hechas para Tomcat 10 o superior (jakarta.servlet) no funcionan en él.' }));
+  if (p.apps.length) lines.push(list('Apps que probablemente no funcionen:', p.apps));
+  if (p.conf.replace.length || p.conf.add.length) lines.push(list('Pasan a los de la versión nueva, porque nadie los cambió:', [...p.conf.replace, ...p.conf.add].map((f) => `conf/${f}`)));
+  if (p.conf.keep.length) lines.push(list('Se quedan como están, porque tienen cambios tuyos:', p.conf.keep.map((f) => `conf/${f}`)));
+  if (p.important_kept.length) lines.push(el('p', { className: 'hint', textContent: `Al cambiar de rama, compara ${p.important_kept.map((f) => `conf/${f}`).join(', ')} con los de Tomcat ${p.to}: puede haber opciones nuevas o que ya no existen.` }));
+  for (const b of p.bundled) {
+    lines.push(el('p', { textContent: b.action === 'replace'
+      ? `La app ${b.name} se cambia por la de Tomcat ${p.to}${b.keeps_context ? ', conservando tu META-INF/context.xml' : ''}.`
+      : `La app ${b.name} no es la que trae Tomcat: se queda como está y puede no funcionar con la versión nueva.` }));
+  }
+  lines.push(el('p', { className: 'hint', textContent: 'Antes se respalda conf/ dentro de la instancia, en .panel-upgrade. Se vacía work/, y al terminar el panel comprueba la configuración con la versión nueva. Para volver, cambia otra vez a la versión anterior.' }));
+  return lines;
+}
+
+upgradeForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = upgradeForm.querySelector('.form-error'), id = current, version = upgradeForm.elements.version.value;
+  error.textContent = '';
+  try {
+    const d = await api(`/instances/${id}/upgrade?version=${encodeURIComponent(version)}`);
+    if (d.blocker) { error.textContent = d.blocker; return; }
+    const blocked = d.running || !d.java.ok;
+    const name = selected().config.name;
+    if (blocked) { await ask(`No se puede cambiar ${name} a Tomcat ${version} todavía`, upgradeLines(d), 'Entendido'); return; }
+    if (!(await ask(`¿Cambiar ${name} de Tomcat ${d.current} a ${version}?`, upgradeLines(d), `Cambiar a Tomcat ${version}`, 'warning solid'))) return;
+    await api(`/instances/${id}/upgrade`, 'POST', { version });
+    settingsFor = null;
+    await refresh();
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
   }
 });
 
@@ -3408,6 +3676,7 @@ $('#add').onclick = $('#add-first').onclick = async () => {
   $('#choose-recover').hidden = lost.length === 0;
   $('#recover-title').textContent = `Recuperar una instancia del panel (${lost.length})`;
   $('#add-dialog').showModal();
+  loadJavaHomes();
 };
 $('#choose-recover').onclick = () => { $('#add-dialog').close(); openRecover(); };
 

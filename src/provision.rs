@@ -128,14 +128,15 @@ pub struct Created {
 
 /// Arma un CATALINA_BASE nuevo en `base` a partir de una versión descargada en `home`.
 /// `taken` son los puertos que ya usan otras instancias registradas.
-pub async fn create_base(home: &Path, base: &Path, taken: &HashSet<u16>) -> Result<Created, String> {
+/// `start` son los puertos desde los que se busca uno libre: (HTTP, apagado).
+pub async fn create_base(home: &Path, base: &Path, taken: &HashSet<u16>, start: (u16, u16)) -> Result<Created, String> {
     if base.exists() {
         return Err(format!("Ya existe {}.", base.display()));
     }
-    let http = free_port(8080, taken).await.ok_or("No encontré un puerto HTTP libre desde el 8080.")?;
+    let http = free_port(start.0, taken).await.ok_or(format!("No encontré un puerto HTTP libre desde el {}.", start.0))?;
     let mut taken = taken.clone();
     taken.insert(http);
-    let shutdown = free_port(8005, &taken).await.ok_or("No encontré un puerto de apagado libre desde el 8005.")?;
+    let shutdown = free_port(start.1, &taken).await.ok_or(format!("No encontré un puerto de apagado libre desde el {}.", start.1))?;
 
     let template = fs::read_to_string(home.join("conf").join("server.xml")).map_err(|e| format!("No pude leer server.xml: {e}"))?;
     let server_xml = adapt_server_xml(&template, http, shutdown)?;

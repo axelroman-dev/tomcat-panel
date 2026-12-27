@@ -36,6 +36,9 @@ libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 # Alertas por correo, con el mismo TLS que las descargas en cada sistema.
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "tokio1-rustls-tls"] }
+# Java de Adoptium para Linux viene en .tar.gz (en Windows, en .zip). flate2 ya llega con zip.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream"] }

@@ -13,6 +13,8 @@ use std::{
 };
 
 const MIRROR: &str = "https://dlcdn.apache.org/tomcat";
+/// Todas las versiones publicadas; el espejo solo tiene la última de cada rama.
+const ARCHIVE: &str = "https://archive.apache.org/dist/tomcat";
 /// Ramas que se ofrecen: (carpeta en Apache, prefijo de versión, Java mínima).
 pub const BRANCHES: &[(&str, &str, u32)] = &[("tomcat-11", "11.0.", 17), ("tomcat-10", "10.1.", 11), ("tomcat-9", "9.0.", 8)];
 
@@ -59,11 +61,42 @@ pub fn java_needed(version: &str) -> Option<u32> {
     BRANCHES.iter().find(|(_, prefix, _)| version.starts_with(prefix)).map(|b| b.2)
 }
 
-fn client() -> Result<reqwest::Client, String> {
+pub fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("tomcat-panel")
         .connect_timeout(Duration::from_secs(15))
         .build()
+        .map_err(|e| e.to_string())
+}
+
+pub fn numbers(v: &str) -> Vec<u32> {
+    v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect()
+}
+
+/// Las versiones de una rama en un listado de Apache (`href="v11.0.30/"`), de la más nueva a la más vieja.
+fn parse_listing(html: &str, prefix: &str) -> Vec<String> {
+    let mut list: Vec<String> = html
+        .split("href=\"v")
+        .skip(1)
+        .filter_map(|s| s.split('/').next())
+        .filter(|v| v.starts_with(prefix) && valid(v))
+        .map(String::from)
+        .collect();
+    list.sort_by_key(|v| std::cmp::Reverse(numbers(v)));
+    list.dedup();
+    list
+}
+
+async fn listing(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    client
+        .get(url)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("No pude consultar las versiones en Apache: {e}"))?
+        .text()
+        .await
         .map_err(|e| e.to_string())
 }
 
@@ -72,27 +105,19 @@ pub async fn latest() -> Result<Vec<(String, u32)>, String> {
     let client = client()?;
     let mut out = Vec::new();
     for (folder, prefix, java) in BRANCHES {
-        let html = client
-            .get(format!("{MIRROR}/{folder}/"))
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| format!("No pude consultar las versiones en Apache: {e}"))?
-            .text()
-            .await
-            .map_err(|e| e.to_string())?;
-        let best = html
-            .split("href=\"v")
-            .skip(1)
-            .filter_map(|s| s.split('/').next())
-            .filter(|v| v.starts_with(prefix) && valid(v))
-            .max_by_key(|v| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>());
-        if let Some(v) = best {
-            out.push((v.to_string(), *java));
+        let html = listing(&client, &format!("{MIRROR}/{folder}/")).await?;
+        if let Some(v) = parse_listing(&html, prefix).into_iter().next() {
+            out.push((v, *java));
         }
     }
     Ok(out)
+}
+
+/// Todas las versiones de una rama ("11.0.", "10.1." o "9.0.") en el archivo de Apache.
+pub async fn archived(prefix: &str) -> Result<Vec<String>, String> {
+    let (folder, prefix, _) = BRANCHES.iter().find(|b| b.1 == prefix).ok_or("Esa rama no se ofrece.")?;
+    let html = listing(&client()?, &format!("{ARCHIVE}/{folder}/")).await?;
+    Ok(parse_listing(&html, prefix))
 }
 
 #[derive(Serialize)]
@@ -112,7 +137,7 @@ pub fn installed(data: &Path) -> Vec<Installed> {
                 .then(|| Installed { version: name, path: e.path().to_string_lossy().into_owned() })
         })
         .collect();
-    list.sort_by_key(|i| std::cmp::Reverse(i.version.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>()));
+    list.sort_by_key(|i| std::cmp::Reverse(numbers(&i.version)));
     list
 }
 
@@ -139,64 +164,41 @@ async fn try_install(data: &Path, version: &str) -> Result<(), String> {
         return Err("Esa versión ya está instalada.".into());
     }
     fs::create_dir_all(root(data)).map_err(|e| e.to_string())?;
-    let url = format!("{MIRROR}/{folder}/v{version}/bin/apache-tomcat-{version}.zip");
     let client = client()?;
-
-    let expected = client
-        .get(format!("{url}.sha512"))
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("No pude bajar el SHA-512: {e}"))?
-        .text()
-        .await
-        .map_err(|e| e.to_string())?
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    // El espejo solo tiene la última de cada rama; las anteriores están en el archivo.
+    let mut found = None;
+    for site in [MIRROR, ARCHIVE] {
+        let url = format!("{site}/{folder}/v{version}/bin/apache-tomcat-{version}.zip");
+        let res = client.get(format!("{url}.sha512")).timeout(Duration::from_secs(30)).send().await
+            .map_err(|e| format!("No pude bajar el SHA-512: {e}"))?;
+        if res.status() == reqwest::StatusCode::NOT_FOUND {
+            continue;
+        }
+        let text = res.error_for_status().map_err(|e| format!("No pude bajar el SHA-512: {e}"))?.text().await.map_err(|e| e.to_string())?;
+        found = Some((url, text));
+        break;
+    }
+    let (url, sha) = found.ok_or("Apache no tiene esa versión.")?;
+    let expected = sha.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     if expected.len() != 128 {
         return Err("Apache no publicó un SHA-512 válido para esa versión.".into());
     }
 
     let zip_path = root(data).join(format!(".descarga-{version}.zip"));
-    let res = client.get(&url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("No pude descargar: {e}"))?;
-    set(version, |d| {
-        d.state = "descargando".into();
-        d.total = res.content_length().unwrap_or(0);
-        d.done = 0;
-        d.error.clear();
-    });
-    let mut file = fs::File::create(&zip_path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha512::new();
-    let mut stream = res.bytes_stream();
-    let mut done = 0u64;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| {
-            let _ = fs::remove_file(&zip_path);
-            format!("La descarga se interrumpió: {e}")
-        })?;
-        hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|e| e.to_string())?;
-        done += chunk.len() as u64;
-        set(version, |d| d.done = done);
-    }
-    drop(file);
-
-    set(version, |d| d.state = "verificando".into());
-    let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if got != expected {
-        let _ = fs::remove_file(&zip_path);
-        return Err("El SHA-512 no coincide: el archivo llegó dañado o alterado. No se instaló.".into());
-    }
+    fetch_verified::<Sha512>(&client, &url, &zip_path, &expected, |p| set(version, |d| p.apply(d))).await?;
 
     set(version, |d| d.state = "descomprimiendo".into());
     let temp = root(data).join(format!(".tmp-{version}"));
-    let (zip_c, temp_c, prefix) = (zip_path.clone(), temp.clone(), format!("apache-tomcat-{version}/"));
-    let unpacked = tokio::task::spawn_blocking(move || unpack(&zip_c, &temp_c, &prefix))
-        .await
-        .unwrap_or_else(|_| Err("Falló la descompresión.".into()));
+    let (zip_c, temp_c) = (zip_path.clone(), temp.clone());
+    let unpacked = tokio::task::spawn_blocking(move || {
+        unpack(&zip_c, &temp_c)?;
+        if !temp_c.join("lib").join("catalina.jar").is_file() {
+            return Err("El zip no tiene la estructura de Tomcat esperada.".to_string());
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|_| Err("Falló la descompresión.".into()));
     let _ = fs::remove_file(&zip_path);
     if let Err(e) = unpacked {
         let _ = fs::remove_dir_all(&temp);
@@ -208,8 +210,60 @@ async fn try_install(data: &Path, version: &str) -> Result<(), String> {
     })
 }
 
-/// Descomprime quitando la carpeta raíz del zip, y deja ejecutables los scripts de bin/.
-fn unpack(zip_path: &Path, dest: &Path, prefix: &str) -> Result<(), String> {
+/// Avance de una descarga, para copiarlo a su `Download`.
+pub enum Progress {
+    Started(u64),
+    Done(u64),
+    Verifying,
+}
+
+impl Progress {
+    pub fn apply(&self, d: &mut Download) {
+        match *self {
+            Progress::Started(total) => {
+                d.state = "descargando".into();
+                d.total = total;
+                d.done = 0;
+                d.error.clear();
+            }
+            Progress::Done(done) => d.done = done,
+            Progress::Verifying => d.state = "verificando".into(),
+        }
+    }
+}
+
+/// Descarga `url` a `path` y comprueba su hash (SHA-512 o SHA-256, en hexadecimal). Si no
+/// coincide o se corta, borra el archivo.
+pub async fn fetch_verified<D: Digest>(client: &reqwest::Client, url: &str, path: &Path, expected: &str, mut progress: impl FnMut(Progress)) -> Result<(), String> {
+    let res = client.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("No pude descargar: {e}"))?;
+    progress(Progress::Started(res.content_length().unwrap_or(0)));
+    let mut file = fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut hasher = D::new();
+    let mut stream = res.bytes_stream();
+    let mut done = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| {
+            let _ = fs::remove_file(path);
+            format!("La descarga se interrumpió: {e}")
+        })?;
+        hasher.update(&chunk);
+        file.write_all(&chunk).map_err(|e| e.to_string())?;
+        done += chunk.len() as u64;
+        progress(Progress::Done(done));
+    }
+    drop(file);
+    progress(Progress::Verifying);
+    let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if !got.eq_ignore_ascii_case(expected) {
+        let _ = fs::remove_file(path);
+        return Err("El hash no coincide: el archivo llegó dañado o alterado. No se instaló.".into());
+    }
+    Ok(())
+}
+
+/// Descomprime quitando la carpeta raíz del zip (`apache-tomcat-X/`, `jdk-17…/`), y deja
+/// ejecutables los scripts de bin/.
+pub fn unpack(zip_path: &Path, dest: &Path) -> Result<(), String> {
     let _ = fs::remove_dir_all(dest);
     let mut zip = zip::ZipArchive::new(fs::File::open(zip_path).map_err(|e| e.to_string())?)
         .map_err(|_| "El zip está dañado.".to_string())?;
@@ -217,7 +271,7 @@ fn unpack(zip_path: &Path, dest: &Path, prefix: &str) -> Result<(), String> {
         let mut entry = zip.by_index(i).map_err(|_| "El zip está dañado.".to_string())?;
         // enclosed_name descarta rutas con .. o absolutas.
         let Some(name) = entry.enclosed_name() else { continue };
-        let Ok(rel) = name.strip_prefix(prefix.trim_end_matches('/')) else { continue };
+        let rel: PathBuf = name.components().skip(1).collect();
         if rel.as_os_str().is_empty() {
             continue;
         }
@@ -232,13 +286,10 @@ fn unpack(zip_path: &Path, dest: &Path, prefix: &str) -> Result<(), String> {
         let mut file = fs::File::create(&out).map_err(|e| e.to_string())?;
         std::io::copy(&mut entry, &mut file).map_err(|e| e.to_string())?;
         #[cfg(unix)]
-        if out.extension().is_some_and(|x| x == "sh") {
+        if out.extension().is_some_and(|x| x == "sh") || entry.unix_mode().is_some_and(|m| m & 0o111 != 0) {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&out, fs::Permissions::from_mode(0o755));
         }
-    }
-    if !dest.join("lib").join("catalina.jar").is_file() {
-        return Err("El zip no tiene la estructura de Tomcat esperada.".into());
     }
     Ok(())
 }
@@ -274,5 +325,12 @@ mod tests {
         assert_eq!(java_needed("10.1.2"), Some(11));
         assert_eq!(java_needed("11.0.30"), Some(17));
         assert_eq!(java_needed("10.0.1"), None);
+    }
+
+    #[test]
+    fn listado_de_apache() {
+        let html = r#"<a href="v11.0.9/">v11.0.9/</a> <a href="v11.0.10/">v11.0.10/</a> <a href="v11.0.0-M1/">x</a> <a href="v10.1.2/">y</a>"#;
+        assert_eq!(parse_listing(html, "11.0."), ["11.0.10", "11.0.9"]);
+        assert_eq!(parse_listing(html, "10.1."), ["10.1.2"]);
     }
 }

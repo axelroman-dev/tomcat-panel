@@ -171,6 +171,8 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
         ["instances", _, "action", "stop" | "restart" | "kill"] => true,
         // Cambia server.xml y tomcat-users.xml, y puede reiniciar Tomcat.
         ["instances", _, "users", "hash"] => true,
+        // Cambia conf/ y el Manager de la instancia.
+        ["instances", _, "upgrade"] => true,
         // A dónde van las alertas y con qué contraseña: el correo de prueba podría mandarla a otro servidor.
         ["alerts"] | ["alerts", "test"] => true,
         _ => false,

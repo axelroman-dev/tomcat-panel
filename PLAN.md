@@ -30,7 +30,7 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 | Interfaz             | Funciona en escritorio y móvil, con tema claro y oscuro                                                                                                 |
 | Documentación        | README con uso, varias instancias, túnel SSH y servicio de `systemd`                                                                                    |
 | Sesiones | Cuenta las sesiones activas de cada app y muestra el usuario, el inicio y la última actividad de cada una, con el Manager de Tomcat (rol manager-jmx) |
-| Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, crea instancias con puertos libres y configura el usuario del panel en `tomcat-users.xml` |
+| Versiones e instancias | Descarga Tomcat 9, 10.1 y 11 de Apache con SHA-512, también versiones anteriores, y Java Temurin de Adoptium. Crea instancias con puertos libres, desde cero o con una plantilla, configura el usuario del panel en `tomcat-users.xml` y cambia una instancia de versión de Tomcat |
 | Archivos de configuración | Edita `conf/`, los contextos de cada app y `setenv`, con validación, diferencias antes de guardar, historial y aviso de reinicio. Crea, sube y borra archivos propios en `conf/`, como el `.properties` de una app |
 | Usuarios de Tomcat | Agrega, edita y quita usuarios de `tomcat-users.xml` con casillas para los roles, sin reiniciar y sin tocar el resto del archivo |
 | Variables y secretos | Variables de entorno por instancia que el panel pasa a Tomcat al iniciarlo; los secretos no vuelven al navegador ni quedan en el historial. Se pueden pegar como un `.env` |
@@ -49,11 +49,11 @@ Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador,
 | Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
-Hay 47 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest las claves con hash comparadas con las de Tomcat el cifrado de los secretos y la configuración de las alertas el límite del reinicio automático, el promedio de las métricas y la lectura de certificados.
+Hay 61 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, el acceso por instancia, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest, las claves con hash comparadas con las de Tomcat, el cifrado de los secretos, la configuración de las alertas, el límite del reinicio automático, el promedio de las métricas, la lectura de certificados, el listado de versiones de Apache, el cambio de versión de una instancia, la Java descargada y las plantillas.
 
 ## Pendiente
 
-Los MVP de las fases 2 y 3 están hechos. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. También se pueden desactivar cuentas, las acciones delicadas piden otra vez la contraseña y las destructivas piden escribir el nombre. El historial se filtra en el servidor, se exporta a CSV y se guarda por mes con retención configurable. También sirve HTTPS propio, con tu certificado o uno autofirmado. Solo el admin ve la actividad de todos; los demás, la suya. Cada usuario ve un tour de bienvenida la primera vez. La Fase 4 está completa. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
+La Fase 2 está completa: versiones anteriores de Tomcat, cambiar una instancia de versión, Java propia y plantillas. El MVP de la Fase 3 está hecho. Ya están las pantallas de usuarios y roles de Tomcat, de puertos y memoria y de variables de entorno con secretos. La Fase 5 está hecha: las apps se despliegan, detienen y restauran sin reiniciar Tomcat, con historial por app. El MVP de la Fase 4 está hecho: usuarios del panel con roles y el usuario en los historiales. También están los permisos por instancia, el bloqueo tras intentos fallidos, el cierre por inactividad y la IP en el historial. También se pueden desactivar cuentas, las acciones delicadas piden otra vez la contraseña y las destructivas piden escribir el nombre. El historial se filtra en el servidor, se exporta a CSV y se guarda por mes con retención configurable. También sirve HTTPS propio, con tu certificado o uno autofirmado. Solo el admin ve la actividad de todos; los demás, la suya. Cada usuario ve un tour de bienvenida la primera vez. La Fase 4 está completa. Las pruebas en Windows real de la Fase 1 siguen pendientes y se pueden hacer en paralelo.
 
 ### Fase 1: validar lo que ya existe
 
@@ -81,10 +81,10 @@ MVP:
 
 Después del MVP:
 
-- [ ] Elegir versiones anteriores desde `archive.apache.org`
-- [ ] Cambiar una instancia a otra versión de Tomcat, avisando del cambio de `javax` a `jakarta` al pasar de 9 a 10 o superior
-- [ ] Descargar versiones de Java (por ejemplo Temurin) para no depender de la del servidor
-- [ ] Plantillas de instancia con memoria, puertos y Java predefinidos
+- [x] Elegir versiones anteriores desde `archive.apache.org`
+- [x] Cambiar una instancia a otra versión de Tomcat, avisando del cambio de `javax` a `jakarta` al pasar de 9 a 10 o superior: los archivos de `conf/` sin cambios pasan a los de la versión nueva, los cambiados se conservan, el Manager se reemplaza, con respaldo en `.panel-upgrade` y configtest al final
+- [x] Descargar Java (Eclipse Temurin JRE de Adoptium, con SHA-256) para no depender de la del servidor, y elegirla como JAVA_HOME
+- [x] Plantillas de instancia con versión, memoria, opciones y puertos de Java predefinidos
 
 ### Fase 3: configuración, variables y secretos
 

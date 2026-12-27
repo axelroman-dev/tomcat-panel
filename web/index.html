@@ -118,7 +118,8 @@
       <nav class="config-nav" aria-label="Secciones de la configuración">
         <button class="item" data-section="general">General</button>
         <button class="item" data-section="accounts" data-need="admin">Usuarios del panel</button>
-        <button class="item" data-section="versions" data-need="admin">Versiones de Tomcat</button>
+        <button class="item" data-section="versions" data-need="admin">Versiones de Tomcat y Java</button>
+        <button class="item" data-section="templates" data-need="admin">Plantillas de instancia</button>
         <button class="item" data-section="alerts" data-need="admin">Alertas</button>
         <button class="item" data-section="tokens" data-need="admin">Tokens de despliegue</button>
         <button class="item" data-section="transfer" data-need="admin">Exportar e importar</button>
@@ -348,11 +349,80 @@
             <thead><tr><th>Versión</th><th>Java mínima</th><th><span class="sr">Acciones</span></th></tr></thead>
             <tbody id="available-rows"></tbody>
           </table></div>
+          <form id="archive-form" class="inline-form">
+            <label>Versión anterior
+              <select name="branch" aria-label="Rama">
+                <option value="11.0.">Tomcat 11</option><option value="10.1.">Tomcat 10.1</option><option value="9.0.">Tomcat 9</option>
+              </select></label>
+            <label><span class="sr">Versión</span><select name="version" disabled><option>Elige una rama…</option></select></label>
+            <button class="primary" disabled>Descargar</button>
+            <small class="muted">Desde el archivo de Apache, para igualar la versión de otro servidor.</small>
+          </form>
         </div>
         <div class="table-wrap"><table>
           <thead><tr><th>Versión</th><th>Usada por</th><th><span class="sr">Acciones</span></th></tr></thead>
           <tbody id="installed-rows"></tbody>
         </table></div>
+
+        <div class="config-title">
+          <div class="section-head">
+            <h3 id="cfg-java-title">Versiones de Java</h3>
+            <button id="java-more" aria-expanded="false" aria-controls="java-available-box">Descargar Java</button>
+          </div>
+          <p class="hint">Eclipse Temurin (JRE) de Adoptium, verificado con SHA-256. Sirve para que cada instancia use su propia Java sin depender de la del servidor: Tomcat 9 pide Java 8, 10.1 pide 11 y 11 pide 17.</p>
+        </div>
+        <div id="java-available-box" class="available" hidden>
+          <div class="section-head">
+            <h4>Disponibles en Adoptium</h4>
+            <small>La última de cada versión con soporte largo (LTS).</small>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Versión</th><th>Tamaño</th><th><span class="sr">Acciones</span></th></tr></thead>
+            <tbody id="java-available-rows"></tbody>
+          </table></div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Versión</th><th>Carpeta (JAVA_HOME)</th><th>Usada por</th><th><span class="sr">Acciones</span></th></tr></thead>
+          <tbody id="java-rows"></tbody>
+        </table></div>
+      </section>
+
+      <section class="config-section" data-panel="templates" data-need="admin" aria-labelledby="cfg-templates-title" hidden>
+        <div class="config-title">
+          <h3 id="cfg-templates-title">Plantillas de instancia</h3>
+          <p class="hint">Valores para crear instancias iguales sin escribirlos cada vez: la versión de Tomcat, la Java, la memoria y desde qué puertos buscar uno libre. Se eligen en <em>Crear instancia</em>; cambiar una plantilla no toca las instancias ya creadas.</p>
+        </div>
+        <div class="cards">
+          <form id="template-form" class="card">
+            <h4 id="template-form-title">Nueva plantilla</h4>
+            <input type="hidden" name="id">
+            <label>Nombre <input name="name" maxlength="60" required placeholder="Producción"></label>
+            <label>Versión de Tomcat <select name="version"><option value="">La que elija quien crea la instancia</option></select></label>
+            <label>JAVA_HOME <input name="java_home" list="java-homes" placeholder="El del sistema" spellcheck="false"></label>
+            <div class="fields">
+              <label>Memoria inicial (MB) <input name="xms" type="number" min="64" step="64" placeholder="Por defecto"></label>
+              <label>Memoria máxima (MB) <input name="xmx" type="number" min="64" step="64" placeholder="Por defecto"></label>
+            </div>
+            <label>Otras opciones de Java <input name="java_opts" placeholder="-Dfile.encoding=UTF-8" spellcheck="false"></label>
+            <div class="fields">
+              <label>Puerto HTTP desde <input name="http_port" type="number" min="1024" max="65535" placeholder="8080"></label>
+              <label>Puerto de apagado desde <input name="shutdown_port" type="number" min="1024" max="65535" placeholder="8005"></label>
+            </div>
+            <small class="muted">El panel usa el primero libre desde esos números, sin repetir los de otras instancias.</small>
+            <p class="form-error" role="alert"></p>
+            <div class="buttons">
+              <button type="button" id="template-cancel" hidden>Cancelar</button>
+              <button class="primary">Guardar plantilla</button>
+            </div>
+          </form>
+          <div class="card wide-card">
+            <h4>Plantillas</h4>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Nombre</th><th>Tomcat</th><th>Memoria</th><th>Puertos desde</th><th><span class="sr">Acciones</span></th></tr></thead>
+              <tbody id="template-rows"></tbody>
+            </table></div>
+          </div>
+        </div>
       </section>
 
       <section class="config-section fill" data-panel="audit" aria-labelledby="cfg-audit-title" hidden>
@@ -517,7 +587,7 @@
               <label>Carpeta de Tomcat (CATALINA_HOME) <input name="home" required spellcheck="false"></label>
               <label>Carpeta de la instancia (CATALINA_BASE) <input name="base" placeholder="Igual que la carpeta de Tomcat" spellcheck="false"></label>
             </div>
-            <label>JAVA_HOME <input name="java_home" placeholder="El del sistema" spellcheck="false"></label>
+            <label>JAVA_HOME <input name="java_home" list="java-homes" placeholder="El del sistema" spellcheck="false"></label>
             <label>Servicio del sistema <input name="service" placeholder="Ninguno: el panel usa los scripts" spellcheck="false">
               <small>Si Tomcat corre como servicio, su nombre (por ejemplo tomcat10). En Linux, una unidad de usuario de systemd se escribe user:nombre.</small></label>
             <p id="general-lock" class="hint" hidden>Detén Tomcat para cambiar las carpetas o el servicio: si no, el panel dejaría de verlo.</p>
@@ -580,6 +650,15 @@
             <p id="memory-warn" class="notice warn" hidden></p>
             <p class="form-error" role="alert"></p>
             <div class="buttons"><button class="primary">Guardar</button></div>
+          </form>
+            <form id="upgrade-form" class="card">
+            <h3>Versión de Tomcat</h3>
+            <p id="upgrade-info" class="hint"></p>
+            <label>Cambiar a <select name="version"></select>
+              <small>Las versiones descargadas en Configuración → Versiones de Tomcat. Antes de cambiar, el panel te muestra qué archivos toca.</small></label>
+            <p id="upgrade-note" class="notice warn" hidden></p>
+            <p class="form-error" role="alert"></p>
+            <div class="buttons"><button class="primary">Revisar el cambio</button></div>
           </form>
             <form id="cleanup-form" class="card">
             <h3>Limpieza</h3>
@@ -687,7 +766,7 @@
       <label>Carpeta de la instancia (CATALINA_BASE)
         <input name="base" placeholder="Igual que la carpeta de Tomcat">
         <small>Solo si varias instancias comparten los mismos binarios.</small></label>
-      <label>JAVA_HOME <input name="java_home" placeholder="El del sistema"></label>
+      <label>JAVA_HOME <input name="java_home" list="java-homes" placeholder="El del sistema"></label>
       <label>Opciones de memoria y Java <input name="java_opts" placeholder="-Xms256m -Xmx1024m">
         <small>Se aplican la próxima vez que inicies con scripts.</small></label>
       <label>Servicio del sistema <input name="service" placeholder="tomcat10">
@@ -726,16 +805,20 @@
   <div class="buttons"><button data-close>Cancelar</button></div>
 </dialog>
 
+<datalist id="java-homes"></datalist>
+
 <dialog id="create-dialog">
   <form id="create-form">
     <h3>Crear instancia</h3>
     <label>Nombre <input name="name" required placeholder="Producción"></label>
+    <label id="create-template-row">Plantilla <select name="template"><option value="">Ninguna</option></select>
+      <small id="create-template-info"></small></label>
     <label>Versión de Tomcat <select name="version" required></select>
       <small id="create-java"></small></label>
     <p id="create-none" class="notice warn" hidden>Todavía no hay versiones descargadas.</p>
     <button type="button" id="create-versions" class="link left-link">Descargar otra versión</button>
-    <label>JAVA_HOME <input name="java_home" placeholder="El del sistema">
-      <small>Déjalo vacío para usar la Java del sistema. El panel comprueba que sirva para esa versión.</small></label>
+    <label>JAVA_HOME <input name="java_home" list="java-homes" placeholder="El del sistema">
+      <small>Déjalo vacío para usar la Java del sistema, o elige una de las que descargó el panel. El panel comprueba que sirva para esa versión.</small></label>
     <p class="hint">El panel crea la carpeta de la instancia, elige puertos libres y configura su usuario del Manager.</p>
     <p class="form-error" role="alert"></p>
     <div class="buttons">
