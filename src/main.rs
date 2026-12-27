@@ -1,6 +1,7 @@
 mod accounts;
 mod alerts;
 mod certs;
+mod logs;
 mod metrics;
 mod audit;
 mod confedit;
@@ -426,9 +427,11 @@ async fn monitor(app: Shared) {
             watch.gave_up.retain(|id| ids.contains(id.as_str()));
             watch.certs.retain(|id, _| ids.contains(id.as_str()));
             watch.cert_due.retain(|id, _| ids.contains(id.as_str()));
+            watch.log_cleanup.retain(|id, _| ids.contains(id.as_str()));
         }
         restart_fallen(&app, &instances);
         check_certs(&app, &instances).await;
+        clean_old_logs(&app, &instances).await;
         // El disco cambia despacio: basta con mirarlo cada 5 minutos.
         if disk_check.elapsed() >= Duration::from_secs(300) {
             disk_check = Instant::now();
@@ -1378,6 +1381,8 @@ async fn save_instance(app: Shared, id: Option<String>, body: Instance) -> Res<J
         }
         // Las variables solo se cambian desde su pantalla: el navegador nunca las tiene completas.
         inst.env = old.env.clone();
+        // La limpieza de logs tiene su propia tarjeta en Ajustes.
+        inst.log_keep_days = old.log_keep_days;
         if app.ops.lock().unwrap().get(id).is_some_and(|o| o.running) {
             return Err(Fail(StatusCode::CONFLICT, "Espera a que termine la operación en curso.".into()));
         }
@@ -3028,6 +3033,12 @@ async fn get_settings(State(app): State<Shared>, Path(id): Path<String>) -> Res<
         },
         "running": proc.is_some() || tomcat::is_running(&inst).await,
         "recovery": { "auto_restart": inst.auto_restart, "start_with_panel": inst.start_with_panel },
+        "cleanup": {
+            "keep_days": inst.log_keep_days,
+            "logs": logs::size(&inst.logs_dir()),
+            "work": logs::size(&inst.base_dir().join("work")),
+            "temp": logs::size(&inst.base_dir().join("temp")),
+        },
         "certs": app.watch.lock().unwrap().certs.get(&inst.id).cloned().unwrap_or_default(),
     })))
 }
@@ -3190,47 +3201,167 @@ async fn save_memory(State(app): State<Shared>, Path(id): Path<String>, Json(b):
 
 // ---------- Logs ----------
 
-struct LogEntry {
-    name: String,
-    size: u64,
-    modified: std::time::SystemTime,
-}
-
-fn compressed(name: &str) -> bool {
-    name.ends_with(".gz") || name.ends_with(".zip")
-}
-
-/// Los archivos sueltos de logs/, el más reciente primero. Sin subcarpetas: solo se puede
-/// pedir un archivo que salga de aquí.
-fn log_entries(inst: &Instance) -> Vec<LogEntry> {
-    let mut files: Vec<_> = fs::read_dir(inst.logs_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let meta = fs::metadata(e.path()).ok().filter(|m| m.is_file())?;
-            Some(LogEntry { name: e.file_name().into_string().ok()?, size: meta.len(), modified: meta.modified().ok()? })
-        })
-        .collect();
-    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.name.cmp(&a.name)));
-    files
+fn log_entries(inst: &Instance) -> Vec<logs::LogEntry> {
+    logs::entries(&inst.logs_dir())
 }
 
 /// Los que se pueden ver en la consola: los comprimidos no.
 fn log_files(inst: &Instance) -> Vec<String> {
-    log_entries(inst).into_iter().filter(|f| !compressed(&f.name)).map(|f| f.name).collect()
+    log_entries(inst).into_iter().filter(|f| !logs::compressed(&f.name)).map(|f| f.name).collect()
 }
 
 async fn log_list(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
+    let now = std::time::SystemTime::now();
     let files: Vec<Value> = log_entries(&inst)
         .into_iter()
         .map(|f| {
             let modified = f.modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            json!({ "name": f.name, "size": f.size, "modified": modified, "compressed": compressed(&f.name) })
+            json!({ "name": f.name, "size": f.size, "modified": modified, "compressed": logs::compressed(&f.name), "in_use": logs::in_use(&f, now) })
         })
         .collect();
-    Ok(Json(json!({ "files": files, "folder": tomcat::plain_path(&inst.logs_dir().to_string_lossy()) })))
+    Ok(Json(json!({
+        "files": files,
+        "folder": tomcat::plain_path(&inst.logs_dir().to_string_lossy()),
+        "keep_days": inst.log_keep_days,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DeleteLogs {
+    /// Estos archivos, o los que lleven más de `older_than` días sin cambios.
+    #[serde(default)]
+    files: Vec<String>,
+    older_than: Option<u32>,
+}
+
+/// En el historial: «3 archivos, 12.4 MB».
+fn removed_text(r: &logs::Removed) -> String {
+    let mut text = format!("{} {}, {}", r.files, if r.files == 1 { "archivo" } else { "archivos" }, logs::human(r.bytes));
+    if !r.failed.is_empty() {
+        text.push_str(&format!(". No se pudieron borrar: {}", r.failed.join("; ")));
+    }
+    text
+}
+
+async fn delete_logs(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<DeleteLogs>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    let dir = inst.logs_dir();
+    let now = std::time::SystemTime::now();
+    let names: Vec<String> = match b.older_than {
+        Some(days) if days >= 1 => logs::older_than(&logs::entries(&dir), days, now).into_iter().map(|e| e.name.clone()).collect(),
+        Some(_) => return Err("Los días van desde 1.".to_string().into()),
+        None if b.files.is_empty() => return Err("Elige qué logs borrar.".to_string().into()),
+        None => b.files,
+    };
+    let removed = tokio::task::spawn_blocking(move || logs::delete(&dir, &names, now)).await.map_err(|_| "Error interno del panel.".to_string())??;
+    let what = match b.older_than {
+        Some(days) => format!("de más de {days} días"),
+        None => "elegidos".to_string(),
+    };
+    let result = if removed.failed.is_empty() { "ok" } else { "warn" };
+    app.log_action(&inst.name, &format!("Borrar logs {what}"), result, &removed_text(&removed));
+    Ok(Json(json!({ "files": removed.files, "bytes": removed.bytes, "failed": removed.failed })))
+}
+
+#[derive(Deserialize)]
+struct CleanBody {
+    #[serde(default)]
+    work: bool,
+    #[serde(default)]
+    temp: bool,
+}
+
+/// Vacía work/ (las JSP compiladas y las sesiones guardadas) y temp/. Solo con Tomcat detenido,
+/// también el de cualquier otra instancia que use la misma carpeta.
+async fn clean_dirs(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<CleanBody>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    if !b.work && !b.temp {
+        return Err("Elige qué carpetas vaciar.".to_string().into());
+    }
+    let base = fs::canonicalize(inst.base_dir()).unwrap_or(inst.base_dir());
+    let sharing: Vec<Instance> = app.config.lock().unwrap().instances.iter().filter(|i| fs::canonicalize(i.base_dir()).unwrap_or(i.base_dir()) == base).cloned().collect();
+    for other in &sharing {
+        if tomcat::is_running(other).await {
+            return Err(if other.id == inst.id {
+                "Detén Tomcat antes de vaciar work/ y temp/: los está usando.".to_string()
+            } else {
+                format!("La instancia {} usa la misma carpeta y está encendida: detenla antes.", other.name)
+            }
+            .into());
+        }
+    }
+    let dirs: Vec<&str> = [(b.work, "work"), (b.temp, "temp")].into_iter().filter(|(on, _)| *on).map(|(_, d)| d).collect();
+    let root = inst.base_dir();
+    let names: Vec<String> = dirs.iter().map(|d| d.to_string()).collect();
+    let removed = tokio::task::spawn_blocking(move || {
+        let mut total = logs::Removed::default();
+        for d in &names {
+            let r = logs::empty(&root.join(d));
+            total.files += r.files;
+            total.bytes += r.bytes;
+            total.failed.extend(r.failed);
+        }
+        total
+    })
+    .await
+    .map_err(|_| "Error interno del panel.".to_string())?;
+    let result = if removed.failed.is_empty() { "ok" } else { "warn" };
+    let action = format!("Vaciar {}", dirs.iter().map(|d| format!("{d}/")).collect::<Vec<_>>().join(" y "));
+    app.log_action(&inst.name, &action, result, &removed_text(&removed));
+    Ok(Json(json!({ "files": removed.files, "bytes": removed.bytes, "failed": removed.failed })))
+}
+
+#[derive(Deserialize)]
+struct LogKeepBody {
+    /// Sin valor: no se borran solos.
+    keep_days: Option<u16>,
+}
+
+async fn save_log_keep(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<LogKeepBody>) -> Res<Json<Value>> {
+    if b.keep_days.is_some_and(|d| !(1..=3650).contains(&d)) {
+        return Err("Los días van entre 1 y 3650.".to_string().into());
+    }
+    let name = {
+        let mut config = app.config.lock().unwrap();
+        let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or(Fail(StatusCode::NOT_FOUND, "Esa instancia ya no está registrada.".into()))?;
+        slot.log_keep_days = b.keep_days;
+        let name = slot.name.clone();
+        app.save(&config)?;
+        name
+    };
+    let detail = b.keep_days.map_or("No se borran solos".to_string(), |d| format!("Se guardan {d} días"));
+    app.log_action(&name, "Cambiar limpieza de logs", "ok", &detail);
+    // Que se aplique en la próxima vuelta del monitor, no dentro de una hora.
+    app.watch.lock().unwrap().log_cleanup.remove(&id);
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Borra los logs viejos de las instancias que lo tienen configurado, una vez por hora.
+async fn clean_old_logs(app: &Shared, instances: &[Instance]) {
+    for inst in instances {
+        let Some(days) = inst.log_keep_days else { continue };
+        let due = app.watch.lock().unwrap().log_cleanup.get(&inst.id).is_none_or(|t| t.elapsed() >= Duration::from_secs(3600));
+        if !due {
+            continue;
+        }
+        app.watch.lock().unwrap().log_cleanup.insert(inst.id.clone(), Instant::now());
+        let dir = inst.logs_dir();
+        let done = tokio::task::spawn_blocking(move || {
+            let now = std::time::SystemTime::now();
+            let names: Vec<String> = logs::older_than(&logs::entries(&dir), u32::from(days), now).into_iter().map(|e| e.name.clone()).collect();
+            if names.is_empty() { Ok(logs::Removed::default()) } else { logs::delete(&dir, &names, now) }
+        })
+        .await;
+        match done {
+            Ok(Ok(r)) if r.files > 0 || !r.failed.is_empty() => {
+                let result = if r.failed.is_empty() { "ok" } else { "warn" };
+                app.log_as("sistema", &inst.name, &format!("Borrar logs de más de {days} días"), result, &removed_text(&r));
+            }
+            Ok(Err(e)) => app.log_as("sistema", &inst.name, &format!("Borrar logs de más de {days} días"), "error", &e),
+            _ => {}
+        }
+    }
 }
 
 async fn log_download(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<LogQuery>) -> Res<Response> {
@@ -3706,6 +3837,9 @@ async fn main() {
         .route("/instances/{id}/logs/stream", get(log_stream))
         .route("/instances/{id}/logs/files", get(log_list))
         .route("/instances/{id}/logs/download", get(log_download))
+        .route("/instances/{id}/logs/delete", post(delete_logs))
+        .route("/instances/{id}/clean", post(clean_dirs))
+        .route("/instances/{id}/settings/logs", put(save_log_keep))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard));
     let router = Router::new()
         .route("/", asset("text/html; charset=utf-8", "index.html", include_str!("../web/index.html")))
@@ -3802,27 +3936,5 @@ async fn serve_tls(listener: tokio::net::TcpListener, router: Router, config: Ar
             let service = TowerToHyperService::new(router.layer(axum::Extension(ConnectInfo(addr))));
             let _ = auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(stream), service).await;
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn archivos_de_log() {
-        let dir = std::env::temp_dir().join(format!("tp-logs-{}", rand::random::<u64>()));
-        fs::create_dir_all(dir.join("logs").join("viejos")).unwrap();
-        for (name, text) in [("catalina.2026-12-26.log", "a"), ("catalina.2026-12-20.log.gz", "bb"), ("viejos.zip", "ccc")] {
-            fs::write(dir.join("logs").join(name), text).unwrap();
-        }
-        let inst = Instance { home: dir.to_string_lossy().into_owned(), ..Default::default() };
-        let mut all: Vec<(String, u64)> = log_entries(&inst).into_iter().map(|f| (f.name, f.size)).collect();
-        all.sort();
-        // Los comprimidos se pueden descargar; las subcarpetas no aparecen.
-        assert_eq!(all, [("catalina.2026-12-20.log.gz".to_string(), 2), ("catalina.2026-12-26.log".to_string(), 1), ("viejos.zip".to_string(), 3)]);
-        // En la consola solo los de texto.
-        assert_eq!(log_files(&inst), ["catalina.2026-12-26.log"]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

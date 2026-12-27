@@ -550,6 +550,22 @@
             <p class="form-error" role="alert"></p>
             <div class="buttons"><button class="primary">Guardar</button></div>
           </form>
+            <form id="cleanup-form" class="card">
+            <h3>Limpieza</h3>
+            <p id="cleanup-usage" class="hint"></p>
+            <label class="check top"><input type="checkbox" name="auto">
+              <span>Borrar solos los logs viejos<small>Los que llevan más días sin cambios que los que elijas. El panel lo revisa cada hora y lo anota en el historial como usuario «sistema». Nunca borra los que Tomcat está escribiendo.</small></span></label>
+            <label>Días que se guardan <input name="days" type="number" min="1" max="3650" value="30"></label>
+            <p class="form-error" role="alert"></p>
+            <div class="buttons">
+              <button type="button" id="cleanup-logs">Ver los logs…</button>
+              <button class="primary">Guardar</button>
+            </div>
+            <h4>Carpetas work/ y temp/</h4>
+            <p class="hint">work/ guarda las JSP compiladas y temp/ los archivos temporales. Vaciarlas arregla JSP que no se actualizan y libera espacio; Tomcat las vuelve a llenar al arrancar. Solo se puede con Tomcat detenido.</p>
+            <p id="cleanup-dirs-error" class="form-error" role="alert"></p>
+            <div class="buttons"><button type="button" id="cleanup-dirs" class="danger">Vaciar work/ y temp/</button></div>
+          </form>
         </div>
         <form id="env-form" class="card wide-card">
           <h3>Variables de entorno</h3>
@@ -746,9 +762,17 @@
   <h3>Archivos de log</h3>
   <p id="logs-hint" class="hint"></p>
   <div class="table-wrap"><table>
-    <thead><tr><th>Archivo</th><th>Modificado</th><th class="num">Tamaño</th><th><span class="sr">Acciones</span></th></tr></thead>
+    <thead><tr><th data-need="admin" class="pick"><input type="checkbox" id="logs-all" aria-label="Elegir todos los que se pueden borrar"></th><th>Archivo</th><th>Modificado</th><th class="num">Tamaño</th><th><span class="sr">Acciones</span></th></tr></thead>
     <tbody id="logs-rows"></tbody>
   </table></div>
+  <div class="logs-clean" data-need="admin">
+    <button type="button" id="logs-delete" class="danger" disabled>Borrar elegidos</button>
+    <span class="logs-old">
+      <button type="button" id="logs-delete-old" class="danger">Borrar los de más de</button>
+      <input id="logs-days" type="number" min="1" max="3650" value="30" class="inline-num" aria-label="Días"> días
+    </span>
+  </div>
+  <p class="hint" data-need="admin">Los que Tomcat puede estar escribiendo no se borran: <code>catalina.out</code>, la consola y los que cambiaron en las últimas 24 horas.</p>
   <div class="buttons"><button data-close>Cerrar</button></div>
 </dialog>
 

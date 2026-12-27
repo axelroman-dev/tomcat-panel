@@ -178,7 +178,7 @@ Después del MVP:
 - [x] Descargar archivos de log, uno por uno, también los comprimidos
 - [ ] Consola: leer `journalctl` en los Tomcat instalados como paquete
 - [ ] Consola: mostrar cada excepción junto con su traza, con «solo errores», «siguiente error» y pausa
-- [ ] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`
+- [x] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`, a mano o solos cada cierto número de días
 - [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
 - [x] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`), con `scripts/build.sh` que compila Linux y Windows desde Linux

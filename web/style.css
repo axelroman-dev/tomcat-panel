@@ -404,6 +404,12 @@ a.button:hover { border-color: var(--accent); }
 .fields.two .span2 { grid-column: 1 / -1; }
 .inline-num { width: 4.5em !important; min-height: 0 !important; padding: 2px 6px !important; display: inline-block; }
 #alerts-form .wide-card { grid-column: 1 / -1; }
+
+/* Archivos de log: elegir y borrar. */
+th.pick, td.pick { width: 1%; }
+td.pick input:disabled { opacity: 0.3; cursor: not-allowed; }
+.logs-clean { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-top: 12px; }
+.logs-old { display: inline-flex; align-items: center; gap: 6px; }
 #alerts-form .wide-card .buttons { justify-content: flex-end; }
 #alerts-form fieldset label.check { font-weight: 400; }
 @media (max-width: 560px) { .fields.two { grid-template-columns: 1fr; } }

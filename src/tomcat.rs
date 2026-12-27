@@ -60,6 +60,9 @@ pub struct Instance {
     /// Respaldos que se guardan por app. Sin valor: 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_backups: Option<u16>,
+    /// Días que se guardan los logs rotados; los más viejos se borran solos. Sin valor: nunca.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_keep_days: Option<u16>,
 }
 
 #[derive(Clone, Serialize)]

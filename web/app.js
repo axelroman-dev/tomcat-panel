@@ -2223,18 +2223,73 @@ function syncLogDownload() {
   if (file) a.href = logUrl(current, file);
 }
 
-$('#log-files').onclick = attempt(async () => {
-  const id = current;
+// ---------- Archivos de log: descargar y borrar ----------
+
+let logsData = null;
+const logsPicked = () => [...$('#logs-rows').querySelectorAll('input[type=checkbox]:checked')].map((c) => c.value);
+
+function syncLogsPick() {
+  const boxes = [...$('#logs-rows').querySelectorAll('input[type=checkbox]:not(:disabled)')];
+  const picked = boxes.filter((c) => c.checked);
+  const bytes = logsData.files.filter((f) => picked.some((c) => c.value === f.name)).reduce((n, f) => n + f.size, 0);
+  $('#logs-delete').disabled = !picked.length;
+  $('#logs-delete').textContent = picked.length ? `Borrar ${picked.length} (${size(bytes)})` : 'Borrar elegidos';
+  $('#logs-all').disabled = !boxes.length;
+  $('#logs-all').checked = !!boxes.length && picked.length === boxes.length;
+  $('#logs-all').indeterminate = picked.length > 0 && picked.length < boxes.length;
+}
+
+const openLogFiles = attempt(async (id = current) => {
   const data = await api(`/instances/${id}/logs/files`);
+  logsData = { ...data, id };
   const total = data.files.reduce((n, f) => n + f.size, 0);
-  $('#logs-hint').textContent = `Lo que hay en ${data.folder}: ${data.files.length} ${data.files.length === 1 ? 'archivo' : 'archivos'}, ${size(total)}. Los comprimidos no se pueden ver en la consola, pero sí descargar.`;
-  $('#logs-rows').replaceChildren(...(data.files.length ? data.files.map((f) => el('tr', {},
-    el('td', {}, el('span', { textContent: f.name }), LOG_NAMES[logKind(f.name).type] ? el('small', { textContent: LOG_NAMES[logKind(f.name).type] }) : null),
-    el('td', { textContent: new Date(f.modified * 1000).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' }) }),
-    el('td', { className: 'num', textContent: size(f.size) }),
-    el('td', { className: 'row-actions' }, el('a', { className: 'button', textContent: 'Descargar', download: '', href: logUrl(id, f.name) }))))
-    : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'Todavía no hay logs. Aparecerán cuando inicies Tomcat.' }))]));
-  $('#logs-dialog').showModal();
+  $('#logs-hint').textContent = `Lo que hay en ${data.folder}: ${data.files.length} ${data.files.length === 1 ? 'archivo' : 'archivos'}, ${size(total)}. Los comprimidos no se pueden ver en la consola, pero sí descargar.`
+    + (data.keep_days ? ` Los de más de ${data.keep_days} días se borran solos.` : '');
+  $('#logs-rows').replaceChildren(...(data.files.length ? data.files.map((f) => {
+    const kind = LOG_NAMES[logKind(f.name).type];
+    const pick = el('input', { type: 'checkbox', value: f.name, disabled: f.in_use, onchange: syncLogsPick,
+      title: f.in_use ? 'En uso: Tomcat lo puede estar escribiendo.' : '', ariaLabel: `Elegir ${f.name}` });
+    return el('tr', {},
+      need('admin', el('td', { className: 'pick' }, pick)),
+      el('td', {}, el('span', { textContent: f.name }), (kind || f.in_use) ? el('small', { textContent: [kind, f.in_use && 'en uso'].filter(Boolean).join(' · ') }) : null),
+      el('td', { textContent: date(f.modified) }),
+      el('td', { className: 'num', textContent: size(f.size) }),
+      el('td', { className: 'row-actions' }, el('a', { className: 'button', textContent: 'Descargar', download: '', href: logUrl(id, f.name) })));
+  }) : [el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'Todavía no hay logs. Aparecerán cuando inicies Tomcat.' }))]));
+  syncLogsPick();
+  if (!$('#logs-dialog').open) $('#logs-dialog').showModal();
+});
+$('#log-files').onclick = () => openLogFiles();
+
+$('#logs-all').onchange = (e) => {
+  for (const c of $('#logs-rows').querySelectorAll('input[type=checkbox]:not(:disabled)')) c.checked = e.target.checked;
+  syncLogsPick();
+};
+
+async function deleteLogs(body, title, lines) {
+  if (!(await ask(title, [...lines, 'No se pueden recuperar: si los necesitas, descárgalos antes.'], 'Borrar', 'danger solid'))) return;
+  const r = await api(`/instances/${logsData.id}/logs/delete`, 'POST', body);
+  toast(r.files ? `Borré ${r.files} ${r.files === 1 ? 'log' : 'logs'} (${size(r.bytes)}).` : 'No había logs para borrar.');
+  if (r.failed.length) await ask('Algunos no se pudieron borrar', r.failed, 'Entendido');
+  openLogFiles(logsData.id);
+  if (tabNow() === 'settings') loadSettings();
+}
+
+$('#logs-delete').onclick = attempt(async () => {
+  const files = logsPicked();
+  const bytes = logsData.files.filter((f) => files.includes(f.name)).reduce((n, f) => n + f.size, 0);
+  await deleteLogs({ files }, `¿Borrar ${files.length} ${files.length === 1 ? 'log' : 'logs'}?`,
+    [`Se borran ${files.length === 1 ? files[0] : `${files.length} archivos`} de logs/, ${size(bytes)} en total.`]);
+});
+
+$('#logs-delete-old').onclick = attempt(async () => {
+  const days = Number($('#logs-days').value);
+  if (!(days >= 1)) return toast('Escribe cuántos días: desde 1.');
+  const limit = Date.now() / 1000 - days * 86400;
+  const old = logsData.files.filter((f) => !f.in_use && f.modified <= limit);
+  if (!old.length) return toast(`No hay logs de más de ${days} días que se puedan borrar.`);
+  await deleteLogs({ older_than: days }, `¿Borrar los logs de más de ${days} días?`,
+    [`Se borran ${old.length} ${old.length === 1 ? 'archivo' : 'archivos'}, ${size(old.reduce((n, f) => n + f.size, 0))} en total. El más reciente es del ${date(Math.max(...old.map((f) => f.modified)))}.`]);
 });
 $('#log-clear').onclick = () => log.replaceChildren();
 $('#log-filter').oninput = (e) => {
@@ -2390,6 +2445,53 @@ recoveryForm.addEventListener('submit', async (e) => {
   }
 });
 
+const cleanupForm = $('#cleanup-form');
+function fillCleanup(d) {
+  const c = d.cleanup, f = cleanupForm.elements;
+  $('#cleanup-usage').textContent = `Ahora ocupan: logs ${size(c.logs)}, work ${size(c.work)} y temp ${size(c.temp)}.`;
+  f.auto.checked = c.keep_days != null;
+  f.days.value = c.keep_days ?? 30;
+  f.days.disabled = !f.auto.checked;
+  cleanupForm.querySelector('.form-error').textContent = '';
+  $('#cleanup-dirs-error').textContent = '';
+  const b = $('#cleanup-dirs');
+  b.disabled = d.running || !(c.work + c.temp);
+  b.title = d.running ? 'Detén Tomcat para vaciarlas.' : !(c.work + c.temp) ? 'Ya están vacías.' : '';
+}
+cleanupForm.elements.auto.onchange = () => { cleanupForm.elements.days.disabled = !cleanupForm.elements.auto.checked; };
+
+cleanupForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = cleanupForm.elements, error = cleanupForm.querySelector('.form-error');
+  error.textContent = '';
+  const days = Number(f.days.value);
+  if (f.auto.checked && !(days >= 1 && days <= 3650)) { error.textContent = 'Los días van entre 1 y 3650.'; return; }
+  try {
+    await api(`/instances/${current}/settings/logs`, 'PUT', { keep_days: f.auto.checked ? days : null });
+    toast(f.auto.checked ? `Los logs de más de ${days} días se borrarán solos.` : 'Los logs ya no se borran solos.');
+    loadSettings();
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
+});
+
+$('#cleanup-logs').onclick = () => openLogFiles();
+
+$('#cleanup-dirs').onclick = async () => {
+  const c = settingsData.cleanup, error = $('#cleanup-dirs-error');
+  error.textContent = '';
+  if (!(await ask('¿Vaciar work/ y temp/?', [`Se borra lo que hay dentro: ${size(c.work + c.temp)} en total. Las carpetas quedan, vacías.`,
+    'Tomcat vuelve a compilar las JSP la primera vez que se pidan, así que esas páginas tardan un poco más al principio. Las sesiones guardadas en work/ se pierden.'], 'Vaciar', 'danger solid'))) return;
+  try {
+    const r = await api(`/instances/${current}/clean`, 'POST', { work: true, temp: true });
+    toast(`Vacié work/ y temp/: ${r.files} ${r.files === 1 ? 'archivo' : 'archivos'}, ${size(r.bytes)}.`);
+    if (r.failed.length) error.textContent = `No se pudieron borrar: ${r.failed.join('; ')}`;
+    loadSettings();
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
+};
+
 const backupsForm = $('#backups-form');
 let backupsData = null;
 const loadBackups = attempt(async (id) => {
@@ -2447,6 +2549,7 @@ const loadSettings = attempt(async () => {
   recoveryForm.elements.auto_restart.checked = d.recovery.auto_restart;
   recoveryForm.elements.start_with_panel.checked = d.recovery.start_with_panel;
   recoveryForm.querySelector('.form-error').textContent = '';
+  fillCleanup(d);
   const m = d.memory;
   memoryForm.elements.other.value = m.other ?? '';
   memoryForm.elements.xms.value = m.xms ?? '';

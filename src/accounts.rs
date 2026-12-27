@@ -160,6 +160,8 @@ pub fn sensitive(method: &Method, path: &str, query: &str) -> bool {
         ["panel", "export" | "import"] => true,
         // Un token despliega sin contraseña.
         ["tokens", ..] => true,
+        // Borrar logs o vaciar work/ y temp/ no se deshace.
+        ["instances", _, "logs", "delete"] | ["instances", _, "clean"] => true,
         // Borrar respaldos no se deshace.
         ["instances", _, "apps", "backups"] if *method == Method::DELETE => true,
         ["instances", _, "env"] => true,
@@ -214,6 +216,10 @@ mod tests {
         assert_eq!(required(&get, "/instances/a/logs/stream", "file=x"), Role::Viewer);
         assert_eq!(required(&get, "/instances/a/logs/files", ""), Role::Viewer);
         assert_eq!(required(&get, "/instances/a/logs/download", "file=x"), Role::Viewer);
+        // Borrar logs, vaciar work/ y temp/ y la limpieza automática: solo admin.
+        assert_eq!(required(&post, "/instances/a/logs/delete", ""), Role::Admin);
+        assert_eq!(required(&post, "/instances/a/clean", ""), Role::Admin);
+        assert_eq!(required(&Method::PUT, "/instances/a/settings/logs", ""), Role::Admin);
         assert_eq!(required(&get, "/instances/a/conf/file", "path=conf/tomcat-users.xml"), Role::Operator);
         assert_eq!(required(&get, "/panel-users", ""), Role::Admin);
         assert_eq!(required(&post, "/me/password", ""), Role::Viewer);
@@ -238,6 +244,9 @@ mod tests {
     fn acciones_delicadas() {
         let del = Method::DELETE;
         assert!(sensitive(&del, "/instances/a", ""));
+        assert!(sensitive(&Method::POST, "/instances/a/logs/delete", ""));
+        assert!(sensitive(&Method::POST, "/instances/a/clean", ""));
+        assert!(!sensitive(&Method::GET, "/instances/a/logs/files", ""));
         assert!(sensitive(&del, "/instances/a", "files=true"));
         assert!(sensitive(&del, "/instances/a/apps", "app=x&forever=true"));
         assert!(!sensitive(&del, "/instances/a/apps", "app=x"));

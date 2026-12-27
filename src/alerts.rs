@@ -247,6 +247,8 @@ pub struct Watch {
     pub certs: HashMap<String, Vec<crate::certs::Cert>>,
     /// Cuándo toca revisar otra vez los certificados de cada instancia.
     pub cert_due: HashMap<String, Instant>,
+    /// Cuándo se borraron por última vez los logs viejos de cada instancia.
+    pub log_cleanup: HashMap<String, Instant>,
 }
 
 /// Reinicio automático: cuántos intentos en cuánto tiempo, y cuánto esperar entre uno y otro.

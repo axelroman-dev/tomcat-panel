@@ -128,6 +128,7 @@ Todo lo configurable de una instancia está en su pestaña *Ajustes*:
 - **General:** el nombre, las carpetas de Tomcat (`CATALINA_HOME` y `CATALINA_BASE`), el `JAVA_HOME` y el servicio del sistema. Las carpetas y el servicio solo se cambian con Tomcat detenido: si no, el panel dejaría de verlo y no podría detenerlo. Las carpetas de una instancia creada por el panel no se muestran, porque no se cambian a mano.
 - **Puertos:** el de apagado y el de cada conector (HTTP, HTTPS, AJP). Se cambian en `conf/server.xml` tocando solo el número, con el mismo respaldo e historial que el editor. Si un conector HTTP redirige al puerto HTTPS que cambia, su `redirectPort` también se actualiza. El panel no deja repetir un puerto dentro de la instancia, ni usar el del panel o el de otra instancia, y avisa si el puerto nuevo ya lo ocupa otro programa. El puerto de apagado solo se puede cambiar con Tomcat detenido: encendido escucha en el anterior y ya no se podría detener.
 - **Recuperación:** reiniciar Tomcat si se cae y encenderlo al iniciar el panel. Se explica en [Recuperación automática](#recuperación-automática).
+- **Limpieza:** cuánto ocupan `logs/`, `work/` y `temp/`, borrar solos los logs viejos y vaciar `work/` y `temp/`. Se explica en [Limpiar logs, work y temp](#limpiar-logs-work-y-temp).
 - **Memoria de Java:** memoria inicial (`-Xms`) y máxima (`-Xmx`) en MB, con accesos rápidos y la memoria total del servidor, y las demás opciones de Java (por ejemplo `-Dfile.encoding=UTF-8`). El panel las pasa como `CATALINA_OPTS` al iniciar. Con Tomcat encendido muestra el `-Xmx` con el que corre. Si `bin/setenv` también define la memoria, lo avisa. En los Tomcat que corren como servicio se configura en el servicio.
 - **Variables de entorno:** ver la sección siguiente.
 - **Acceso al Manager:** el usuario con el que el panel lee las sesiones (ver abajo).
@@ -223,13 +224,13 @@ Cada persona entra con su usuario. Hay tres roles:
 |---|---|
 | Solo lectura | Ver las instancias, las apps, las sesiones, los logs (y descargarlos) y el historial |
 | Operador | Además, iniciar, detener y reiniciar Tomcat y las apps, desplegar y restaurar WAR, quitar apps (con respaldo), cerrar sesiones y ver los archivos de configuración |
-| Admin | Todo: agregar, crear y configurar instancias, editar archivos, usuarios de Tomcat y variables, descargar versiones, borrar para siempre, administrar los usuarios del panel y los tokens de despliegue |
+| Admin | Todo: agregar, crear y configurar instancias, editar archivos, usuarios de Tomcat y variables, descargar versiones, borrar para siempre (también logs y el contenido de `work/` y `temp/`), administrar los usuarios del panel y los tokens de despliegue |
 
 - Los usuarios se administran en *Configuración → Usuarios del panel*. Al crear un usuario o restablecer su contraseña, el panel genera una contraseña temporal y la muestra una sola vez. Al entrar, el usuario tiene que cambiarla antes de usar el panel.
 - Cada uno cambia su contraseña en *Configuración → General → Cambiar mi contraseña*, con al menos 10 caracteres. Al cambiarla se cierran sus otras sesiones.
 - Siempre queda al menos un admin activo, y nadie puede borrarse ni desactivarse a sí mismo.
 - Una cuenta se puede **desactivar** sin borrarla, desde *Acciones*. No puede entrar y se cierran sus sesiones, pero conserva su rol y sus instancias hasta que se active otra vez. El aviso de cuenta desactivada solo aparece al escribir la contraseña correcta, así no delata qué cuentas existen. `--reset-password` activa de nuevo la cuenta que restablece.
-- Las acciones delicadas piden **otra vez la contraseña**, aunque la sesión esté abierta: detener, reiniciar o forzar el cierre de Tomcat, quitar una instancia, borrar una app para siempre, borrar un archivo de configuración, cambiar variables de entorno y cualquier cambio en los usuarios del panel. Después no se vuelve a pedir durante 5 minutos. Los fallos cuentan para el mismo bloqueo que el inicio de sesión.
+- Las acciones delicadas piden **otra vez la contraseña**, aunque la sesión esté abierta: detener, reiniciar o forzar el cierre de Tomcat, quitar una instancia, borrar una app para siempre, borrar un archivo de configuración, borrar logs, vaciar `work/` y `temp/`, cambiar variables de entorno y cualquier cambio en los usuarios del panel. Después no se vuelve a pedir durante 5 minutos. Los fallos cuentan para el mismo bloqueo que el inicio de sesión.
 - Para quitar una instancia, borrar una app para siempre o borrar un usuario del panel hay que **escribir su nombre**.
 - Un operador o un usuario de solo lectura se puede limitar a ciertas instancias, desde la columna *Instancias*. No ve las demás, el servidor le niega el acceso a ellas y en el historial solo ve los eventos de sus instancias y los suyos.
 - La sesión se cierra tras 30 minutos sin actividad. Las consultas automáticas de la interfaz no cuentan: solo cuentan los clics, las teclas y las acciones.
@@ -311,6 +312,17 @@ Cada 6 horas, y cada vez que una instancia se enciende, el panel se conecta a lo
 La pestaña *Consola* muestra los logs de la instancia en vivo. Primero se elige el tipo de log: la consola de Tomcat, `catalina`, los errores de las apps (`localhost`), los accesos, el Manager… Si ese tipo rota por día, aparece una segunda lista con las fechas, con la más reciente primero. El filtro deja ver solo las líneas que contienen un texto, y los errores y avisos se marcan en color.
 
 *Descargar* baja el archivo completo que está abierto, no solo las líneas que se ven. *Todos los archivos* lista lo que hay en `logs/`, con su fecha y tamaño, también los logs viejos comprimidos (`.gz` o `.zip`), que no se pueden ver en la consola pero sí descargar. Cada descarga queda en el historial. Lo que Tomcat escriba mientras se descarga queda para la próxima.
+
+### Limpiar logs, work y temp
+
+Tomcat no borra sus logs: `catalina.AAAA-MM-DD.log`, los de accesos y los demás se acumulan cada día hasta llenar el disco. Solo un admin puede borrarlos, y el panel pide la contraseña otra vez:
+
+- En *Todos los archivos* se eligen uno por uno, o se borran todos los que lleven más de cierto número de días sin cambios.
+- En *Ajustes → Limpieza* se pueden borrar solos: se elige cuántos días se guardan y el panel lo revisa cada hora. Lo que borra queda en el historial como usuario `sistema`.
+
+Nunca se borra un log que Tomcat puede estar escribiendo: los que no llevan fecha en el nombre (`catalina.out`, la consola del panel) y los que cambiaron en las últimas 24 horas. Para que `catalina.out` no crezca sin fin en Linux, rótalo con `logrotate` (`copytruncate`).
+
+*Ajustes → Limpieza* también vacía `work/` y `temp/`. `work/` guarda las JSP compiladas, y vaciarlo arregla páginas que no se actualizan; `temp/`, los archivos temporales. Solo se puede con Tomcat detenido, y también la otra instancia, si alguna usa la misma carpeta. Las carpetas quedan, vacías, y Tomcat las vuelve a llenar.
 
 ## Cómo despliega un WAR
 
@@ -566,6 +578,7 @@ En Linux, si la unidad de `systemd` usa `catalina.sh run`, agrega `SuccessExitSt
 ## Archivos del código
 
 - `src/main.rs`: servidor web, sesión, API y logs en vivo
+- `src/logs.rs`: listar, borrar y limpiar los logs, y vaciar `work/` y `temp/`
 - `src/tomcat.rs`: detectar, iniciar y detener Tomcat
 - `src/deploy.rs`: revisar, desplegar y restaurar WAR
 - `src/versions.rs`: descargar e instalar versiones de Tomcat
