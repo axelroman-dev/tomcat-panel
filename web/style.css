@@ -99,7 +99,7 @@ nav { display: grid; gap: 2px; align-content: start; overflow-y: auto; }
 .danger-card { border-color: color-mix(in srgb, var(--error) 40%, var(--line)); }
 .card > .buttons { margin-top: 0; }
 #conf-note { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; margin: 0 0 8px; }
-.op { padding: 12px 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); display: grid; gap: 6px; justify-items: start; }
+.op { position: relative; overflow: hidden; padding: 12px 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); display: grid; gap: 6px; justify-items: start; }
 .op.ok { background: var(--ok-bg); }
 .op.warn { background: var(--warn-bg); }
 .op.error { background: var(--error-bg); }
@@ -470,3 +470,8 @@ label.check.top small { font-weight: 400; color: var(--muted); }
 .metrics-table summary { cursor: pointer; color: var(--accent); font-size: 14px; width: max-content; }
 .metrics-table .table-wrap { margin-top: 10px; max-height: 360px; overflow-y: auto; }
 .metrics-table td.num, .metrics-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Cuenta regresiva de un aviso que se cierra solo. */
+.op-timer { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: var(--ok); opacity: .7; transform-origin: left; animation: op-timer linear forwards; }
+.op.paused .op-timer { animation-play-state: paused; }
+@keyframes op-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .op-timer { display: none; } }

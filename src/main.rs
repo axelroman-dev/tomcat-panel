@@ -1187,12 +1187,16 @@ async fn list_instances(State(app): State<Shared>) -> Json<Value> {
                 shown.manager_password.clear();
                 // Las variables tienen su propia pantalla, y los secretos no salen del servidor.
                 shown.env.clear();
-                let row = json!({
+                let mut row = json!({
                     "id": i.id, "config": shown, "manager_password_set": has_password, "version": i.version(),
                     "server": xmls[n].as_ref().ok(), "warnings": warnings,
                     "running": running[n], "owned": owned,
                     "proc": proc, "op": ops.get(&i.id),
                 });
+                // Hace cuántos segundos terminó, para que el navegador cierre solos los avisos viejos.
+                if let Some(t) = ops.get(&i.id).and_then(|o| o.finished) {
+                    row["op"]["age"] = json!(t.elapsed().as_secs());
+                }
                 (i.clone(), row, held_by_known)
             })
             .collect::<Vec<_>>()

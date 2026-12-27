@@ -723,13 +723,20 @@ function elapsedText(id) {
 }
 setInterval(() => { const e = $('#op-elapsed'); if (e && current) e.textContent = elapsedText(current); }, 1000);
 
+// Un aviso de algo que salió bien se cierra solo; los de error o advertencia esperan a la persona.
+const OK_LINGER = 8;
+let opTimer = null;
+
 function renderOp(i) {
   const box = $('#op'), op = i.op;
+  const key = op ? JSON.stringify([i.id, { ...op, age: undefined }]) : '';
   if (op?.running) delete dismissed[i.id];
-  if (!op || dismissed[i.id]) { box.hidden = true; box.dataset.key = ''; return; }
-  const key = JSON.stringify([i.id, op]);
+  // Uno que terminó bien hace rato ya no se muestra al abrir la instancia.
+  const stale = op && !op.running && op.outcome === 'ok' && op.age >= OK_LINGER && box.dataset.key !== key;
+  if (!op || dismissed[i.id] === key || stale) { clearTimeout(opTimer); box.hidden = true; box.dataset.key = ''; return; }
   if (box.dataset.key === key) return;
   box.dataset.key = key;
+  clearTimeout(opTimer);
   box.hidden = false;
   box.className = `op ${op.running ? 'busy' : op.outcome}`;
   const last = op.steps.length - 1;
@@ -763,12 +770,33 @@ function renderOp(i) {
     if (op.outcome === 'error' && i.running && !i.config.service && op.message.includes('forzar')) {
       row.append(need('operator', el('button', { className: 'danger', textContent: 'Forzar cierre', onclick: () => act('kill') })));
     }
-    row.append(el('button', { className: 'link', textContent: 'Cerrar aviso', onclick: () => {
-      dismissed[i.id] = true;
-      renderOp(selected());
-    } }));
+    const close = () => {
+      clearTimeout(opTimer);
+      dismissed[i.id] = key;
+      if (selected()?.id === i.id) renderOp(selected());
+    };
+    row.append(el('button', { className: 'link', textContent: 'Cerrar aviso', onclick: close }));
     parts.push(row);
+    if (op.outcome === 'ok') {
+      const left = Math.max(1, OK_LINGER - (op.age ?? 0));
+      const bar = el('span', { className: 'op-timer', ariaHidden: 'true' });
+      bar.style.animationDuration = `${left}s`;
+      parts.push(bar);
+      // Con el mouse o el foco encima, espera; al salir, le da unos segundos más.
+      const arm = (secs) => { clearTimeout(opTimer); opTimer = setTimeout(close, secs * 1000); };
+      box.onmouseenter = box.onfocusin = () => { clearTimeout(opTimer); box.classList.add('paused'); };
+      box.onmouseleave = box.onfocusout = (e) => {
+        if (box.contains(e.relatedTarget)) return;
+        box.classList.remove('paused');
+        bar.style.animation = 'none'; void bar.offsetWidth; bar.style.animation = ''; bar.style.animationDuration = '4s';
+        arm(4);
+      };
+      arm(left);
+    } else {
+      box.onmouseenter = box.onfocusin = box.onmouseleave = box.onfocusout = null;
+    }
   }
+  box.classList.remove('paused');
   box.replaceChildren(...parts);
 }
 
