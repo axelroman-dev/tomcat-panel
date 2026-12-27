@@ -3391,6 +3391,47 @@ async fn save_recovery(State(app): State<Shared>, Path(id): Path<String>, Json(b
 
 // ---------- Variables de entorno ----------
 
+/// Los archivos de conf/ que Tomcat lee con su Digester: ahí puede reemplazar ${NOMBRE}.
+fn conf_with_properties(inst: &Instance) -> Vec<(String, PathBuf)> {
+    let conf = inst.base_dir().join("conf");
+    let mut out: Vec<(String, PathBuf)> = ["server.xml", "context.xml"].iter().map(|f| (format!("conf/{f}"), conf.join(f))).collect();
+    // conf/Catalina/localhost/app.xml: los contextos de cada app.
+    for engine in fs::read_dir(&conf).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
+        for host in fs::read_dir(engine.path()).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
+            let mut files: Vec<_> = fs::read_dir(host.path()).into_iter().flatten().flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "xml"))
+                .map(|e| e.path())
+                .collect();
+            files.sort();
+            for path in files {
+                let rel = format!("conf/{}/{}/{}", engine.file_name().to_string_lossy(), host.file_name().to_string_lossy(), path.file_name().unwrap().to_string_lossy());
+                out.push((rel, path));
+            }
+        }
+    }
+    out
+}
+
+/// Cada ${NOMBRE} usado en conf/, en qué archivos y si hay una variable con ese nombre.
+fn env_references(inst: &Instance) -> Vec<Value> {
+    let mut refs: Vec<(String, bool, Vec<String>)> = Vec::new();
+    for (rel, path) in conf_with_properties(inst) {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        for (name, default) in envvars::references(&text) {
+            match refs.iter_mut().find(|r| r.0 == name) {
+                Some(r) => {
+                    r.1 &= default;
+                    r.2.push(rel.clone());
+                }
+                None => refs.push((name, default, vec![rel.clone()])),
+            }
+        }
+    }
+    refs.into_iter()
+        .map(|(name, default, files)| json!({ "defined": inst.env.iter().any(|v| v.name == name), "name": name, "default": default, "files": files }))
+        .collect()
+}
+
 async fn get_env(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
     let setenv = confedit::list(&inst).into_iter().find(|f| f.path.starts_with("bin/setenv")).filter(|f| f.exists);
@@ -3401,6 +3442,8 @@ async fn get_env(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<
     Ok(Json(json!({
         "vars": envvars::shown(&inst.env),
         "overridden": overridden,
+        "in_conf": inst.env_in_conf,
+        "references": env_references(&inst),
         "service": !inst.service.is_empty(),
         "running": tomcat::is_running(&inst).await,
     })))
@@ -3409,6 +3452,9 @@ async fn get_env(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<
 #[derive(Deserialize)]
 struct EnvBody {
     vars: Vec<envvars::Row>,
+    /// Usar las variables en los archivos de conf/. Sin este campo queda como estaba.
+    #[serde(default)]
+    in_conf: Option<bool>,
 }
 
 async fn save_env(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<EnvBody>) -> Res<Json<Value>> {
@@ -3417,17 +3463,25 @@ async fn save_env(State(app): State<Shared>, Path(id): Path<String>, Json(b): Js
         return Err("Este Tomcat corre como servicio: sus variables de entorno se configuran en el servicio, no en el panel.".to_string().into());
     }
     let (vars, summary) = envvars::merge(&inst.env, b.vars)?;
-    let changed = vars != inst.env;
+    let in_conf = b.in_conf.unwrap_or(inst.env_in_conf);
+    let vars_changed = vars != inst.env;
+    let conf_changed = in_conf != inst.env_in_conf;
     {
         let mut config = app.config.lock().unwrap();
         let slot = config.instances.iter_mut().find(|i| i.id == id).ok_or_else(|| "La instancia ya no existe.".to_string())?;
         slot.env = vars;
+        slot.env_in_conf = in_conf;
         app.save(&config)?;
     }
-    if changed {
+    if vars_changed {
         // Solo los nombres: los valores no quedan en el historial.
         app.log_action(&inst.name, "Cambiar variables de entorno", "ok", &summary);
     }
+    if conf_changed {
+        let detail = if in_conf { "Tomcat reemplaza ${NOMBRE} en server.xml y los context.xml" } else { "Tomcat ya no reemplaza ${NOMBRE} en conf/" };
+        app.log_action(&inst.name, "Variables en conf/", "ok", detail);
+    }
+    let changed = vars_changed || conf_changed;
     Ok(Json(json!({ "changed": changed, "running": tomcat::is_running(&inst).await })))
 }
 

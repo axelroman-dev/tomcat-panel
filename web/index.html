@@ -687,6 +687,9 @@
           <h3>Variables de entorno</h3>
           <p class="hint">El panel se las pasa a Tomcat al iniciarlo, y tus apps las leen con <code>System.getenv("NOMBRE")</code>. Sirven para la configuración que cambia entre servidores, como la dirección y la clave de la base de datos, sin escribirla en los archivos. Los valores secretos no se vuelven a mostrar: se guardan en el servidor del panel, legibles solo por su usuario.</p>
           <div id="env-rows" class="env-rows"></div>
+          <label class="check top"><input type="checkbox" name="in_conf">
+            <span>Usarlas también en los archivos de conf/<small>Tomcat reemplaza <code>${NOMBRE}</code> por su valor al leer <code>server.xml</code>, <code>context.xml</code> y los contextos de cada app, por ejemplo <code>password="${DB_CLAVE}"</code> en un <code>Resource</code>. Con <code>${NOMBRE:-valor}</code>, usa ese valor si la variable no existe. El archivo queda con <code>${DB_CLAVE}</code>: la clave no se escribe en él.</small></span></label>
+          <div id="env-refs" class="env-refs" hidden></div>
           <p id="env-warn" class="notice warn" hidden></p>
           <p class="form-error" role="alert"></p>
           <div class="buttons">

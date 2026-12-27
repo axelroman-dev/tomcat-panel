@@ -2966,12 +2966,28 @@ const loadEnv = attempt(async (id) => {
   d.vars.forEach(addEnvRow);
   if (!d.vars.length) addEnvRow();
   envForm.querySelectorAll('input, button').forEach((b) => { b.disabled = d.service; });
+  envForm.elements.in_conf.checked = d.in_conf;
+  renderEnvRefs(d);
   const warn = [];
   if (d.service) warn.push('Este Tomcat corre como servicio: sus variables de entorno se configuran en el servicio, no en el panel.');
   if (d.overridden.length) warn.push(`bin/setenv también define ${d.overridden.join(', ')}: al iniciar, gana el valor de setenv.`);
+  const used = d.references.filter((r) => !r.default);
+  if (used.length && !d.in_conf) warn.push(`Los archivos de conf/ usan ${used.map((r) => '${' + r.name + '}').join(', ')}, pero Tomcat no los reemplaza: marca «Usarlas también en los archivos de conf/».`);
   $('#env-warn').hidden = !warn.length;
   $('#env-warn').textContent = warn.join(' ');
 });
+
+// Qué ${NOMBRE} usan los archivos de conf/ y si cada uno tiene su variable.
+function renderEnvRefs(d) {
+  const box = $('#env-refs');
+  box.hidden = !d.references.length;
+  if (!d.references.length) return;
+  box.replaceChildren(el('p', { className: 'hint', textContent: 'Usadas en los archivos de conf/:' }), el('ul', {}, ...d.references.map((r) => {
+    const state = r.defined ? 'definida' : r.default ? 'sin variable: usa su valor por defecto' : 'falta: Tomcat dejará el texto tal cual';
+    return el('li', { className: r.defined || r.default ? '' : 'missing' },
+      el('code', { textContent: `\${${r.name}}` }), ` · ${state} · `, el('span', { className: 'muted', textContent: r.files.join(', ') }));
+  })));
+}
 
 function addEnvRow(v = {}) {
   const saved = v.secret && v.name;  // un secreto guardado: su valor no está en el navegador
@@ -3031,7 +3047,7 @@ envForm.addEventListener('submit', async (e) => {
     return { name: name.value, original: row.original, value: value.value, secret: secret.checked };
   });
   try {
-    const r = await api(`/instances/${current}/env`, 'PUT', { vars });
+    const r = await api(`/instances/${current}/env`, 'PUT', { vars, in_conf: envForm.elements.in_conf.checked });
     await loadEnv(current);
     if (!r.changed) { toast('No había cambios.'); return; }
     settingsSaved(r, 'Variables de entorno guardadas.');
