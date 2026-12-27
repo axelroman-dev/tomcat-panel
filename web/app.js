@@ -2466,7 +2466,8 @@ const loadLogFiles = attempt(async (id) => {
 function closeLog() {
   stream?.close();
   stream = null;
-  log.replaceChildren();
+  paused = false;
+  resetLog();
 }
 
 function openLog() {
@@ -2476,25 +2477,142 @@ function openLog() {
   if (!file) return;
   follow = true;
   stream = new EventSource(`/api/instances/${current}/logs/stream?file=${encodeURIComponent(file)}`);
-  stream.onopen = () => log.replaceChildren(); // al reconectar, el servidor reenvía el final del archivo
+  stream.onopen = () => resetLog(); // al reconectar, el servidor reenvía el final del archivo
   stream.onmessage = (e) => addLines(JSON.parse(e.data));
 }
 
-let level = '';
-function addLines(lines) {
+// Cada mensaje del log es una entrada: su primera línea y las que la siguen, como la traza de
+// una excepción. Así una excepción se ve, se filtra y se salta entera.
+let lastEntry = null, logLines = 0;
+let paused = false, pending = [];
+const TRACE_SHOWN = 4;  // líneas «at» visibles por bloque antes de «ver la traza completa»
+
+// Sigue al mensaje anterior: sangría (las «at …» y «... 5 more»), «Caused by:», o la clase de la
+// excepción justo debajo de un error o un aviso del log (java.lang.IllegalStateException: …), como
+// lo escribe Tomcat. Debajo de una línea cualquiera, la excepción (un printStackTrace) empieza la suya.
+const isContinuation = (text, entry) => /^\s|^(Caused by|Suppressed):/.test(text)
+  || (entry.classList.contains('error') || entry.classList.contains('warn')) && entry.lines === 1 && /^([a-z_$][\w$]*\.)+[A-Z][\w$]*(Exception|Error|Throwable)\b(:|$)/.test(text);
+const lineLevel = (text) => /\b(SEVERE|GRAVE|ERROR|FATAL)\b/.test(text) ? 'error' : /\b(WARNING|ADVERTENCIA|WARN)\b/.test(text) ? 'warn' : '';
+const isAt = (text) => /^\s+(at |\.\.\. \d+ more)/.test(text);
+
+function newEntry(text) {
+  const entry = el('div', { className: `entry ${lineLevel(text)}` });
+  entry.lines = 0;
+  entry.ats = 0;  // líneas «at» del bloque actual (se reinicia en cada Caused by)
+  return entry;
+}
+
+function addLine(entry, text) {
+  const line = el('div', { textContent: text || ' ' });
+  if (isAt(text)) {
+    entry.ats++;
+    if (entry.ats > TRACE_SHOWN) { line.className = 'more'; entry.hiddenLines = (entry.hiddenLines ?? 0) + 1; }
+  } else if (entry.lines) {
+    entry.ats = 0;
+    if (/^(Caused by|Suppressed):/.test(text.trim())) line.className = 'cause';
+  }
+  // Una traza de Java es un error aunque la línea que la originó no diga SEVERE (un printStackTrace).
+  if (isAt(text) && !entry.classList.contains('warn')) entry.classList.add('error');
+  if (isAt(text)) entry.classList.add('trace');
+  const toggle = entry.querySelector(':scope > .toggle');
+  if (toggle) toggle.before(line); else entry.append(line);
+  entry.lines++;
+  logLines++;
+}
+
+// El botón «ver la traza completa» de una entrada, con cuántas líneas oculta.
+function syncToggle(entry) {
+  if (!entry.hiddenLines) return;
+  let toggle = entry.querySelector(':scope > .toggle');
+  if (!toggle) {
+    toggle = el('button', { type: 'button', className: 'toggle link', onclick: () => { entry.classList.toggle('open'); syncToggle(entry); } });
+    entry.append(toggle);
+  }
+  toggle.textContent = entry.classList.contains('open') ? 'Ocultar la traza' : `Ver la traza completa (${entry.hiddenLines} líneas más)`;
+}
+
+function entryVisible(entry) {
   const filter = $('#log-filter').value.toLowerCase();
-  const nodes = lines.map((text) => {
-    // Las trazas de Java heredan el nivel de la línea que las originó.
-    if (!/^\s|^Caused by|^java\.|^org\./.test(text)) {
-      level = /\b(SEVERE|GRAVE|ERROR|FATAL)\b/.test(text) ? 'error' : /\b(WARNING|ADVERTENCIA|WARN)\b/.test(text) ? 'warn' : '';
+  if ($('#log-errors').checked && !entry.classList.contains('error') && !entry.classList.contains('trace')) return false;
+  return !filter || entry.textContent.toLowerCase().includes(filter);
+}
+
+function addLines(lines) {
+  if (paused) {
+    pending.push(...lines);
+    if (pending.length > MAX_LINES) pending.splice(0, pending.length - MAX_LINES);
+    syncPause();
+    return;
+  }
+  const touched = new Set();
+  for (const text of lines) {
+    if (!lastEntry || !isContinuation(text, lastEntry)) {
+      lastEntry = newEntry(text);
+      log.append(lastEntry);
     }
-    const line = el('div', { textContent: text || ' ', className: level });
-    line.hidden = !!filter && !text.toLowerCase().includes(filter);
-    return line;
-  });
-  log.append(...nodes);
-  while (log.childElementCount > MAX_LINES) log.firstChild.remove();
+    addLine(lastEntry, text);
+    touched.add(lastEntry);
+  }
+  for (const entry of touched) {
+    syncToggle(entry);
+    entry.hidden = !entryVisible(entry);
+  }
+  while (logLines > MAX_LINES && log.firstElementChild) {
+    logLines -= log.firstElementChild.lines ?? 1;
+    if (log.firstElementChild === lastEntry) lastEntry = null;
+    log.firstElementChild.remove();
+  }
+  syncErrors();
   if (follow) log.scrollTop = log.scrollHeight;
+}
+
+function resetLog() {
+  log.replaceChildren();
+  lastEntry = null;
+  logLines = 0;
+  pending = [];
+  syncErrors();
+  syncPause();
+}
+
+const errorEntries = () => [...log.children].filter((e) => !e.hidden && (e.classList.contains('error') || e.classList.contains('trace')));
+
+function syncErrors() {
+  const n = errorEntries().length;
+  $('#log-count').textContent = n ? `${n} ${n === 1 ? 'error' : 'errores'}${$('#log-filter').value ? ' con el filtro' : ''}` : '';
+  $('#log-prev').disabled = $('#log-next').disabled = !n;
+}
+
+// Salta al error siguiente o al anterior respecto de lo que se ve arriba de la consola.
+function jumpError(dir) {
+  const list = errorEntries();
+  if (!list.length) return;
+  const top = log.scrollTop + 1;
+  const offset = (e) => e.offsetTop - log.offsetTop;
+  const target = dir > 0
+    ? list.find((e) => offset(e) > top + 4) ?? list[0]
+    : list.findLast((e) => offset(e) < top - 4) ?? list.at(-1);
+  log.scrollTop = offset(target) - 8;
+  target.classList.remove('flash');
+  void target.offsetWidth;  // reinicia la animación
+  target.classList.add('flash');
+}
+
+function syncPause() {
+  const b = $('#log-pause');
+  b.setAttribute('aria-pressed', String(paused));
+  b.classList.toggle('primary', paused);
+  b.textContent = !paused ? 'Pausar' : pending.length ? `Reanudar · ${pending.length} ${pending.length === 1 ? 'línea nueva' : 'líneas nuevas'}` : 'Reanudar';
+}
+
+function setPaused(on) {
+  paused = on;
+  if (!on && pending.length) {
+    const lines = pending;
+    pending = [];
+    addLines(lines);
+  }
+  syncPause();
 }
 
 log.addEventListener('scroll', () => {
@@ -2504,6 +2622,21 @@ log.addEventListener('scroll', () => {
 $('#log-bottom').onclick = () => { log.scrollTop = log.scrollHeight; };
 $('#log-type').onchange = () => { fillLogDates(); openLog(); };
 $('#log-date').onchange = openLog;
+$('#log-pause').onclick = () => setPaused(!paused);
+$('#log-next').onclick = () => jumpError(1);
+$('#log-prev').onclick = () => jumpError(-1);
+// N y Mayús + N saltan entre errores con el foco en la consola.
+log.addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey) return;
+  e.preventDefault();
+  jumpError(e.shiftKey ? -1 : 1);
+});
+function refilterLog() {
+  for (const entry of log.children) if (entry.classList.contains('entry')) entry.hidden = !entryVisible(entry);
+  syncErrors();
+  if (follow) log.scrollTop = log.scrollHeight;
+}
+$('#log-errors').onchange = refilterLog;
 
 const logUrl = (id, file) => `/api/instances/${id}/logs/download?file=${encodeURIComponent(file)}`;
 // El enlace de descarga sigue al log que está abierto.
@@ -2581,12 +2714,8 @@ $('#logs-delete-old').onclick = attempt(async () => {
   await deleteLogs({ older_than: days }, `¿Borrar los logs de más de ${days} días?`,
     [`Se borran ${old.length} ${old.length === 1 ? 'archivo' : 'archivos'}, ${size(old.reduce((n, f) => n + f.size, 0))} en total. El más reciente es del ${date(Math.max(...old.map((f) => f.modified)))}.`]);
 });
-$('#log-clear').onclick = () => log.replaceChildren();
-$('#log-filter').oninput = (e) => {
-  const f = e.target.value.toLowerCase();
-  for (const line of log.children) line.hidden = !!f && !line.textContent.toLowerCase().includes(f);
-  if (follow) log.scrollTop = log.scrollHeight;
-};
+$('#log-clear').onclick = resetLog;
+$('#log-filter').oninput = refilterLog;
 
 // ---------- Usuarios de Tomcat ----------
 

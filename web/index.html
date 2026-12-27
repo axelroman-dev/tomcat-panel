@@ -525,6 +525,13 @@
         <a id="log-download" class="button" download title="Descarga el archivo completo, no solo lo que se ve">Descargar</a>
         <button id="log-files">Todos los archivos</button>
       </div>
+      <div class="log-tools">
+        <label class="check"><input type="checkbox" id="log-errors"> Solo errores</label>
+        <span id="log-count" class="muted" aria-live="polite"></span>
+        <button id="log-prev" title="El error anterior (Mayús + N)" disabled>↑ Anterior</button>
+        <button id="log-next" title="El error siguiente (N)" disabled>Siguiente error ↓</button>
+        <button id="log-pause" class="log-pause" aria-pressed="false" title="Deja de agregar líneas para leer tranquilo; las nuevas se guardan">Pausar</button>
+      </div>
       <div id="log" class="log" tabindex="0" aria-label="Salida del log"></div>
       <button id="log-bottom" class="log-bottom" hidden>Ir a lo más reciente</button>
     </section>

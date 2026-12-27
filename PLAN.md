@@ -177,7 +177,7 @@ Después del MVP:
 
 - [x] Descargar archivos de log, uno por uno, también los comprimidos
 - [ ] Consola: leer `journalctl` en los Tomcat instalados como paquete
-- [ ] Consola: mostrar cada excepción junto con su traza, con «solo errores», «siguiente error» y pausa
+- [x] Consola: mostrar cada excepción junto con su traza, con «solo errores», «siguiente error» y pausa: cada mensaje es un bloque con su traza (las primeras líneas de cada «Caused by» y el resto a un clic), el filtro de texto busca en el bloque entero, N y Mayús + N saltan entre errores, y en pausa las líneas nuevas se guardan hasta reanudar
 - [x] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`, a mano o solos cada cierto número de días
 - [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
