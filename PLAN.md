@@ -157,7 +157,7 @@ Después del MVP:
 - [x] API con tokens para desplegar desde CI/CD (Jenkins, GitHub Actions), con vuelta atrás automática si falla
 - [ ] Webhook que reciba un WAR o la señal de una versión nueva
 - [ ] Compilar desde Git con Maven o Gradle y desplegar el resultado
-- [ ] Desplegar el mismo WAR en varias instancias a la vez
+- [x] Desplegar el mismo WAR en varias instancias a la vez, desde el panel o con un token, en orden y deteniéndose si una falla
 - [ ] Programar un despliegue para una fecha y hora
 
 ### Fase 8: monitoreo y alertas

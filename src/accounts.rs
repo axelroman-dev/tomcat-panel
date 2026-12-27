@@ -194,6 +194,7 @@ pub fn required(method: &Method, path: &str, query: &str) -> Role {
     let operator = match rest {
         ["action", _] | ["apps", "reload"] | ["apps", "power", _] | ["sessions", "expire"] | ["configtest"] => true,
         ["upload"] | ["upload", _] | ["restore"] | ["apps", "backups", "now"] => true,
+        _ if matches!(parts.as_slice(), ["batch", "upload"] | ["batch", _]) => true,
         // Quitar una app guarda un respaldo; borrarla para siempre es de admin.
         ["apps"] if *method == Method::DELETE => !query.split('&').any(|p| p == "forever=true" || p == "forever"),
         _ => false,

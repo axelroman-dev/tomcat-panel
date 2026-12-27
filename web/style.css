@@ -517,3 +517,21 @@ small.error { color: var(--error); }
 #token-rows td small { display: block; color: var(--muted); }
 pre.curl { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #ask .secret code { overflow-wrap: anywhere; font-size: 14px; }
+
+/* Desplegar en varias instancias */
+#batch-targets td small { display: block; }
+#batch-targets small.warn { color: var(--warn); }
+#batch-targets tr.muted td:not(:first-child) { color: var(--muted); }
+.batch-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.batch-item { display: grid; grid-template-columns: 14px 1fr; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.batch-item small { display: block; color: var(--muted); }
+.batch-item p { margin: 4px 0 0; }
+.batch-dot { width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: var(--muted); }
+.batch-item.running .batch-dot { background: var(--accent); animation: pulse 1s ease-in-out infinite alternate; }
+.batch-item.ok .batch-dot { background: var(--ok); }
+.batch-item.warn .batch-dot { background: var(--warn); }
+.batch-item.error .batch-dot { background: var(--error); }
+.batch-item.error small { color: var(--error); }
+.batch-item.skipped { opacity: .7; }
+@keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
+.config-head .actions { gap: 8px; }

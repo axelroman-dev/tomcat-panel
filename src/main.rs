@@ -161,6 +161,8 @@ struct App {
     tls: bool,
     ops: Mutex<HashMap<String, Op>>,
     staged: Mutex<HashMap<String, Staged>>,
+    /// Despliegues en varias instancias: su avance, para la interfaz y el CI.
+    batches: Mutex<HashMap<String, Batch>>,
     audit: Mutex<()>,
     login: tokio::sync::Mutex<()>,
 }
@@ -828,7 +830,7 @@ async fn guard(State(app): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketA
     let ip = client_ip(&app, addr, req.headers());
     let path = req.uri().path().to_string(); // ya sin el prefijo /api
     // Despliegue desde CI/CD: con token, sin sesión ni cookie, así que no hay CSRF posible.
-    if path.starts_with("/deploy/") {
+    if path == "/deploy" || path.starts_with("/deploy/") {
         return token_guard(app, ip, path, req, next).await;
     }
     // Un formulario de otro sitio no puede mandar este encabezado (CSRF).
@@ -907,8 +909,9 @@ async fn token_guard(app: Shared, ip: String, path: String, req: Request, next: 
         return Fail(StatusCode::UNAUTHORIZED, "Token no válido. Mándalo en el encabezado «Authorization: Bearer tp_…».".into()).into_response();
     };
     app.failures.lock().unwrap().clear(&keys[0].0);
-    let id = path.trim_start_matches("/deploy/").split('/').next().unwrap_or("").to_string();
-    if !token.allows(&id) {
+    // En /deploy (varias instancias) cada una se revisa al armar el despliegue.
+    let id = path.trim_start_matches("/deploy").trim_start_matches('/').split('/').next().unwrap_or("").to_string();
+    if !id.is_empty() && !token.allows(&id) {
         return Fail(StatusCode::FORBIDDEN, "Este token no puede desplegar en esa instancia.".into()).into_response();
     }
     {
@@ -1661,9 +1664,29 @@ async fn deploy_with_token(State(app): State<Shared>, Path(id): Path<String>, Qu
             return Err(e.into());
         }
     };
-    let (staged, name, auto_back) = (path.clone(), q.app.clone(), q.rollback);
-    let started = run_op(&app, inst, format!("Desplegar {}", q.app), move |inst, rep| async move {
-        rep.step("WAR recibido desde CI/CD");
+    if let Err(e) = start_war_deploy(&app, inst, &q.app, path.clone(), war, q.rollback, "WAR recibido desde CI/CD") {
+        let _ = fs::remove_file(&path);
+        return Err(e);
+    }
+    if !q.wait {
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true, "running": true, "warnings": warnings }))).into_response());
+    }
+    let Some(op) = wait_op(&app, &id, DEPLOY_WAIT).await else {
+        let body = json!({ "ok": false, "running": true, "message": "El despliegue sigue en curso después de 30 minutos: revisa el panel." });
+        return Ok((StatusCode::GATEWAY_TIMEOUT, Json(body)).into_response());
+    };
+    let ok = op.outcome != "error";
+    let body = json!({ "ok": ok, "outcome": op.outcome, "message": op.message, "steps": op.steps, "warnings": warnings });
+    let status = if ok { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR };
+    Ok((status, Json(body)).into_response())
+}
+
+/// Lanza el despliegue de un WAR ya recibido. Con `auto_back`, si falla vuelve solo a la
+/// versión anterior: en un CI o en varias instancias nadie lo pide a mano. Borra el WAR al terminar.
+fn start_war_deploy(app: &Shared, inst: Instance, name: &str, staged: PathBuf, war: deploy::WarInfo, auto_back: bool, note: &str) -> Res<Json<Value>> {
+    let (name, note) = (name.to_string(), note.to_string());
+    run_op(app, inst, format!("Desplegar {name}"), move |inst, rep| async move {
+        rep.step(&note);
         let result = deploy::install(&inst, &rep, &name, deploy::Source::War(staged.clone()), Some(war)).await;
         let _ = fs::remove_file(&staged);
         let Err(e) = result else { return result };
@@ -1676,29 +1699,306 @@ async fn deploy_with_token(State(app): State<Shared>, Path(id): Path<String>, Qu
             Ok(_) => Err(format!("{e} Se volvió a la versión anterior, que responde.")),
             Err(e2) => Err(format!("{e} Al volver a la versión anterior también falló: {e2}")),
         }
-    });
-    if let Err(e) = started {
-        let _ = fs::remove_file(&path);
-        return Err(e);
-    }
-    if !q.wait {
-        return Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true, "running": true, "warnings": warnings }))).into_response());
-    }
-    let until = Instant::now() + DEPLOY_WAIT;
+    })
+}
+
+/// Espera a que termine la operación de una instancia. None: no terminó a tiempo.
+async fn wait_op(app: &Shared, id: &str, limit: Duration) -> Option<Op> {
+    let until = Instant::now() + limit;
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let op = app.ops.lock().unwrap().get(&id).cloned().unwrap_or_default();
+        let op = app.ops.lock().unwrap().get(id).cloned().unwrap_or_default();
         if !op.running {
-            let ok = op.outcome != "error";
-            let body = json!({ "ok": ok, "outcome": op.outcome, "message": op.message, "steps": op.steps, "warnings": warnings });
-            let status = if ok { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR };
-            return Ok((status, Json(body)).into_response());
+            return Some(op);
         }
         if Instant::now() > until {
-            let body = json!({ "ok": false, "running": true, "message": "El despliegue sigue en curso después de 30 minutos: revisa el panel." });
-            return Ok((StatusCode::GATEWAY_TIMEOUT, Json(body)).into_response());
+            return None;
         }
     }
+}
+
+// ---------- Desplegar en varias instancias ----------
+
+#[derive(Clone, Serialize)]
+struct BatchItem {
+    instance: String,
+    name: String,
+    /// pending, running, ok, warn, error o skipped
+    status: String,
+    message: String,
+}
+
+#[derive(Clone, Serialize)]
+struct Batch {
+    id: String,
+    app: String,
+    file: String,
+    user: String,
+    items: Vec<BatchItem>,
+    running: bool,
+    stop_on_error: bool,
+    #[serde(skip)]
+    finished: Option<Instant>,
+}
+
+/// Cuánto se recuerda un despliegue en varias instancias después de terminar.
+const BATCH_KEEP: Duration = Duration::from_secs(60 * 60);
+
+/// Recibe un WAR para desplegarlo en varias instancias, y dice en cuáles se puede.
+async fn batch_upload(State(app): State<Shared>, Query(q): Query<Upload>, body: Body) -> Res<Json<Value>> {
+    if !deploy::valid_app(&q.app) {
+        return Err("El nombre de la app solo puede llevar letras, números, punto, guion, guion bajo y #.".to_string().into());
+    }
+    deploy::check_not_protected(&q.app)?;
+    app.clean_staged();
+    let token = random(32);
+    let path = app.dir.join("staging").join(format!("{token}.war"));
+    let _ = fs::create_dir_all(app.dir.join("staging"));
+    let file: String = q.file.chars().filter(|c| !c.is_control()).take(200).collect();
+    let file = if file.is_empty() { format!("{}.war", q.app) } else { file };
+    let described = match receive(body, &path).await {
+        Ok(_) => {
+            let (p, f) = (path.clone(), file.clone());
+            tokio::task::spawn_blocking(move || deploy::describe_war(&p, &f, None)).await.unwrap_or_else(|_| Err("No pude revisar el WAR.".into()))
+        }
+        Err(e) => Err(e),
+    };
+    let war = match described {
+        Ok((_, war)) => war,
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            return Err(e.into());
+        }
+    };
+    let me = app.account(&current_user());
+    let list: Vec<Instance> = app.config.lock().unwrap().instances.iter().filter(|i| me.as_ref().is_some_and(|a| a.sees(&i.id))).cloned().collect();
+    let mut targets = Vec::new();
+    for inst in list {
+        let (p, version) = (path.clone(), inst.version());
+        // Los avisos dependen de la versión de Tomcat de cada instancia (javax o jakarta).
+        let warnings = tokio::task::spawn_blocking(move || deploy::inspect_war(&p, version.as_deref())).await.ok().and_then(Result::ok).unwrap_or_default();
+        let current = deploy::list_apps(&inst).ok().and_then(|apps| apps.into_iter().find(|a| a.name == q.app && !a.removed));
+        targets.push(json!({
+            "id": inst.id, "name": inst.name, "running": tomcat::is_running(&inst).await,
+            "installed": current.is_some(), "current": current.and_then(|a| a.current), "warnings": warnings,
+        }));
+    }
+    app.staged.lock().unwrap().insert(token.clone(), Staged { instance: "*".into(), app: q.app.clone(), path, at: Instant::now(), war: war.clone() });
+    Ok(Json(json!({ "token": token, "app": q.app, "war": war, "instances": targets })))
+}
+
+#[derive(Deserialize)]
+struct BatchStart {
+    instances: Vec<String>,
+    #[serde(default = "yes")]
+    stop_on_error: bool,
+    #[serde(default = "yes")]
+    rollback: bool,
+}
+
+/// Despliega lo recibido en las instancias elegidas, una tras otra y en ese orden.
+async fn batch_start(State(app): State<Shared>, Path(token): Path<String>, Json(b): Json<BatchStart>) -> Res<Json<Value>> {
+    let staged = take_staged(&app, &token, "*")?;
+    let me = app.account(&current_user());
+    let id = start_batch(&app, staged, &b.instances, b.stop_on_error, b.rollback, me.as_ref(), None)?;
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn batch_discard(State(app): State<Shared>, Path(token): Path<String>) -> Res<Json<Value>> {
+    let staged = take_staged(&app, &token, "*")?;
+    let _ = fs::remove_file(staged.path);
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Arma el despliegue en varias instancias y lo lanza en segundo plano. Devuelve su id.
+fn start_batch(app: &Shared, staged: Staged, ids: &[String], stop_on_error: bool, rollback: bool, who: Option<&Account>, token: Option<&tokens::ApiToken>) -> Res<String> {
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<String> = ids.iter().filter(|i| seen.insert(i.to_string())).cloned().collect();
+    let drop = |msg: String| {
+        let _ = fs::remove_file(&staged.path);
+        Err(Fail(StatusCode::BAD_REQUEST, msg))
+    };
+    if ids.len() < 2 {
+        let one = if token.is_some() { "Para una sola, usa /api/deploy/ID_DE_LA_INSTANCIA." } else { "Para una sola, usa Actualizar en la instancia." };
+        return drop(format!("Elige al menos dos instancias, separadas por comas. {one}"));
+    }
+    let mut items = Vec::new();
+    {
+        let config = app.config.lock().unwrap();
+        for id in &ids {
+            let Some(inst) = config.instances.iter().find(|i| &i.id == id) else { return drop(format!("La instancia {id} ya no está registrada.")) };
+            let allowed = who.is_none_or(|a| a.sees(id)) && token.is_none_or(|t| t.allows(id));
+            if !allowed {
+                return drop(format!("No puedes desplegar en {}.", inst.name));
+            }
+            items.push(BatchItem { instance: id.clone(), name: inst.name.clone(), status: "pending".into(), message: String::new() });
+        }
+    }
+    let batch_id = random(12);
+    let batch = Batch { id: batch_id.clone(), app: staged.app.clone(), file: staged.war.file.clone(), user: current_user(), items, running: true, stop_on_error, finished: None };
+    {
+        let mut batches = app.batches.lock().unwrap();
+        batches.retain(|_, b| b.finished.is_none_or(|t| t.elapsed() < BATCH_KEEP));
+        batches.insert(batch_id.clone(), batch);
+    }
+    let (app2, bid) = (app.clone(), batch_id.clone());
+    let who = WHO.try_with(|w| w.clone()).unwrap_or_default();
+    tokio::spawn(WHO.scope(who, async move { run_batch(app2, bid, staged, rollback).await }));
+    Ok(batch_id)
+}
+
+async fn run_batch(app: Shared, bid: String, staged: Staged, rollback: bool) {
+    let set = |i: usize, status: &str, message: &str| {
+        if let Some(b) = app.batches.lock().unwrap().get_mut(&bid) {
+            b.items[i].status = status.into();
+            b.items[i].message = message.into();
+        }
+    };
+    let (items, stop_on_error) = {
+        let batches = app.batches.lock().unwrap();
+        let b = &batches[&bid];
+        (b.items.clone(), b.stop_on_error)
+    };
+    let total = items.len();
+    let mut failed = false;
+    for (i, item) in items.iter().enumerate() {
+        if failed && stop_on_error {
+            set(i, "skipped", "No se desplegó: falló una instancia anterior.");
+            continue;
+        }
+        set(i, "running", "");
+        let inst = match app.instance(&item.instance) {
+            Ok(inst) => inst,
+            Err(e) => {
+                set(i, "error", &e.1);
+                failed = true;
+                continue;
+            }
+        };
+        if !tomcat::is_running(&inst).await {
+            set(i, "error", "Tomcat está detenido: inícialo para desplegar.");
+            failed = true;
+            continue;
+        }
+        // Cada instancia recibe su propia copia: el despliegue la borra al terminar.
+        let copy = app.dir.join("staging").join(format!("{}.war", random(32)));
+        if let Err(e) = fs::hard_link(&staged.path, &copy).or_else(|_| fs::copy(&staged.path, &copy).map(|_| ())) {
+            set(i, "error", &format!("No pude preparar el WAR: {e}"));
+            failed = true;
+            continue;
+        }
+        let note = format!("Despliegue en varias instancias ({} de {total})", i + 1);
+        if let Err(e) = start_war_deploy(&app, inst, &staged.app, copy.clone(), staged.war.clone(), rollback, &note) {
+            let _ = fs::remove_file(&copy);
+            set(i, "error", &e.1);
+            failed = true;
+            continue;
+        }
+        match wait_op(&app, &item.instance, DEPLOY_WAIT).await {
+            Some(op) => {
+                let status = if op.outcome.is_empty() { "ok" } else { op.outcome.as_str() };
+                set(i, status, &op.message);
+                failed |= status == "error";
+            }
+            None => {
+                set(i, "error", "Sigue en curso después de 30 minutos: revisa la instancia.");
+                failed = true;
+            }
+        }
+    }
+    let _ = fs::remove_file(&staged.path);
+    let summary = {
+        let mut batches = app.batches.lock().unwrap();
+        let b = batches.get_mut(&bid).expect("el despliegue sigue registrado");
+        b.running = false;
+        b.finished = Some(Instant::now());
+        let count = |s: &str| b.items.iter().filter(|x| x.status == s).count();
+        let mut parts = vec![format!("{} bien", count("ok") + count("warn"))];
+        if count("error") > 0 {
+            parts.push(format!("{} con error", count("error")));
+        }
+        if count("skipped") > 0 {
+            parts.push(format!("{} sin desplegar", count("skipped")));
+        }
+        (parts.join(", "), count("error") == 0)
+    };
+    app.log_action("", &format!("Desplegar {} en varias instancias", staged.app), if summary.1 { "ok" } else { "error" }, &format!("{} instancias: {}", total, summary.0));
+}
+
+async fn batch_status(State(app): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let batch = app.batches.lock().unwrap().get(&id).cloned().ok_or(Fail(StatusCode::NOT_FOUND, "Ese despliegue ya no está registrado.".into()))?;
+    // Lo ve quien lo lanzó, o un admin.
+    let me = current_user();
+    if batch.user != me && !app.account(&me).is_some_and(|a| a.role == Role::Admin) {
+        return Err(Fail(StatusCode::NOT_FOUND, "Ese despliegue ya no está registrado.".into()));
+    }
+    Ok(Json(json!(batch)))
+}
+
+#[derive(Deserialize)]
+struct TokenBatch {
+    #[serde(default)]
+    app: String,
+    #[serde(default)]
+    file: String,
+    /// IDs separados por comas, en el orden en que se despliegan.
+    #[serde(default)]
+    instances: String,
+    #[serde(default = "yes")]
+    wait: bool,
+    #[serde(default = "yes")]
+    rollback: bool,
+    #[serde(default = "yes")]
+    stop_on_error: bool,
+}
+
+/// Desde CI/CD: el mismo WAR en varias instancias, con un solo envío.
+async fn deploy_many_with_token(State(app): State<Shared>, Query(q): Query<TokenBatch>, body: Body) -> Res<Response> {
+    if !deploy::valid_app(&q.app) {
+        return Err("Falta ?app=NOMBRE, o lleva caracteres no válidos: solo letras, números, punto, guion, guion bajo y #.".to_string().into());
+    }
+    deploy::check_not_protected(&q.app)?;
+    let ids: Vec<String> = q.instances.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+    let me = current_user();
+    let token = app.config.lock().unwrap().tokens.iter().find(|t| me == format!("token:{}", t.name)).cloned().ok_or(Fail(StatusCode::UNAUTHORIZED, "Token no válido.".into()))?;
+    app.clean_staged();
+    let path = app.dir.join("staging").join(format!("{}.war", random(32)));
+    let _ = fs::create_dir_all(app.dir.join("staging"));
+    let file: String = q.file.chars().filter(|c| !c.is_control()).take(200).collect();
+    let file = if file.is_empty() { format!("{}.war", q.app) } else { file };
+    let described = match receive(body, &path).await {
+        Ok(0) => Err("No llegó ningún archivo: mándalo con --data-binary @app.war.".to_string()),
+        Ok(_) => {
+            let (p, f) = (path.clone(), file.clone());
+            tokio::task::spawn_blocking(move || deploy::describe_war(&p, &f, None)).await.unwrap_or_else(|_| Err("No pude revisar el WAR.".into()))
+        }
+        Err(e) => Err(e),
+    };
+    let war = match described {
+        Ok((_, war)) => war,
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            return Err(e.into());
+        }
+    };
+    let staged = Staged { instance: "*".into(), app: q.app.clone(), path, at: Instant::now(), war };
+    let id = start_batch(&app, staged, &ids, q.stop_on_error, q.rollback, None, Some(&token))?;
+    if !q.wait {
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true, "running": true, "id": id }))).into_response());
+    }
+    // Cada instancia tiene su propio límite de 30 minutos; aquí solo se espera el final.
+    let batch = loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let b = app.batches.lock().unwrap().get(&id).cloned();
+        match b {
+            Some(b) if b.running => continue,
+            Some(b) => break b,
+            None => return Err(Fail(StatusCode::INTERNAL_SERVER_ERROR, "Se perdió el seguimiento del despliegue: revisa el panel.".into())),
+        }
+    };
+    let ok = batch.items.iter().all(|i| matches!(i.status.as_str(), "ok" | "warn"));
+    let status = if ok { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR };
+    Ok((status, Json(json!({ "ok": ok, "id": batch.id, "app": batch.app, "instances": batch.items }))).into_response())
 }
 
 // ---------- Tokens de despliegue ----------
@@ -3246,6 +3546,7 @@ async fn main() {
         tls: tls_source.is_some(),
         ops: Default::default(),
         staged: Default::default(),
+        batches: Default::default(),
         audit: Default::default(),
         login: Default::default(),
     });
@@ -3302,6 +3603,10 @@ async fn main() {
         .route("/instances/{id}/backups", get(backups_summary))
         .route("/panel/export", post(export_config))
         .route("/deploy/{id}", put(deploy_with_token).post(deploy_with_token))
+        .route("/deploy", put(deploy_many_with_token).post(deploy_many_with_token))
+        .route("/batch/upload", put(batch_upload))
+        .route("/batch/{token}", post(batch_start).delete(batch_discard))
+        .route("/batches/{id}", get(batch_status))
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{tid}", delete(revoke_token))
         .route("/panel/import", post(import_config))

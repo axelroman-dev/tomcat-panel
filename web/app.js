@@ -1189,6 +1189,7 @@ function appMenu(a, sessions, i, locked) {
     else list.push(need('operator', item('Detener', () => powerApp(a.name, 'stop', sessions), { disabled: locked || !managed || a.state === 'missing',
       title: managed ? '' : 'Necesita Tomcat encendido y el acceso al Manager.' })));
     list.push(item('Historial y versiones', () => openHistory(a.name)));
+    if (instances.length > 1 && !a.removed) list.push(need('operator', item('Desplegar en varias instancias…', () => openBatch(a.name))));
     // Quitar no necesita Tomcat encendido.
     list.push(need('operator', item('Quitar…', () => removeApp(a.name, sessions), { className: 'danger', disabled: !!i.op?.running })));
     return list;
@@ -1276,6 +1277,137 @@ $('#history-backup').onclick = attempt(async () => {
     await loadApps(i.id);
     openHistory(app);
   } finally { b.disabled = false; }
+});
+
+// ---------- Desplegar en varias instancias ----------
+
+const batchForm = $('#batch-form'), batchPick = $('#batch-pick');
+let batchToken = null, batchTargets = [], batchTimer = 0, batchId = null;
+const BATCH_STATUS = { pending: 'En espera', running: 'Desplegando…', ok: 'Bien', warn: 'Con aviso', error: 'Falló', skipped: 'Sin desplegar' };
+
+function batchStep(which) {
+  batchForm.hidden = which !== 'form';
+  batchPick.hidden = which !== 'pick';
+  $('#batch-progress').hidden = which !== 'progress';
+}
+
+function openBatch(app = '') {
+  clearTimeout(batchTimer);
+  batchForm.reset();
+  batchForm.elements.app.value = app;
+  batchForm.dataset.fixed = app ? '1' : '';
+  batchForm.querySelector('.form-error').textContent = '';
+  batchStep('form');
+  $('#batch-dialog').showModal();
+}
+$('#home-batch').onclick = () => openBatch();
+batchForm.elements.file.onchange = () => {
+  const f = batchForm.elements.file.files[0];
+  if (f && !batchForm.dataset.fixed) batchForm.elements.app.value = f.name.replace(/\.war$/i, '');
+};
+
+batchForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = batchForm.querySelector('.form-error');
+  error.textContent = '';
+  const file = batchForm.elements.file.files[0], app = batchForm.elements.app.value.trim();
+  const button = batchForm.querySelector('.primary');
+  button.disabled = true;
+  button.textContent = 'Subiendo…';
+  try {
+    const xhr = new XMLHttpRequest();
+    const data = await new Promise((ok, fail) => {
+      xhr.open('PUT', `/api/batch/upload?app=${encodeURIComponent(app)}&file=${encodeURIComponent(file.name)}`);
+      xhr.setRequestHeader('x-panel', '1');
+      xhr.upload.onprogress = (ev) => { button.textContent = ev.loaded === ev.total ? 'Revisando…' : `Subiendo ${Math.round((ev.loaded / ev.total) * 100)} %`; };
+      xhr.onload = () => {
+        let d = {};
+        try { d = JSON.parse(xhr.responseText); } catch { /* sin detalle */ }
+        if (xhr.status === 401) showLogin();
+        xhr.status === 200 ? ok(d) : fail(new Error(d.error || `Error ${xhr.status}`));
+      };
+      xhr.onerror = () => fail(new Error('La subida se interrumpió.'));
+      xhr.send(file);
+    });
+    batchToken = data.token;
+    batchTargets = data.instances;
+    $('#batch-war').textContent = `${data.app}: ${versionText(data.war)}, ${data.war.file} (${size(data.war.size)}). Marca dónde desplegarlo y ordénalas: va de arriba abajo.`;
+    // Por defecto, las encendidas que ya tienen la app.
+    batchTargets.forEach((t) => { t.pick = t.installed && t.running; });
+    renderBatchTargets();
+    batchStep('pick');
+  } catch (err) {
+    error.textContent = err.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Subir y revisar';
+  }
+});
+
+function renderBatchTargets() {
+  const n = batchTargets.filter((t) => t.pick).length;
+  $('#batch-go').textContent = n ? `Desplegar en ${n} ${n === 1 ? 'instancia' : 'instancias'}` : 'Desplegar';
+  $('#batch-go').disabled = n < 2;
+  $('#batch-targets').replaceChildren(...batchTargets.map((t, i) => {
+    const pick = el('input', { type: 'checkbox', checked: t.pick, disabled: !t.running, ariaLabel: `Desplegar en ${t.name}` });
+    pick.onchange = () => { t.pick = pick.checked; renderBatchTargets(); };
+    const move = (d) => { const j = i + d; [batchTargets[i], batchTargets[j]] = [batchTargets[j], batchTargets[i]]; renderBatchTargets(); };
+    const up = el('button', { type: 'button', className: 'link', textContent: '↑', ariaLabel: `Subir ${t.name}`, disabled: i === 0, onclick: () => move(-1) });
+    const down = el('button', { type: 'button', className: 'link', textContent: '↓', ariaLabel: `Bajar ${t.name}`, disabled: i === batchTargets.length - 1, onclick: () => move(1) });
+    const now = !t.running ? 'Tomcat detenido: inícialo para desplegar aquí.' : t.installed ? (t.current ? `Instalada: ${versionText(t.current)}` : 'Instalada, con una versión que el panel no registró.') : 'No tiene la app: se crea.';
+    return el('tr', { className: t.pick ? '' : 'muted' },
+      el('td', {}, pick),
+      el('td', {}, el('span', { textContent: t.name }), ...t.warnings.map((w) => el('small', { className: 'warn', textContent: w }))),
+      el('td', { textContent: now }),
+      el('td', { className: 'row-actions' }, up, down));
+  }));
+}
+
+$('#batch-cancel').onclick = async () => {
+  if (batchToken) await api(`/batch/${batchToken}`, 'DELETE').catch(() => {});
+  batchToken = null;
+  $('#batch-dialog').close();
+};
+
+batchPick.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const error = batchPick.querySelector('.form-error');
+  error.textContent = '';
+  const chosen = batchTargets.filter((t) => t.pick);
+  const lines = [`Se despliega en este orden: ${chosen.map((t) => t.name).join(' → ')}.`,
+    'Si una instancia tiene que reiniciar Tomcat, todas sus apps dejan de responder por un momento.'];
+  if (!(await ask(`¿Desplegar en ${chosen.length} instancias?`, lines, 'Desplegar', 'warning solid'))) return;
+  try {
+    const r = await api(`/batch/${batchToken}`, 'POST', { instances: chosen.map((t) => t.id), stop_on_error: batchPick.elements.stop.checked, rollback: batchPick.elements.rollback.checked });
+    batchToken = null;
+    batchId = r.id;
+    batchStep('progress');
+    pollBatch();
+  } catch (err) {
+    if (!err.cancelled) error.textContent = err.message;
+  }
+});
+
+const pollBatch = attempt(async () => {
+  clearTimeout(batchTimer);
+  const b = await api(`/batches/${batchId}`);
+  $('#batch-items').replaceChildren(...b.items.map((it) => el('li', { className: `batch-item ${it.status}` },
+    el('span', { className: 'batch-dot', ariaHidden: 'true' }),
+    el('div', {}, el('strong', { textContent: it.name }), el('small', { textContent: BATCH_STATUS[it.status] ?? it.status }), it.message ? el('p', { textContent: it.message }) : null))));
+  const done = b.items.filter((x) => ['ok', 'warn'].includes(x.status)).length;
+  $('#batch-summary').textContent = b.running
+    ? `Desplegando ${b.app} (${b.file}). Puedes cerrar esta ventana: sigue en segundo plano y queda en el historial.`
+    : `Terminó: ${done} de ${b.items.length} bien.`;
+  if (b.running) batchTimer = setTimeout(pollBatch, 1000);
+  else { refresh(); if (selected()) loadApps(selected().id); }
+});
+$('#batch-dialog').addEventListener('close', () => {
+  if (batchId && !$('#batch-progress').hidden) {
+    clearTimeout(batchTimer);
+    const running = $('#batch-summary').textContent.startsWith('Desplegando');
+    if (running) toast('El despliegue sigue en segundo plano. El resultado queda en el historial.');
+  }
+  if (batchToken) { api(`/batch/${batchToken}`, 'DELETE').catch(() => {}); batchToken = null; }
 });
 
 // ---------- Tokens de despliegue ----------

@@ -363,6 +363,23 @@ El ejemplo con el ID de cada instancia aparece al crear el token.
 
 Desde fuera del servidor, el panel tiene que estar accesible con HTTPS (mira *Acceso desde otro equipo*): el token viaja en cada petición.
 
+### En varias instancias a la vez
+
+Para desplegar el mismo WAR en varias instancias con un solo envío, manda el WAR a `/api/deploy` (sin ID) con los IDs separados por comas, en el orden en que se despliegan:
+
+```sh
+curl --fail-with-body -X PUT \
+  -H "Authorization: Bearer $PANEL_TOKEN" \
+  --data-binary @target/mi-app.war \
+  "https://panel.ejemplo.com/api/deploy?app=mi-app&instances=ID_PRUEBAS,ID_PRODUCCION"
+```
+
+- Va de una en una: no empieza la siguiente hasta que la anterior termina.
+- Si una falla, vuelve sola a su versión anterior y **las que siguen no se tocan**. Con `&stop_on_error=false` sigue con las demás.
+- La respuesta trae el resultado de cada instancia: `ok`, `warn`, `error` o `skipped` (sin desplegar). HTTP 200 si todas salieron bien, 500 si alguna no.
+- El token tiene que poder desplegar en todas las instancias de la lista; si no, no despliega en ninguna.
+- `&rollback=false`, `&wait=false` y `&file=` funcionan igual que con una sola.
+
 En GitHub Actions, guarda el token como secret del repositorio y úsalo en un paso:
 
 ```yaml
@@ -375,6 +392,16 @@ En GitHub Actions, guarda el token como secret del repositorio y úsalo en un pa
 ```
 
 En Jenkins, guárdalo como credencial *Secret text* y úsalo con `withCredentials([string(credentialsId: 'panel-token', variable: 'PANEL_TOKEN')]) { sh '...' }`.
+
+## Desplegar en varias instancias desde el panel
+
+*Inicio → Desplegar en varias*, o *Más → Desplegar en varias instancias…* en una app, para operador o admin:
+
+1. Eliges el WAR y el nombre de la app. Si la app ya existe en una instancia, se actualiza; si no, se crea.
+2. El panel lo sube una sola vez y muestra cada instancia que puedes ver: si está encendida, qué versión de la app tiene y los avisos del WAR para su versión de Tomcat (por ejemplo, `javax` en un Tomcat 10). Vienen marcadas las encendidas que ya tienen la app.
+3. Ordenas las instancias con las flechas: se despliega de arriba abajo, una tras otra. Conviene poner primero la de pruebas.
+4. Dos opciones, marcadas por defecto: *Detenerse si una falla* (las que siguen no se tocan) y *Si falla, volver solo a la versión anterior*.
+5. El avance se ve instancia por instancia. Se puede cerrar la ventana: sigue en segundo plano, y cada despliegue y el resumen quedan en el historial.
 
 ## Reiniciar, detener y quitar una app
 
