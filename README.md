@@ -26,9 +26,9 @@ El resultado queda en `target/release/tomcat-panel` (`tomcat-panel.exe` en Windo
 | `-w`, `--windows` | Windows de 64 bits. Solo usa DLL que vienen con Windows: se copia y se ejecuta |
 | `-a`, `--all` | Los tres |
 
-Otras opciones: `-t` corre las pruebas antes y no compila si fallan; `-c` borra lo compilado para empezar de cero; `-s` no compila si hay cambios sin commit; `-o CARPETA` cambia la carpeta de salida. Por ejemplo, `scripts/build.sh -m -w -t -s` para publicar una versión.
+Otras opciones: `-t` corre las pruebas antes y no compila si fallan; `-c` borra lo compilado para empezar de cero; `-s` no compila si hay cambios sin commit; `-o CARPETA` cambia la carpeta de salida; `-d` solo revisa qué está instalado y qué falta, sin compilar. Por ejemplo, `scripts/build.sh -m -w -t -s` para publicar una versión.
 
-Antes de compilar revisa que esté todo lo necesario y dice cómo instalar lo que falte. Después revisa cada ejecutable: que sea del sistema correcto, qué glibc pide el de Linux, que el estático no dependa de bibliotecas del servidor y que el de Windows no pida DLL que Windows no trae.
+Antes de compilar revisa que esté todo lo necesario y muestra la lista completa de lo que falta, cada cosa con su comando para instalarla. Después revisa cada ejecutable: que sea del sistema correcto, qué glibc pide el de Linux, que el estático no dependa de bibliotecas del servidor y que el de Windows no pida DLL que Windows no trae.
 
 Lo necesario, una sola vez:
 
@@ -40,7 +40,7 @@ sudo apt install gcc-mingw-w64-x86-64 musl-tools                             # D
 
 ### Desde Windows
 
-`scripts\build.ps1` hace lo mismo en PowerShell 7 (`pwsh`), con las mismas opciones (`-l`, `-m`, `-w`, `-a`, `-t`, `-c`, `-s`, `-o`, o sus nombres largos `-Linux`, `-Musl`, …). Sin opciones compila solo Windows. El de Windows se compila con MSVC y la CRT estática (hacen falta las herramientas de C++ de Visual Studio); los de Linux, con [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (`winget install zig.zig` y `cargo install --locked cargo-zigbuild`). Si hay WSL, prueba que los de Linux arranquen.
+`scripts\build.ps1` hace lo mismo en PowerShell 7 (`pwsh`), con las mismas opciones (`-l`, `-m`, `-w`, `-a`, `-t`, `-c`, `-s`, `-o`, o sus nombres largos `-Linux`, `-Musl`, …). Sin opciones compila solo Windows. `-d` (`-Doctor`) solo revisa qué está instalado y qué falta. El de Windows se compila con MSVC y la CRT estática (hacen falta las herramientas de C++ de Visual Studio); los de Linux, con [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (`winget install zig.zig` y `cargo install --locked cargo-zigbuild`). Si hay WSL, prueba que los de Linux arranquen.
 
 ## Usar
 

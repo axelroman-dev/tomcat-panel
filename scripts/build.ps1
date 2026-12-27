@@ -18,6 +18,7 @@ param(
     [Alias('c')][switch]$Clean,
     [Alias('s')][switch]$Strict,
     [Alias('o')][string]$Out = 'dist',
+    [Alias('d')][switch]$Doctor,
     [Alias('h')][switch]$Help
 )
 
@@ -50,6 +51,8 @@ Opciones:
   -c, -Clean         borra lo compilado antes, para empezar de cero
   -s, -Strict        no compila si hay cambios sin commit
   -o, -Out CARPETA   dónde dejar los ejecutables (por defecto dist/)
+  -d, -Doctor        solo revisa qué está instalado y qué falta, sin compilar.
+                     Sin destinos revisa lo necesario para los tres
   -h, -Help          muestra esta ayuda
 
 Para Linux hace falta Zig y cargo-zigbuild:
@@ -57,6 +60,7 @@ Para Linux hace falta Zig y cargo-zigbuild:
   cargo install --locked cargo-zigbuild
 
 Ejemplos:
+  scripts\build.ps1 -d               qué falta instalar para compilar todo
   scripts\build.ps1                  solo Windows
   scripts\build.ps1 -a               Windows, Linux y Linux estático
   scripts\build.ps1 -m -w            para servidores: Linux estático y Windows
@@ -175,7 +179,8 @@ function Invoke-Cargo([string[]]$cargoArgs, [string]$errMsg) {
 
 if ($Help) { Show-Usage; exit 0 }
 if ($All) { $Linux = $true; $Musl = $true; $Windows = $true }
-if (-not ($Linux -or $Musl -or $Windows)) { $Windows = $true }
+# -Doctor sin destinos revisa lo necesario para los tres; compilar sin destinos es solo Windows.
+if (-not ($Linux -or $Musl -or $Windows)) { if ($Doctor) { $Linux = $true; $Musl = $true }; $Windows = $true }
 if (-not $Out) { Show-Usage; Write-Host ""; Write-Error '-Out necesita una carpeta.'; exit 1 }
 
 $exitCode = 0
@@ -184,52 +189,78 @@ Push-Location (Join-Path $PSScriptRoot '..')
 try {
     # ---------- Validaciones antes de compilar ----------
 
+    # Revisa todo sin detenerse y al final muestra la lista completa, como "flutter doctor":
+    # así se ve de una vez todo lo que falta, cada cosa con el comando para instalarla.
     Step 'Revisando lo necesario'
     if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { Fail 'este script corre en Windows. En Linux usa: scripts/build.sh' }
+    $missing = 0
+    function Check-Ok([string]$msg) { Write-Host "  $G[✓]$N $msg" }
+    function Check-Warn([string]$msg) { Write-Host "  $Y[!]$N $msg" }
+    function Check-Missing([string]$msg, [string[]]$fix) {
+        Write-Host "  $R[✗]$N $msg"
+        foreach ($line in $fix) { Write-Host "      → $line" }
+        $script:missing++
+    }
+
     $arch = $env:PROCESSOR_ARCHITECTURE
-    if ($arch -ne 'AMD64') { Warn "este equipo es ${arch}: los ejecutables se compilan para x86_64 igual." }
-    if (-not (Has 'cargo')) { Fail 'falta Rust. Instálalo con: winget install Rustlang.Rustup  (o desde https://rustup.rs)' }
-    if (-not (Has 'rustup')) { Fail 'falta rustup, que instala los destinos de Windows y Linux. Instálalo desde https://rustup.rs' }
-    Ok ("Rust " + ((& rustc --version) -split ' ')[1])
+    if ($arch -ne 'AMD64') { Check-Warn "este equipo es ${arch}: los ejecutables se compilan para x86_64 igual." }
+
+    $hasCargo = Has 'cargo'
+    $hasRustup = Has 'rustup'
+    if ($hasCargo) { Check-Ok ("Rust " + ((& rustc --version) -split ' ')[1]) }
+    else { Check-Missing 'Rust (cargo)' @('winget install Rustlang.Rustup   (o desde https://rustup.rs)') }
+    if (-not $hasRustup) {
+        if ($hasCargo) { Check-Missing 'rustup, que instala los destinos de Windows y Linux' @('winget install Rustlang.Rustup   (o desde https://rustup.rs)') }
+    }
 
     $version = Select-String -Path 'Cargo.toml' -Pattern '^version\s*=\s*"(.*)"' |
         Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }
-    if (-not $version) { Fail 'no encontré la versión en Cargo.toml.' }
-    Ok "Tomcat Panel $version"
+    if ($version) { Check-Ok "Tomcat Panel $version" }
+    else { Check-Missing 'la versión en Cargo.toml' @('revisa que Cargo.toml tenga una línea version = "x.y.z"') }
 
-    $installed = @(& rustup target list --installed)
-    function Need-Target([string]$t) {
-        if ($installed -notcontains $t) { Fail "falta el destino $t de Rust. Instálalo con: rustup target add $t" }
+    # Sin rustup no se puede preguntar qué destinos hay: se dan por faltantes, con su comando.
+    $installed = @()
+    if ($hasRustup) { $installed = @(& rustup target list --installed) }
+    function Check-Target([string]$t, [string]$what) {
+        if ($installed -contains $t) { Check-Ok "destino de $what ($t)" }
+        else { Check-Missing "destino de $what ($t)" @("rustup target add $t") }
     }
 
-    if ($Linux -or $Musl) {
-        if (-not (Has 'zig')) { Fail 'falta Zig, que compila para Linux desde Windows. Instálalo con: winget install zig.zig' }
-        & cargo zigbuild --help *> $null
-        if ($LASTEXITCODE -ne 0) { Fail 'falta cargo-zigbuild. Instálalo con: cargo install --locked cargo-zigbuild' }
-        Ok ("Zig " + (& zig version) + " y cargo-zigbuild")
-    }
-    if ($Linux) { Need-Target $LINUX_TARGET; Ok "destino de Linux ($LINUX_TARGET)" }
-    if ($Musl) { Need-Target $MUSL_TARGET; Ok "destino de Linux estático ($MUSL_TARGET)" }
     if ($Windows) {
-        Need-Target $WINDOWS_TARGET
+        Check-Target $WINDOWS_TARGET 'Windows'
         $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
         $vc = $null
         if (Test-Path $vswhere) {
             $vc = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
         }
-        if (-not $vc) {
-            Fail 'faltan las herramientas de C++ de Visual Studio (enlazador MSVC). Instálalas con: winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
+        if ($vc) { Check-Ok 'herramientas de C++ de Visual Studio (MSVC)' }
+        else {
+            Check-Missing 'herramientas de C++ de Visual Studio (enlazador MSVC), para el de Windows' @(
+                'winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"')
         }
-        Ok "destino de Windows ($WINDOWS_TARGET) y MSVC"
+    }
+    if ($Linux) { Check-Target $LINUX_TARGET 'Linux' }
+    if ($Musl) { Check-Target $MUSL_TARGET 'Linux estático' }
+    if ($Linux -or $Musl) {
+        if (Has 'zig') { Check-Ok ("Zig " + (& zig version)) }
+        else { Check-Missing 'Zig, que compila para Linux desde Windows' @('winget install zig.zig') }
+        $hasZigbuild = $false
+        if ($hasCargo) { & cargo zigbuild --help *> $null; $hasZigbuild = ($LASTEXITCODE -eq 0) }
+        if ($hasZigbuild) { Check-Ok 'cargo-zigbuild' }
+        else { Check-Missing 'cargo-zigbuild, para los de Linux' @('cargo install --locked cargo-zigbuild') }
+        $wslOk = $false
+        if (Has 'wsl') { & wsl -e true *> $null; $wslOk = ($LASTEXITCODE -eq 0) }
+        if ($wslOk) { Check-Ok 'WSL, para probar que los de Linux arranquen' }
+        else { Check-Warn 'sin WSL: los de Linux se compilan igual, pero no se puede probar que arranquen (wsl --install)' }
     }
 
     if ((Has 'git') -and ((& git rev-parse --git-dir 2>$null) -and $LASTEXITCODE -eq 0)) {
         $commit = (& git rev-parse --short HEAD).Trim()
         if (& git status --porcelain) {
-            if ($Strict) { Fail 'hay cambios sin commit (-Strict). Haz el commit o quita -Strict.' }
-            Warn "hay cambios sin commit: el ejecutable no corresponde exactamente a $commit"
+            if ($Strict) { Check-Missing "código sin cambios pendientes (-Strict), en el commit $commit" @('haz el commit o quita -Strict') }
+            else { Check-Warn "hay cambios sin commit: el ejecutable no corresponde exactamente a $commit" }
         } else {
-            Ok "código en el commit $commit, sin cambios pendientes"
+            Check-Ok "código en el commit $commit, sin cambios pendientes"
         }
     }
 
@@ -237,15 +268,30 @@ try {
     $drive = (Get-Location).Drive
     if ($drive -and $null -ne $drive.Free) {
         $freeGb = [int][Math]::Floor($drive.Free / 1GB)
-        if ($freeGb -lt 3) { Warn "quedan $freeGb GB libres: puede no alcanzar para compilar." }
+        if ($freeGb -lt 3) { Check-Warn "quedan $freeGb GB libres: puede no alcanzar para compilar." }
+        else { Check-Ok "$freeGb GB libres" }
     }
 
-    try { New-Item -ItemType Directory -Force -Path $Out | Out-Null } catch { Fail "no pude crear la carpeta $Out" }
-    try {
-        $probe = Join-Path $Out ".write-test-$PID"
-        [IO.File]::WriteAllText($probe, '')
-        Remove-Item $probe -Force
-    } catch { Fail "no puedo escribir en $Out" }
+    # La carpeta de salida solo se crea si se va a compilar.
+    if (-not $Doctor) {
+        $outOk = $true
+        try {
+            New-Item -ItemType Directory -Force -Path $Out | Out-Null
+            $probe = Join-Path $Out ".write-test-$PID"
+            [IO.File]::WriteAllText($probe, '')
+            Remove-Item $probe -Force
+        } catch { $outOk = $false }
+        if ($outOk) { Check-Ok "carpeta de salida $Out" }
+        else { Check-Missing "carpeta de salida ${Out}: no pude crearla o escribir en ella" @('usa otra con -Out CARPETA') }
+    }
+
+    Write-Host ""
+    if ($missing -gt 0) {
+        $cosas = if ($missing -eq 1) { '1 cosa' } else { "$missing cosas" }
+        $verbo = if ($missing -eq 1) { 'falta' } else { 'faltan' }
+        Fail "$verbo $cosas (marcadas con ✗). Instala lo que falta y vuelve a correr el script."
+    }
+    if ($Doctor) { Write-Host "  ${G}Está todo lo necesario para compilar.$N"; return }
 
     # ---------- Compilar ----------
 

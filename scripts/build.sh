@@ -18,6 +18,7 @@ build_windows=0
 run_tests=0
 clean=0
 allow_dirty=1
+doctor=0
 out=dist
 
 usage() {
@@ -39,9 +40,12 @@ Opciones:
   -c, --clean        borra lo compilado antes, para empezar de cero
   -s, --strict       no compila si hay cambios sin commit
   -o, --out CARPETA  dónde dejar los ejecutables (por defecto dist/)
+  -d, --doctor       solo revisa qué está instalado y qué falta, sin compilar.
+                     Sin destinos revisa lo necesario para los tres
   -h, --help         muestra esta ayuda
 
 Ejemplos:
+  scripts/build.sh -d              qué falta instalar para compilar todo
   scripts/build.sh                 Linux y Windows
   scripts/build.sh -w              solo el de Windows
   scripts/build.sh -m -w           para servidores: Linux estático y Windows
@@ -65,6 +69,7 @@ while [ $# -gt 0 ]; do
     -t|--test) run_tests=1 ;;
     -c|--clean) clean=1 ;;
     -s|--strict) allow_dirty=0 ;;
+    -d|--doctor) doctor=1 ;;
     -o|--out)
       [ $# -ge 2 ] && [ -n "$2" ] || fail "--out necesita una carpeta."
       out="$2"; shift ;;
@@ -74,63 +79,100 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-if [ $build_linux -eq 0 ] && [ $build_musl -eq 0 ] && [ $build_windows -eq 0 ]; then build_linux=1; build_windows=1; fi
+# --doctor sin destinos revisa lo necesario para los tres; compilar sin destinos es Linux y Windows.
+if [ $build_linux -eq 0 ] && [ $build_musl -eq 0 ] && [ $build_windows -eq 0 ]; then
+  build_linux=1; build_windows=1
+  [ $doctor -eq 0 ] || build_musl=1
+fi
 
 # ---------- Validaciones antes de compilar ----------
 
+# Revisa todo sin detenerse y al final muestra la lista completa, como "flutter doctor":
+# así se ve de una vez todo lo que falta, cada cosa con el comando para instalarla.
 step "Revisando lo necesario"
-[ "$(uname -s)" = Linux ] || fail "este script corre en Linux. En Windows usa: cargo build --release"
-[ "$(uname -m)" = x86_64 ] || warn "este equipo es $(uname -m): el ejecutable de Linux se compila para x86_64 igual."
-command -v cargo >/dev/null || fail "falta Rust. Instálalo desde https://rustup.rs"
-command -v rustup >/dev/null || fail "falta rustup, que instala los destinos de Windows y Linux. Instálalo desde https://rustup.rs"
-ok "Rust $(rustc --version | cut -d' ' -f2)"
+[ "$(uname -s)" = Linux ] || fail "este script corre en Linux. En Windows usa: scripts\\build.ps1"
+missing=0
+check_ok()   { printf '  %s[✓]%s %s\n' "$G" "$N" "$1"; }
+check_warn() { printf '  %s[!]%s %s\n' "$Y" "$N" "$1"; }
+check_missing() {
+  printf '  %s[✗]%s %s\n' "$R" "$N" "$1"; shift
+  for line in "$@"; do printf '      → %s\n' "$line"; done
+  missing=$((missing + 1))
+}
+# Comando para instalar un paquete según la distribución: pkg_hint "paquetes dnf" "paquetes apt".
+pkg_hint() {
+  if command -v dnf >/dev/null; then echo "sudo dnf install $1"
+  elif command -v apt >/dev/null; then echo "sudo apt install $2"
+  else echo "instala: $2 (nombres de Debian/Ubuntu)"; fi
+}
+
+[ "$(uname -m)" = x86_64 ] || check_warn "este equipo es $(uname -m): el ejecutable de Linux se compila para x86_64 igual."
+
+has_cargo=0; has_rustup=0
+command -v cargo >/dev/null && has_cargo=1
+command -v rustup >/dev/null && has_rustup=1
+if [ $has_cargo -eq 1 ]; then check_ok "Rust $(rustc --version | cut -d' ' -f2)"
+else check_missing "Rust (cargo)" "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   (o desde https://rustup.rs)"; fi
+[ $has_rustup -eq 1 ] || [ $has_cargo -eq 0 ] || check_missing "rustup, que instala los destinos de Windows y Linux" "https://rustup.rs"
 
 version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
-[ -n "$version" ] || fail "no encontré la versión en Cargo.toml."
-ok "Tomcat Panel $version"
+if [ -n "$version" ]; then check_ok "Tomcat Panel $version"
+else check_missing "la versión en Cargo.toml" 'revisa que Cargo.toml tenga una línea version = "x.y.z"'; fi
 
-installed=$(rustup target list --installed)
-need_target() {
-  echo "$installed" | grep -qx "$1" || fail "falta el destino $1 de Rust. Instálalo con: rustup target add $1"
+# Sin rustup no se puede preguntar qué destinos hay: se dan por faltantes, con su comando.
+installed=""
+[ $has_rustup -eq 1 ] && installed=$(rustup target list --installed)
+check_target() {
+  if echo "$installed" | grep -qx "$1"; then check_ok "destino de $2 ($1)"
+  else check_missing "destino de $2 ($1)" "rustup target add $1"; fi
 }
-[ $build_linux -eq 1 ] && need_target "$LINUX_TARGET" && ok "destino de Linux ($LINUX_TARGET)"
+
+[ $build_linux -eq 1 ] && check_target "$LINUX_TARGET" "Linux"
 if [ $build_musl -eq 1 ]; then
-  need_target "$MUSL_TARGET"
-  if ! command -v musl-gcc >/dev/null; then
-    hint="instala musl-gcc"
-    command -v dnf >/dev/null && hint="instálalo con: sudo dnf install musl-gcc musl-devel"
-    command -v apt >/dev/null && hint="instálalo con: sudo apt install musl-tools"
-    fail "falta el compilador de musl (musl-gcc): $hint"
-  fi
-  ok "destino de Linux estático ($MUSL_TARGET) y musl-gcc"
+  check_target "$MUSL_TARGET" "Linux estático"
+  if command -v musl-gcc >/dev/null; then check_ok "compilador de musl (musl-gcc)"
+  else check_missing "compilador de musl (musl-gcc), para el de Linux estático" "$(pkg_hint "musl-gcc musl-devel" "musl-tools")"; fi
 fi
 if [ $build_windows -eq 1 ]; then
-  need_target "$WINDOWS_TARGET"
-  if ! command -v "$MINGW_GCC" >/dev/null; then
-    hint="instala MinGW"
-    command -v dnf >/dev/null && hint="instálalo con: sudo dnf install mingw64-gcc mingw64-winpthreads-static"
-    command -v apt >/dev/null && hint="instálalo con: sudo apt install gcc-mingw-w64-x86-64"
-    fail "falta el compilador de Windows ($MINGW_GCC): $hint"
-  fi
-  ok "destino de Windows ($WINDOWS_TARGET) y MinGW"
+  check_target "$WINDOWS_TARGET" "Windows"
+  if command -v "$MINGW_GCC" >/dev/null; then check_ok "compilador de Windows ($MINGW_GCC)"
+  else check_missing "compilador de Windows ($MINGW_GCC)" "$(pkg_hint "mingw64-gcc mingw64-winpthreads-static" "gcc-mingw-w64-x86-64")"; fi
+  if command -v x86_64-w64-mingw32-objdump >/dev/null || command -v objdump >/dev/null; then check_ok "objdump, para revisar las DLL que pide el .exe"
+  else check_warn "sin objdump: no se podrán revisar las DLL que pide el .exe ($(pkg_hint binutils binutils))"; fi
+  command -v wine >/dev/null && check_ok "Wine, para probar que el .exe arranque"
+fi
+if [ $build_linux -eq 1 ] || [ $build_musl -eq 1 ] || [ $build_windows -eq 1 ]; then
+  if command -v file >/dev/null; then check_ok "file, para revisar los ejecutables"
+  else check_missing "file, para revisar los ejecutables" "$(pkg_hint file file)"; fi
 fi
 
 if command -v git >/dev/null && git rev-parse --git-dir >/dev/null 2>&1; then
   commit=$(git rev-parse --short HEAD)
   if [ -n "$(git status --porcelain)" ]; then
-    [ $allow_dirty -eq 1 ] || fail "hay cambios sin commit (--strict). Haz el commit o quita --strict."
-    warn "hay cambios sin commit: el ejecutable no corresponde exactamente a $commit"
+    if [ $allow_dirty -eq 1 ]; then check_warn "hay cambios sin commit: el ejecutable no corresponde exactamente a $commit"
+    else check_missing "código sin cambios pendientes (--strict), en el commit $commit" "haz el commit o quita --strict"; fi
   else
-    ok "código en el commit $commit, sin cambios pendientes"
+    check_ok "código en el commit $commit, sin cambios pendientes"
   fi
 fi
 
 # Espacio libre: una compilación de cero ocupa varios GB en target/.
 free_gb=$(df -Pk . | awk 'NR==2 {print int($4/1048576)}')
-[ "$free_gb" -ge 3 ] || warn "quedan ${free_gb} GB libres: puede no alcanzar para compilar."
+if [ "$free_gb" -ge 3 ]; then check_ok "$free_gb GB libres"
+else check_warn "quedan ${free_gb} GB libres: puede no alcanzar para compilar."; fi
 
-mkdir -p "$out" || fail "no pude crear la carpeta $out"
-[ -w "$out" ] || fail "no puedo escribir en $out"
+# La carpeta de salida solo se crea si se va a compilar.
+if [ $doctor -eq 0 ]; then
+  if mkdir -p "$out" 2>/dev/null && [ -w "$out" ]; then check_ok "carpeta de salida $out"
+  else check_missing "carpeta de salida $out: no pude crearla o escribir en ella" "usa otra con --out CARPETA"; fi
+fi
+
+echo
+if [ $missing -gt 0 ]; then
+  if [ $missing -eq 1 ]; then fail "falta 1 cosa (marcada con ✗). Instala lo que falta y vuelve a correr el script."
+  else fail "faltan $missing cosas (marcadas con ✗). Instala lo que falta y vuelve a correr el script."; fi
+fi
+if [ $doctor -eq 1 ]; then printf '  %sEstá todo lo necesario para compilar.%s\n' "$G" "$N"; exit 0; fi
 
 # ---------- Compilar ----------
 
