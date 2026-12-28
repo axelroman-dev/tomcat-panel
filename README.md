@@ -9,7 +9,7 @@ Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o W
 - **Monitoreo:** gráficas de CPU, memoria y sesiones, alertas por correo o webhook (Slack, Teams) y reinicio automático si un Tomcat se cae.
 - **Equipo y CI/CD:** usuarios con roles, historial de cada acción, HTTPS propio y un token para desplegar desde GitHub Actions o Jenkins.
 
-> **Estado:** versión 0.1, en beta. Está probado en Linux con Tomcat 9, 10.1 y 11 reales. En Windows se probó en un Windows Server real con Tomcat real, y el control de un Tomcat instalado como servicio del sistema todavía no se probó en un servidor real. Úsalo primero en un servidor de pruebas.
+> **Estado:** versión 0.2, en beta. Está probado en Linux con Tomcat 9, 10.1 y 11 reales. En Windows se probó en un Windows Server real con Tomcat real, y el control de un Tomcat instalado como servicio del sistema todavía no se probó en un servidor real. Úsalo primero en un servidor de pruebas.
 
 Es de uso libre, también en empresas, pero no se puede vender: mira [Licencia](#licencia).
 
@@ -33,14 +33,14 @@ Descarga el ejecutable de la última versión en [Releases](https://github.com/a
 En Linux:
 
 ```
-curl -LO https://github.com/axelroman-dev/tomcat-panel/releases/download/v0.1.0/tomcat-panel-0.1.0-linux-x86_64-musl
+curl -LO https://github.com/axelroman-dev/tomcat-panel/releases/download/v0.2.0/tomcat-panel-0.2.0-linux-x86_64-musl
 sha256sum -c --ignore-missing SHA256SUMS.txt   # opcional, con SHA256SUMS.txt descargado al lado
-chmod +x tomcat-panel-0.1.0-linux-x86_64-musl
-sudo mv tomcat-panel-0.1.0-linux-x86_64-musl /usr/local/bin/tomcat-panel
+chmod +x tomcat-panel-0.2.0-linux-x86_64-musl
+sudo mv tomcat-panel-0.2.0-linux-x86_64-musl /usr/local/bin/tomcat-panel
 tomcat-panel --data /opt/tomcat-panel
 ```
 
-En Windows, copia el `.exe` a una carpeta, por ejemplo `C:\tomcat-panel`, y ejecútalo desde una terminal en esa carpeta. El ejecutable no tiene firma digital, así que la primera vez Windows puede mostrar «Windows protegió su PC»: elige *Más información → Ejecutar de todas formas*. Si quieres comprobar que es el original, compara su SHA-256 (`Get-FileHash .\tomcat-panel-0.1.0-windows-x86_64.exe`) con el de `SHA256SUMS.txt`. Si lo descargaste con el navegador, también puedes quitarle la marca de descarga con `Unblock-File` en PowerShell.
+En Windows, copia el `.exe` a una carpeta, por ejemplo `C:\tomcat-panel`, y ejecútalo desde una terminal en esa carpeta. El ejecutable no tiene firma digital, así que la primera vez Windows puede mostrar «Windows protegió su PC»: elige *Más información → Ejecutar de todas formas*. Si quieres comprobar que es el original, compara su SHA-256 (`Get-FileHash .\tomcat-panel-0.2.0-windows-x86_64.exe`) con el de `SHA256SUMS.txt`. Si lo descargaste con el navegador, también puedes quitarle la marca de descarga con `Unblock-File` en PowerShell.
 
 La primera vez muestra en la terminal la contraseña del usuario `admin`. Abre http://127.0.0.1:9090 en el mismo servidor, o por un túnel SSH desde tu equipo (ver [Acceso desde otro equipo](#acceso-desde-otro-equipo)). Ejecútalo con el mismo usuario que ejecuta Tomcat, y para que arranque con el equipo, mira [Dejarlo como servicio](#dejarlo-como-servicio).
 
