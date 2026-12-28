@@ -1673,9 +1673,48 @@ let patchEdit = null; // { path, original, version, crlf }
 function closePatchEditor() {
   patchEdit = null;
   $('#patch-editor').hidden = true;
+  $('#patch-history').hidden = true;
   $('#patch-browse').hidden = false;
   $('#patch-buttons').hidden = false;
 }
+
+// "20261227-180005-178" -> fecha legible.
+function stampDate(stamp) {
+  const m = stamp.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+  return m ? date(new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() / 1000) : stamp;
+}
+
+const openPatchHistory = attempt(async () => {
+  const i = selected();
+  const d = await api(`/instances/${i.id}/apps/files/backups?app=${encodeURIComponent(patchApp)}`);
+  const list = d.backups.map((b) => {
+    const rows = b.files.map((f) => el('tr', {},
+      el('td', {}, el('span', { textContent: f.path }), ...(f.exists ? [] : [el('span', { className: 'app-tag', textContent: 'Ya no está en la app' })])),
+      el('td', { className: 'num', textContent: size(f.size) }),
+      el('td', { className: 'row-actions' }, el('button', { type: 'button', textContent: 'Restaurar', onclick: () => restorePatch(b.stamp, f.path) }))));
+    const head = el('header', {}, el('strong', { textContent: stampDate(b.stamp) }));
+    if (b.files.length > 1) head.append(el('button', { type: 'button', textContent: `Restaurar los ${b.files.length}`, onclick: () => restorePatch(b.stamp, '') }));
+    return el('section', { className: 'patch-backup' }, head, el('table', {}, el('tbody', {}, ...rows)));
+  });
+  $('#patch-history-list').replaceChildren(...(list.length ? list : [el('p', { className: 'muted', textContent: 'Todavía no hay respaldos de archivos de esta app.' })]));
+  $('#patch-browse').hidden = true;
+  $('#patch-history').hidden = false;
+});
+
+const restorePatch = attempt(async (from, path) => {
+  const what = path ? `${patchApp}/${path}` : `los archivos de ${stampDate(from)}`;
+  if (!(await ask(`¿Restaurar ${what}?`, [
+    `Vuelve ${path ? 'a la versión' : 'cada archivo a la versión'} del ${stampDate(from)}.`,
+    'Lo que hay ahora en la app se guarda antes en un respaldo nuevo, así que también se puede deshacer.',
+  ], 'Restaurar', 'warning solid'))) return;
+  const i = selected();
+  const r = await api(`/instances/${i.id}/apps/files/restore`, 'POST', { app: patchApp, from, path, stamp: patchStamp() });
+  patchSaved(r.files.map((f) => `${f} (restaurado)`), []);
+  await openPatchHistory();
+});
+
+$('#patch-history-btn').onclick = () => openPatchHistory();
+$('#patch-history-back').onclick = attempt(async () => { closePatchEditor(); await loadPatch(); });
 const patchDirty = () => patchEdit && $('#patch-text').value !== patchEdit.original;
 
 const editPatchFile = attempt(async (path) => {

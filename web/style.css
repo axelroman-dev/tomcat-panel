@@ -587,3 +587,9 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 #patch-root { word-break: break-all; margin: 0 0 .5rem; }
 .patch-edit { height: 55vh; margin-top: 8px; }
 #patch-rows .row-actions { white-space: nowrap; text-align: right; }
+.patch-backup { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 10px; }
+.patch-backup header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.patch-backup header strong { flex: 1; }
+.patch-backup table { width: 100%; }
+.patch-backup table { table-layout: fixed; }
+.patch-backup td:first-child { width: 65%; overflow-wrap: anywhere; }

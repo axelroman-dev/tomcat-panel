@@ -509,6 +509,7 @@ pub async fn remove(inst: &Instance, app: &str, forever: bool) -> Result<Option<
             fs::remove_dir_all(&dir).map_err(|e| format!("Borré el WAR, pero no la carpeta {}: {e}", dir.display()))?;
         }
         let _ = fs::remove_dir_all(backups_dir(inst, app));
+        let _ = fs::remove_dir_all(crate::patch::backups_root(inst, app));
         let _ = fs::remove_file(history_path(inst, app));
         return Ok(None);
     }
@@ -546,6 +547,7 @@ pub fn purge(inst: &Instance, app: &str) -> Result<(), String> {
         return Err("Esa app ya no tiene respaldos.".into());
     }
     fs::remove_dir_all(&dir).map_err(|e| format!("No pude borrar los respaldos: {e}"))?;
+    let _ = fs::remove_dir_all(crate::patch::backups_root(inst, app));
     let _ = fs::remove_file(history_path(inst, app));
     Ok(())
 }

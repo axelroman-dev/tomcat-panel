@@ -179,7 +179,7 @@ pub fn required(method: &Method, path: &str) -> Role {
     }
     let operator = match rest {
         ["action", _] | ["apps", "reload"] | ["apps", "power", _] | ["sessions", "expire"] | ["configtest"] => true,
-        ["upload"] | ["upload", _] | ["restore"] | ["apps", "backups", "now"] | ["apps", "files"] => true,
+        ["upload"] | ["upload", _] | ["restore"] | ["apps", "backups", "now"] | ["apps", "files"] | ["apps", "files", "restore"] => true,
         _ if matches!(parts.as_slice(), ["batch", "upload"] | ["batch", _]) => true,
         // Quitar una app guarda un respaldo; borrarla para siempre (apps/forever) es de admin.
         ["apps"] if *method == Method::DELETE => true,
@@ -218,6 +218,7 @@ mod tests {
         assert_eq!(required(&Method::PUT, "/instances/a/apps/files"), Role::Operator);
         assert_eq!(required(&Method::DELETE, "/instances/a/apps/files"), Role::Operator);
         assert_eq!(required(&get, "/instances/a/apps/files/content"), Role::Operator);
+        assert_eq!(required(&Method::POST, "/instances/a/apps/files/restore"), Role::Operator);
         assert_eq!(required(&Method::PUT, "/instances/a/conf/file"), Role::Admin);
         assert_eq!(required(&Method::PUT, "/instances/a/env"), Role::Admin);
         assert_eq!(required(&post, "/instances"), Role::Admin);

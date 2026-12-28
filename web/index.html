@@ -870,17 +870,25 @@
   <h3 id="patch-title"></h3>
   <p class="hint">Sube, edita o borra archivos sueltos de la app, como una clase, una JSP, un .js o un .properties. Antes de reemplazar o borrar un archivo se guarda una copia. Las clases y los .jar se cargan al reiniciar la app; las JSP y los archivos estáticos, al momento. Desplegar un WAR nuevo borra estos cambios.</p>
   <p id="patch-root" class="muted"></p>
+  <p id="patch-note" class="notice" hidden></p>
   <div id="patch-browse">
   <div class="section-head">
     <nav id="patch-crumbs" class="patch-crumbs" aria-label="Carpeta"></nav>
+    <button type="button" id="patch-history-btn">Respaldos</button>
     <button type="button" id="patch-upload-btn" class="primary">Subir archivos aquí</button>
     <input type="file" id="patch-upload" multiple hidden>
   </div>
-  <p id="patch-note" class="notice" hidden></p>
   <div class="table-wrap patch-list"><table>
     <thead><tr><th>Nombre</th><th class="num">Tamaño</th><th>Modificado</th><th></th></tr></thead>
     <tbody id="patch-rows"></tbody>
   </table></div>
+  </div>
+  <div id="patch-history" hidden>
+    <div class="section-head">
+      <p class="hint grow">Copias de los archivos antes de cada cambio desde el panel, de la más nueva a la más vieja (se guardan las últimas 50 por app). Al restaurar, lo que hay ahora también se respalda. Si desplegaste un WAR nuevo después, restaurar puede mezclar versiones.</p>
+      <button type="button" id="patch-history-back">Volver a los archivos</button>
+    </div>
+    <div id="patch-history-list" class="patch-list"></div>
   </div>
   <div id="patch-editor" hidden>
     <div class="section-head">

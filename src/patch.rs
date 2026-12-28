@@ -105,18 +105,128 @@ pub fn read(inst: &Instance, app: &str, rel: &str) -> Result<(String, String), S
     Ok((text, v))
 }
 
+/// Cuántas subidas, ediciones o borrados con respaldo se guardan por app.
+const KEEP: usize = 50;
+
+/// Donde van los respaldos de los archivos de una app.
+pub fn backups_root(inst: &Instance, app: &str) -> PathBuf {
+    inst.base_dir().join("panel-backups").join(".patches").join(app)
+}
+
+fn valid_stamp(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '-')
+}
+
+fn stamps(inst: &Instance, app: &str) -> Vec<String> {
+    let mut all: Vec<String> = fs::read_dir(backups_root(inst, app)).into_iter().flatten().flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| valid_stamp(n))
+        .collect();
+    all.sort_by(|a, b| b.cmp(a));
+    all
+}
+
+/// Borra los respaldos más viejos, dejando los últimos KEEP.
+fn prune(inst: &Instance, app: &str) {
+    for old in stamps(inst, app).into_iter().skip(KEEP) {
+        let _ = fs::remove_dir_all(backups_root(inst, app).join(old));
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct BackupFile {
+    pub path: String,
+    pub size: u64,
+    /// Si el archivo sigue en la app (si no, se borró o se movió).
+    pub exists: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct Backup {
+    pub stamp: String,
+    pub files: Vec<BackupFile>,
+}
+
+fn files_under(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(name) = e.file_name().into_string() else { continue };
+        let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+        match e.metadata() {
+            Ok(m) if m.is_dir() => files_under(&e.path(), &rel, out),
+            Ok(m) => out.push((rel, m.len())),
+            Err(_) => {}
+        }
+    }
+}
+
+/// Los respaldos de los archivos de una app, del más nuevo al más viejo.
+pub fn backups(inst: &Instance, app: &str) -> Result<Vec<Backup>, String> {
+    let root = app_dir(inst, app).ok();
+    Ok(stamps(inst, app)
+        .into_iter()
+        .map(|stamp| {
+            let mut found = Vec::new();
+            files_under(&backups_root(inst, app).join(&stamp), "", &mut found);
+            found.sort();
+            let files = found.into_iter().map(|(path, size)| BackupFile {
+                exists: root.as_ref().is_some_and(|r| r.join(&path).is_file()),
+                path,
+                size,
+            }).collect();
+            Backup { stamp, files }
+        })
+        .collect())
+}
+
+/// Devuelve a la app los archivos del respaldo `from` (todos, o solo `only`). Lo que hay
+/// ahora en la app se respalda antes en `stamp`, así restaurar también se puede deshacer.
+pub fn restore(inst: &Instance, app: &str, from: &str, only: Option<&str>, stamp: &str) -> Result<Vec<String>, String> {
+    if !valid_stamp(from) || from == stamp {
+        return Err("Respaldo no válido.".into());
+    }
+    check_stamp(stamp)?;
+    app_dir(inst, app)?;
+    let source = backups_root(inst, app).join(from);
+    if !source.is_dir() {
+        return Err("Ese respaldo ya no existe.".into());
+    }
+    let mut files = Vec::new();
+    files_under(&source, "", &mut files);
+    if let Some(p) = only {
+        let want = clean(p)?.join("/");
+        files.retain(|(f, _)| *f == want);
+        if files.is_empty() {
+            return Err(format!("{want} no está en ese respaldo."));
+        }
+    }
+    // Todo se lee antes de escribir: el respaldo nuevo puede hacer que se limpie este, si es el más viejo.
+    let mut loaded = Vec::new();
+    for (rel, _) in files {
+        let bytes = fs::read(join(&source, &clean(&rel)?)).map_err(|e| format!("No pude leer {rel} del respaldo: {e}"))?;
+        loaded.push((rel, bytes));
+    }
+    let mut done = Vec::new();
+    for (rel, bytes) in loaded {
+        write(inst, app, &rel, &bytes, stamp, None).map_err(|e| if done.is_empty() { e } else { format!("{e} Ya se restauraron: {}.", done.join(", ")) })?;
+        done.push(rel);
+    }
+    Ok(done)
+}
+
 /// Copia el archivo al respaldo de la subida o edición `stamp`.
 fn backup(inst: &Instance, app: &str, parts: &[String], file: &Path, stamp: &str) -> Result<(), String> {
-    let copy = join(&inst.base_dir().join("panel-backups").join(".patches").join(app).join(stamp), parts);
+    let copy = join(&backups_root(inst, app).join(stamp), parts);
     if let Some(parent) = copy.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("No pude crear el respaldo: {e}"))?;
     }
     fs::copy(file, &copy).map_err(|e| format!("No pude respaldar {}: {e}", parts.join("/")))?;
+    prune(inst, app);
     Ok(())
 }
 
 fn check_stamp(stamp: &str) -> Result<(), String> {
-    if stamp.is_empty() || !stamp.chars().all(|c| c.is_ascii_digit() || c == '-') {
+    if !valid_stamp(stamp) {
         return Err("Marca de respaldo no válida.".into());
     }
     Ok(())

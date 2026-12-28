@@ -171,7 +171,7 @@ Después del MVP:
 - [x] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`, a mano o solos cada cierto número de días
 - [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
-- [x] Subir, editar (texto, con diferencias y sin pisar cambios ajenos) y borrar archivos sueltos de una app como parche, con respaldo y botón para reiniciar la app
+- [x] Subir, editar (texto, con diferencias y sin pisar cambios ajenos) y borrar archivos sueltos de una app como parche, con respaldo que se restaura desde el panel y botón para reiniciar la app
 - [x] Ocultar las gráficas de métricas con Tomcat detenido
 - [x] Corregir el formulario de puertos: los campos de los conectores se llamaban `0`, `1`… y el navegador devolvía el campo por posición, así que el puerto de apagado iba también al primer conector («repetido (Apagado y HTTPS)»)
 - [x] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`), con `scripts/build.sh` que compila Linux y Windows desde Linux

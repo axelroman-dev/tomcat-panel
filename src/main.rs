@@ -2443,6 +2443,47 @@ async fn app_file_content(State(app): State<Shared>, Path(id): Path<String>, Que
     Ok(Json(json!({ "text": text, "version": version })))
 }
 
+/// Los respaldos de los archivos de una app.
+async fn app_file_backups(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<PatchQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    patch_app(&q)?;
+    Ok(Json(json!({ "backups": patch::backups(&inst, &q.app)? })))
+}
+
+#[derive(Deserialize)]
+struct PatchRestore {
+    app: String,
+    /// El respaldo a devolver.
+    from: String,
+    /// Un solo archivo; vacío, todos los del respaldo.
+    #[serde(default)]
+    path: String,
+    /// El respaldo nuevo, para lo que hay ahora en la app.
+    stamp: String,
+}
+
+/// Devuelve a la app uno o todos los archivos de un respaldo.
+async fn app_file_restore(State(app): State<Shared>, Path(id): Path<String>, Json(b): Json<PatchRestore>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    patch_app(&PatchQuery { app: b.app.clone(), path: String::new(), stamp: String::new(), version: None })?;
+    let busy = app.ops.lock().unwrap().get(&inst.id).is_some_and(|o| o.running);
+    if busy {
+        return Err(Fail(StatusCode::CONFLICT, "Hay otra operación en curso en esta instancia: espera a que termine.".into()));
+    }
+    let action = format!("Restaurar archivos de {}", b.app);
+    let only = (!b.path.is_empty()).then_some(b.path.as_str());
+    match patch::restore(&inst, &b.app, &b.from, only, &b.stamp) {
+        Ok(files) => {
+            app.log_action(&inst.name, &action, "ok", &format!("{} desde el respaldo {}; lo que había quedó en {}", files.join(", "), b.from, b.stamp));
+            Ok(Json(json!({ "files": files })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
 /// Borra un archivo de la app, con respaldo.
 async fn app_file_delete(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<PatchQuery>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
@@ -3951,6 +3992,8 @@ async fn main() {
         .route("/instances/{id}/apps/reload", post(reload_app))
         .route("/instances/{id}/apps/files", get(app_files).put(app_file_put).delete(app_file_delete).layer(DefaultBodyLimit::max(200 * 1024 * 1024)))
         .route("/instances/{id}/apps/files/content", get(app_file_content))
+        .route("/instances/{id}/apps/files/backups", get(app_file_backups))
+        .route("/instances/{id}/apps/files/restore", post(app_file_restore))
         .route("/instances/{id}/configtest", post(configtest))
         .route("/instances/{id}/apps/power/{command}", post(app_power))
         .route("/instances/{id}/apps/history", get(app_history))
