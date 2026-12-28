@@ -1,6 +1,6 @@
 [package]
 name = "tomcat-panel"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Panel web para administrar instancias locales de Apache Tomcat"
 authors = ["axelroman-dev"]
