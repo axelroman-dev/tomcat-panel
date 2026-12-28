@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "tomcat-panel"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "argon2",
  "async-stream",
