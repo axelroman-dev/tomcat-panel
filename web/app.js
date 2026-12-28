@@ -1039,6 +1039,7 @@ const act = attempt(async (what) => {
   const path = what === 'restart-unchecked' ? 'restart?unchecked=true' : what;
   await api(`/instances/${i.id}/action/${path}`, 'POST');
   await refresh();
+  if (tabNow() === 'metrics') loadMetrics();
 });
 
 // Lo que respondió catalina configtest, una línea por error.
@@ -1195,6 +1196,7 @@ const loadApps = attempt(async (id) => {
       actions.append(
         need('operator', el('button', { textContent: 'Reiniciar', title: locked ? lockedTitle : 'Recarga solo esta app, sin reiniciar Tomcat.', disabled: locked || stopped, onclick: () => reloadApp(a.name) })),
         need('operator', el('button', { textContent: 'Actualizar', title: locked ? lockedTitle : 'Sube un WAR nuevo de esta app.', disabled: locked, onclick: () => pickWar(a.name) })),
+        need('operator', el('button', { textContent: 'Archivos', title: 'Sube archivos sueltos a la carpeta de la app, como parche.', disabled: !!i.op?.running, onclick: () => openPatch(a.name) })),
         appMenu(a, n, i, locked));
     }
     
@@ -1618,6 +1620,161 @@ const reloadApp = attempt(async (app) => {
   toast(`${app} se reinició.`);
   loadApps(i.id);
 });
+
+// ---------- Parches: archivos sueltos en la carpeta de la app ----------
+
+let patchApp = null, patchDir = '', patchChanged = false;
+const openPatch = attempt(async (app) => {
+  patchApp = app;
+  patchDir = '';
+  patchChanged = false;
+  $('#patch-title').textContent = `Archivos de ${app}`;
+  $('#patch-note').hidden = true;
+  $('#patch-reload').hidden = true;
+  closePatchEditor();
+  await loadPatch();
+  $('#patch-dialog').showModal();
+});
+
+async function loadPatch() {
+  const i = selected();
+  const d = await api(`/instances/${i.id}/apps/files?app=${encodeURIComponent(patchApp)}&path=${encodeURIComponent(patchDir)}`);
+  $('#patch-root').textContent = `En el servidor: ${d.root}`;
+  const parts = patchDir ? patchDir.split('/') : [];
+  const crumb = (text, path) => el('button', { type: 'button', className: 'link', textContent: text, onclick: () => goPatch(path) });
+  $('#patch-crumbs').replaceChildren(crumb(patchApp, ''), ...parts.flatMap((p, n) => [el('span', { className: 'muted', textContent: '/' }),
+    n === parts.length - 1 ? el('strong', { textContent: p }) : crumb(p, parts.slice(0, n + 1).join('/'))]));
+  const rows = d.entries.map((e) => {
+    const name = e.dir ? el('button', { type: 'button', className: 'link', textContent: `${e.name}/`, onclick: () => goPatch(patchDir ? `${patchDir}/${e.name}` : e.name) })
+      : el('span', { textContent: e.name });
+    const path = patchDir ? `${patchDir}/${e.name}` : e.name;
+    const actions = el('td', { className: 'row-actions' });
+    if (!e.dir) actions.append(
+      el('button', { type: 'button', textContent: 'Editar', disabled: !editable(e), title: editable(e) ? '' : 'Solo archivos de texto de hasta 2 MB: los demás se reemplazan subiéndolos.', onclick: () => editPatchFile(path) }),
+      ' ', el('button', { type: 'button', className: 'danger', textContent: 'Borrar', onclick: () => deletePatchFile(path) }));
+    return el('tr', {}, el('td', {}, name), el('td', { className: 'num', textContent: e.dir ? '' : size(e.size) }), el('td', { textContent: date(e.modified) }), actions);
+  });
+  if (parts.length) rows.unshift(el('tr', {}, el('td', { colSpan: 4 }, el('button', { type: 'button', className: 'link', textContent: '../', onclick: () => goPatch(parts.slice(0, -1).join('/')) }))));
+  $('#patch-rows').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'La carpeta está vacía.' }))]));
+}
+const goPatch = attempt(async (path) => { patchDir = path; await loadPatch(); });
+
+// Lo que seguro no es texto: se reemplaza subiéndolo, no en el editor.
+const BINARY = /\.(class|jar|war|zip|gz|png|jpe?g|gif|ico|webp|pdf|woff2?|ttf|eot|otf|mp[34]|exe|dll|so)$/i;
+const editable = (e) => e.size <= 2 * 1024 * 1024 && !BINARY.test(e.name);
+
+// Marca de fecha para el respaldo: todo lo de una misma subida, edición o borrado va junto.
+function patchStamp() {
+  const p2 = (n) => String(n).padStart(2, '0'), t = new Date();
+  return `${t.getFullYear()}${p2(t.getMonth() + 1)}${p2(t.getDate())}-${p2(t.getHours())}${p2(t.getMinutes())}${p2(t.getSeconds())}-${String(t.getMilliseconds()).padStart(3, '0')}`;
+}
+
+let patchEdit = null; // { path, original, version, crlf }
+function closePatchEditor() {
+  patchEdit = null;
+  $('#patch-editor').hidden = true;
+  $('#patch-browse').hidden = false;
+  $('#patch-buttons').hidden = false;
+}
+const patchDirty = () => patchEdit && $('#patch-text').value !== patchEdit.original;
+
+const editPatchFile = attempt(async (path) => {
+  const i = selected();
+  const d = await api(`/instances/${i.id}/apps/files/content?app=${encodeURIComponent(patchApp)}&path=${encodeURIComponent(path)}`);
+  // El textarea trabaja con \n: si el archivo usa \r\n (Windows), se respeta al guardar.
+  const crlf = d.text.includes('\r\n'), text = d.text.replace(/\r\n/g, '\n');
+  patchEdit = { path, original: text, version: d.version, crlf };
+  $('#patch-file').textContent = `${patchApp}/${path}`;
+  $('#patch-text').value = text;
+  $('#patch-browse').hidden = true;
+  $('#patch-buttons').hidden = true;
+  $('#patch-editor').hidden = false;
+  $('#patch-note').hidden = true;
+  $('#patch-text').focus();
+});
+
+$('#patch-cancel').onclick = async () => {
+  if (patchDirty() && !(await ask('¿Descartar los cambios?', [`Lo que escribiste en ${patchEdit.path} no se guardó.`], 'Descartar', 'danger solid'))) return;
+  closePatchEditor();
+};
+
+$('#patch-save').onclick = attempt(async () => {
+  const e = patchEdit, value = $('#patch-text').value;
+  if (value === e.original) { toast('No hay cambios.'); return; }
+  const ops = diffLines(e.original.split('\n'), value.split('\n'));
+  const added = ops.filter(([t]) => t === 'add').length, removed = ops.filter(([t]) => t === 'del').length;
+  if (!(await ask(`¿Guardar ${patchApp}/${e.path}?`, [
+    `${added} ${added === 1 ? 'línea agregada' : 'líneas agregadas'}, ${removed} ${removed === 1 ? 'quitada' : 'quitadas'}. La versión actual se guarda en panel-backups/.patches de la instancia.`,
+    el('div', { className: 'diff' }, ...renderDiff(ops)),
+  ], 'Guardar'))) return;
+  const i = selected(), body = e.crlf ? value.replace(/\n/g, '\r\n') : value;
+  const r = await fetch(`/api/instances/${i.id}/apps/files?app=${encodeURIComponent(patchApp)}&path=${encodeURIComponent(e.path)}&stamp=${patchStamp()}&version=${e.version}`, {
+    method: 'PUT', headers: { 'x-panel': '1', 'content-type': 'application/octet-stream' }, body: new TextEncoder().encode(body),
+  }).catch(() => null);
+  const d = await r?.json().catch(() => ({})) ?? {};
+  if (!r?.ok) throw new Error(d.error ?? (r ? `Error ${r.status}` : 'No hay conexión con el panel.'));
+  closePatchEditor();
+  patchSaved([`${d.path} (editado)`], []);
+  await loadPatch();
+});
+
+const deletePatchFile = attempt(async (path) => {
+  if (!(await ask(`¿Borrar ${patchApp}/${path}?`, [
+    'Se guarda una copia en panel-backups/.patches de la instancia antes de borrarlo.',
+    'Si la app lo usa, fallará donde lo necesite hasta que lo vuelvas a subir.',
+  ], 'Borrar', 'danger solid'))) return;
+  const i = selected();
+  await api(`/instances/${i.id}/apps/files?app=${encodeURIComponent(patchApp)}&path=${encodeURIComponent(path)}&stamp=${patchStamp()}`, 'DELETE');
+  patchSaved([`${path} (borrado)`], []);
+  await loadPatch();
+});
+
+// Muestra qué se cambió y, si hace falta, ofrece reiniciar la app.
+function patchSaved(done, failed) {
+  const i = selected();
+  if (done.length) patchChanged = true;
+  const note = $('#patch-note');
+  note.className = `notice ${failed.length ? 'warn' : 'ok'}`;
+  note.replaceChildren(
+    ...(done.length ? [el('p', { textContent: `Listo: ${done.join(', ')}.` })] : []),
+    ...(failed.length ? [el('p', { textContent: `No se subieron: ${failed.join('; ')}` })] : []),
+    ...(done.length && i.running ? [el('p', { textContent: 'Las JSP y los archivos estáticos (.js, .css, .html) se ven al momento. Si cambiaste clases, .jar o archivos de WEB-INF, reinicia la app para que los cargue.' })] : []));
+  note.hidden = false;
+  const a = appsList.find((x) => x.name === patchApp);
+  $('#patch-reload').hidden = !(patchChanged && i.running && a?.state !== 'stopped' && can('operator'));
+  loadApps(i.id);
+}
+
+// No cerrar el diálogo con Esc o Cerrar si hay cambios sin guardar en el editor.
+$('#patch-dialog').addEventListener('cancel', (e) => { if (patchDirty()) { e.preventDefault(); $('#patch-cancel').click(); } });
+
+$('#patch-upload-btn').onclick = () => { $('#patch-upload').value = ''; $('#patch-upload').click(); };
+$('#patch-upload').onchange = attempt(async () => {
+  const files = [...$('#patch-upload').files];
+  if (!files.length) return;
+  const i = selected(), where = patchDir ? `${patchDir}/` : '';
+  if (!(await ask(`¿Subir ${files.length === 1 ? files[0].name : `${files.length} archivos`} a ${patchApp}/${where}?`, [
+    el('ul', {}, ...files.map((f) => el('li', { textContent: `${where}${f.name} (${size(f.size)})` }))),
+    'Los que ya existan se reemplazan, con una copia guardada en panel-backups/.patches de la instancia.',
+  ], 'Subir'))) return;
+  const stamp = patchStamp();
+  const done = [], failed = [];
+  for (const f of files) {
+    const path = `${where}${f.name}`;
+    const r = await fetch(`/api/instances/${i.id}/apps/files?app=${encodeURIComponent(patchApp)}&path=${encodeURIComponent(path)}&stamp=${stamp}`, {
+      method: 'PUT', headers: { 'x-panel': '1', 'content-type': 'application/octet-stream' }, body: f,
+    }).catch(() => null);
+    const d = await r?.json().catch(() => ({})) ?? {};
+    if (r?.ok) done.push(`${d.path}${d.replaced ? ' (reemplazado)' : ' (nuevo)'}`);
+    else failed.push(`${path}: ${d.error ?? (r ? `Error ${r.status}` : 'No hay conexión con el panel.')}`);
+  }
+  patchSaved(done, failed);
+  await loadPatch();
+});
+
+$('#patch-reload').onclick = async () => {
+  await reloadApp(patchApp);
+};
 
 const removeApp = attempt(async (app, sessions) => {
   const i = selected();
@@ -2080,10 +2237,13 @@ function drawMetrics() {
   const fresh = pts.length && d.now - pts[pts.length - 1][0] <= d.interval * 3;
   $('#metrics-hint').textContent = `Una muestra cada ${d.interval} segundos mientras Tomcat está encendido. ${d.cpus} ${d.cpus === 1 ? 'núcleo' : 'núcleos'} y ${size(d.total_mem)} en el servidor.`
     + (d.since > d.now - d.hours * 3600 ? ` El historial empieza cuando arrancó el panel, a las ${hhmm(d.since)}.` : '');
-  const empty = !pts.length;
+  // Detenido, la gráfica se oculta: con las últimas muestras parecería que sigue encendido.
+  const stopped = !selected()?.running;
+  const empty = stopped || !pts.length;
   $('#metrics-empty').hidden = !empty;
-  $('#metrics-empty').textContent = empty ? (selected()?.running ? 'Juntando las primeras muestras: en unos segundos aparece la gráfica.' : 'Sin datos en este rango: Tomcat estuvo apagado. Las muestras se toman solo mientras está encendido.') : '';
-  document.querySelector('.chart-grid').hidden = empty;
+  $('#metrics-empty').textContent = stopped ? 'Tomcat está detenido. Las métricas se muestran mientras está encendido.'
+    : empty ? 'Juntando las primeras muestras: en unos segundos aparece la gráfica.' : '';
+  $('#metrics-panel .chart-grid').hidden = empty;
   $('#metrics-table').hidden = empty;
   if (empty) return;
 
@@ -2758,7 +2918,8 @@ const loadSettings = attempt(async () => {
   for (const f of [portsForm, memoryForm]) f.querySelector('.form-error').textContent = '';
 
   $('#ports-rows').replaceChildren(...d.ports.map((r) => {
-    const input = el('input', { type: 'number', min: 1, max: 65535, name: r.key, value: r.port ?? '', disabled: r.fixed || !d.writable });
+    // El nombre no puede ser solo un número: form.elements['0'] devuelve el primer campo, no el que se llama 0.
+    const input = el('input', { type: 'number', min: 1, max: 65535, name: `port-${r.key}`, value: r.port ?? '', disabled: r.fixed || !d.writable });
     let help = PORT_HELP[r.kind] ?? '';
     if (r.key === 'shutdown' && r.port == null && !r.fixed) { input.placeholder = 'Desactivado'; help = 'Desactivado: Tomcat solo se puede detener forzando el cierre. Escribe un puerto para activarlo.'; }
     if (r.fixed) help = 'Usa una variable: cámbialo en la pestaña Archivos.';
@@ -2811,7 +2972,7 @@ portsForm.addEventListener('submit', async (e) => {
   error.textContent = '';
   const ports = {};
   for (const r of settingsData.ports) {
-    const input = portsForm.elements[r.key];
+    const input = portsForm.elements[`port-${r.key}`];
     if (r.fixed || !input) continue;
     if (input.value === '') { if (r.key === 'shutdown' && r.port == null) ports.shutdown = -1; continue; }
     ports[r.key] = +input.value;

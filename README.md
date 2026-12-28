@@ -9,7 +9,7 @@ Panel web para administrar los Tomcat instalados en un mismo servidor, Linux o W
 - **Monitoreo:** gráficas de CPU, memoria y sesiones, alertas por correo o webhook (Slack, Teams) y reinicio automático si un Tomcat se cae.
 - **Equipo y CI/CD:** usuarios con roles, historial de cada acción, HTTPS propio y un token para desplegar desde GitHub Actions o Jenkins.
 
-> **Estado:** versión 0.1, en beta. Está probado en Linux con Tomcat 9, 10.1 y 11 reales. En Windows solo se probó en un emulador, y el control de un Tomcat instalado como servicio del sistema todavía no se probó en un servidor real. Úsalo primero en un servidor de pruebas.
+> **Estado:** versión 0.1, en beta. Está probado en Linux con Tomcat 9, 10.1 y 11 reales. En Windows se probó en un Windows Server real con Tomcat real, y el control de un Tomcat instalado como servicio del sistema todavía no se probó en un servidor real. Úsalo primero en un servidor de pruebas.
 
 Es de uso libre, también en empresas, pero no se puede vender: mira [Licencia](#licencia).
 
@@ -355,7 +355,7 @@ La contraseña SMTP, la URL del webhook (lleva el token del canal) y el token de
 
 La pestaña *Métricas* de cada instancia muestra tres gráficas, CPU, memoria y sesiones, de la última hora, las últimas 6 o las últimas 24 horas. Las ven todos los roles.
 
-- El panel toma una muestra cada 15 segundos mientras Tomcat está encendido. Los tramos en que estuvo apagado quedan como un hueco.
+- El panel toma una muestra cada 15 segundos mientras Tomcat está encendido. Los tramos en que estuvo apagado quedan como un hueco. Con Tomcat detenido las gráficas se ocultan, para que las últimas muestras no hagan pensar que sigue encendido.
 - **CPU** es el porcentaje de todo el servidor: 100 % es todos los núcleos ocupados.
 - **Memoria** es la que usa el proceso de Java en el sistema (RSS): el heap más lo que Java necesita aparte, así que puede pasar del `-Xmx`. La línea punteada marca ese `-Xmx`.
 - **Sesiones** es el total de sesiones abiertas en las apps. El panel las pide al Manager una vez por minuto, así que hace falta el acceso al Manager configurado. Pasando el mouse se ve cuántas tenía cada app en ese momento, y debajo hay una tabla con el valor actual, el promedio y el máximo de cada una. En rangos largos cada punto es el máximo de su tramo.
@@ -496,9 +496,10 @@ En Jenkins, guárdalo como credencial *Secret text* y úsalo con `withCredential
 
 ## Reiniciar, detener y quitar una app
 
-Cada app tiene *Reiniciar* y *Actualizar* a la vista, y en *Más* lo que se usa menos: *Detener* o *Iniciar*, *Historial y versiones* y *Quitar*.
+Cada app tiene *Reiniciar*, *Actualizar* y *Archivos* a la vista, y en *Más* lo que se usa menos: *Detener* o *Iniciar*, *Historial y versiones* y *Quitar*.
 
 - **Reiniciar** recarga solo esa app con el Manager de Tomcat (`/manager/text/reload`), sin reiniciar Tomcat ni tocar las demás. Necesita el acceso al Manager con el rol `manager-script`, que el usuario `tomcat-panel` ya tiene.
+- **Archivos** sube, edita o borra archivos sueltos de la carpeta de la app, como parche: una clase en `WEB-INF/classes`, una JSP o un `.properties`. Se recorren las carpetas de la app, se eligen uno o varios archivos y se suben a la carpeta abierta. Los archivos de texto de hasta 2 MB, como un `.js` o una JSP, también se editan ahí mismo: antes de guardar se ven las diferencias, se respeta el fin de línea de Windows y, si alguien cambió el archivo mientras tanto, no se pisa. Cada archivo se puede borrar. Antes de reemplazar, editar o borrar un archivo se guarda una copia en `panel-backups/.patches/APP/FECHA/` de la instancia, con la misma ruta, y queda anotado en el historial del panel. Las clases y los `.jar` se cargan al reiniciar la app, y el diálogo ofrece hacerlo. Las JSP y los archivos estáticos se ven al momento. Lo pueden hacer el operador y el admin, también con Tomcat detenido. Solo sirve si la app tiene su carpeta expandida en `webapps`. Desplegar un WAR nuevo borra estos cambios.
 - **Quitar** mueve el WAR y la carpeta de la app a un respaldo, y Tomcat la descarga en unos segundos. Funciona también con Tomcat detenido. Si tiene sesiones activas, el panel lo avisa antes de confirmar. La app sale de la lista principal y pasa a *Quitadas*, junto a *Subir WAR nuevo*. Desde ahí se puede restaurar cualquiera de sus respaldos o borrarla para siempre.
 - **Borrar para siempre**, una casilla al quitar, borra el WAR, la carpeta y todos los respaldos de la app, sin pasar por *Quitadas*.
 - **Detener** apaga solo esa app con el Manager: deja de responder, pero Tomcat y las demás siguen funcionando. En la lista aparece como *Detenida*, y desde *Más → Iniciar* vuelve. Si Tomcat se reinicia, la app inicia sola.

@@ -580,3 +580,10 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 .log .entry .toggle { font: inherit; font-size: 12px; padding: 0; margin: 2px 0 4px; }
 .log .entry.flash { animation: log-flash 1.2s ease-out; }
 @keyframes log-flash { from { background: color-mix(in srgb, var(--accent) 30%, transparent); } }
+
+.patch-crumbs { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; flex: 1; min-width: 0; }
+.patch-crumbs button.link { padding: 0; }
+.patch-list { max-height: 50vh; overflow: auto; }
+#patch-root { word-break: break-all; margin: 0 0 .5rem; }
+.patch-edit { height: 55vh; margin-top: 8px; }
+#patch-rows .row-actions { white-space: nowrap; text-align: right; }

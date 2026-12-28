@@ -41,23 +41,23 @@ Todo esto está en la versión 0.1 y compila para Linux y Windows.
 
 ## Pruebas
 
-Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows solo en un emulador, y el control por servicio solo con systemctl en Linux.
+Linux está probado con Tomcat 9, 10.1 y 11 reales; Windows, en un Windows Server real (2026-12-27) y antes en un emulador. El control por servicio solo está probado con systemctl en Linux.
 
 | Plataforma | Qué se probó | Pendiente |
 | --- | --- | --- |
 | Linux (Tomcat 9.0.123, 10.1.63 y 11.0.30) | Varias instancias a la vez, también con `CATALINA_BASE` compartido; iniciar, detener, reiniciar y forzar cierre; despliegue correcto y fallido; restauración; logs en vivo; puerto ocupado; aviso de puertos repetidos; avisos de `javax` y `jakarta`; accesos no válidos e interfaz en navegador | Nada |
-| Windows | Iniciar, detener, forzar cierre, despliegue y respaldo, en Wine con un Tomcat simulado | Probar en un Windows Server real con Tomcat real, incluido el bloqueo de archivos al desplegar |
+| Windows | Probado en un Windows Server 2022 real con Tomcat real: funcionó (2026-12-27). Antes, iniciar, detener, forzar cierre, despliegue y respaldo en Wine con un Tomcat simulado | Confirmar el bloqueo de archivos al desplegar |
 | Servicios | `systemctl` con un servicio de usuario: iniciar, detener, reiniciar y desplegar | `systemctl` con un servicio del sistema y sus permisos; `sc.exe` en Windows |
 
 Hay 56 pruebas automáticas (`cargo test`): lectura de `server.xml`, rutas de apps, nombres no válidos, detección de fallas, deshacer movimientos de archivos, sesiones, descargas, creación de instancias, el editor de configuración, los usuarios de Tomcat, los puertos y la memoria, las variables de entorno y los permisos de cada rol, el bloqueo por intentos fallidos, las acciones delicadas, el historial por mes con su CSV, el certificado de HTTPS, el resumen del configtest, las claves con hash comparadas con las de Tomcat, el cifrado de los secretos, la configuración de las alertas, el límite del reinicio automático, el promedio de las métricas, el listado de versiones de Apache, el cambio de versión de una instancia y la Java descargada.
 
 ## Pendiente
 
-Se recortaron las funciones de poco uso para dejar el panel en lo esencial (ver *Fuera del alcance* al final). Las fases 2 a 8 están completas. Falta validar en servidores reales (Fase 1), y en la Fase 9 instalar el panel como servicio de Windows.
+Se recortaron las funciones de poco uso para dejar el panel en lo esencial (ver *Fuera del alcance* al final). Las fases 2 a 8 están completas. Falta terminar de validar en servidores reales (Fase 1), y en la Fase 9 instalar el panel como servicio de Windows.
 
 ### Fase 1: validar lo que ya existe
 
-- [ ] Probar en Windows Server con Tomcat real
+- [x] Probar en Windows Server con Tomcat real (Windows Server 2022, 2026-12-27)
 - [ ] Probar Tomcat instalado como servicio, en Linux y Windows
 - [x] Probar con Tomcat 9 y 11
 - [x] Probar el aviso de puertos repetidos
@@ -171,6 +171,9 @@ Después del MVP:
 - [x] Limpiar `work/` y `temp/`, y borrar logs viejos de `logs/`, a mano o solos cada cierto número de días
 - [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
+- [x] Subir, editar (texto, con diferencias y sin pisar cambios ajenos) y borrar archivos sueltos de una app como parche, con respaldo y botón para reiniciar la app
+- [x] Ocultar las gráficas de métricas con Tomcat detenido
+- [x] Corregir el formulario de puertos: los campos de los conectores se llamaban `0`, `1`… y el navegador devolvía el campo por posición, así que el puerto de apagado iba también al primer conector («repetido (Apagado y HTTPS)»)
 - [x] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`), con `scripts/build.sh` que compila Linux y Windows desde Linux
 
 ## Riesgos y decisiones

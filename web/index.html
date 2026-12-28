@@ -866,6 +866,36 @@
   <div class="buttons"><button type="button" data-close>Cerrar</button></div>
 </dialog>
 
+<dialog id="patch-dialog" class="wide">
+  <h3 id="patch-title"></h3>
+  <p class="hint">Sube, edita o borra archivos sueltos de la app, como una clase, una JSP, un .js o un .properties. Antes de reemplazar o borrar un archivo se guarda una copia. Las clases y los .jar se cargan al reiniciar la app; las JSP y los archivos estáticos, al momento. Desplegar un WAR nuevo borra estos cambios.</p>
+  <p id="patch-root" class="muted"></p>
+  <div id="patch-browse">
+  <div class="section-head">
+    <nav id="patch-crumbs" class="patch-crumbs" aria-label="Carpeta"></nav>
+    <button type="button" id="patch-upload-btn" class="primary">Subir archivos aquí</button>
+    <input type="file" id="patch-upload" multiple hidden>
+  </div>
+  <p id="patch-note" class="notice" hidden></p>
+  <div class="table-wrap patch-list"><table>
+    <thead><tr><th>Nombre</th><th class="num">Tamaño</th><th>Modificado</th><th></th></tr></thead>
+    <tbody id="patch-rows"></tbody>
+  </table></div>
+  </div>
+  <div id="patch-editor" hidden>
+    <div class="section-head">
+      <strong id="patch-file" class="grow"></strong>
+      <button type="button" id="patch-cancel">Cancelar</button>
+      <button type="button" id="patch-save" class="primary">Ver cambios y guardar</button>
+    </div>
+    <div class="editor patch-edit"><textarea id="patch-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-labelledby="patch-file"></textarea></div>
+  </div>
+  <div class="buttons" id="patch-buttons">
+    <button type="button" id="patch-reload" class="warning" hidden>Reiniciar la app</button>
+    <button type="button" data-close>Cerrar</button>
+  </div>
+</dialog>
+
 <dialog id="batch-dialog" class="wide">
   <h3>Desplegar en varias instancias</h3>
   <form id="batch-form">

@@ -3,6 +3,7 @@ mod alerts;
 mod channels;
 mod logs;
 mod metrics;
+mod patch;
 mod audit;
 mod confedit;
 mod credentials;
@@ -24,7 +25,7 @@ mod versions;
 use accounts::{Account, Role};
 use axum::{
     body::Body,
-    extract::{ConnectInfo, Path, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{
@@ -2373,6 +2374,96 @@ async fn expire_sessions(State(app): State<Shared>, Path(id): Path<String>, Json
     }
 }
 
+#[derive(Deserialize)]
+struct PatchQuery {
+    app: String,
+    /// Carpeta (al listar) o archivo (al subir), relativo a la app.
+    #[serde(default)]
+    path: String,
+    /// La misma para todos los archivos de una subida: comparten respaldo.
+    #[serde(default)]
+    stamp: String,
+    /// Al guardar desde el editor: la versión que se abrió.
+    #[serde(default)]
+    version: Option<String>,
+}
+
+fn patch_app(q: &PatchQuery) -> Res<()> {
+    if !deploy::valid_app(&q.app) {
+        return Err("Nombre de app no válido.".to_string().into());
+    }
+    deploy::check_not_protected(&q.app)?;
+    Ok(())
+}
+
+/// Lo que hay en una carpeta de la app expandida.
+async fn app_files(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<PatchQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    patch_app(&q)?;
+    let entries = patch::list(&inst, &q.app, &q.path)?;
+    let root = patch::app_dir(&inst, &q.app)?;
+    Ok(Json(json!({ "root": root.display().to_string(), "entries": entries })))
+}
+
+/// Sube un archivo suelto a la app, con respaldo del que reemplaza.
+async fn app_file_put(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<PatchQuery>, body: axum::body::Bytes) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    patch_app(&q)?;
+    let busy = app.ops.lock().unwrap().get(&inst.id).is_some_and(|o| o.running);
+    if busy {
+        return Err(Fail(StatusCode::CONFLICT, "Hay otra operación en curso en esta instancia: espera a que termine.".into()));
+    }
+    let action = format!("Parche en {}", q.app);
+    let editing = q.version.is_some();
+    let action = if editing { format!("Editar archivo de {}", q.app) } else { action };
+    let (i, q2) = (inst.clone(), (q.app.clone(), q.path.clone(), q.stamp.clone(), q.version.clone()));
+    let result = tokio::task::spawn_blocking(move || patch::write(&i, &q2.0, &q2.1, &body, &q2.2, q2.3.as_deref())).await.map_err(|_| "Error interno del panel.".to_string())?;
+    match result {
+        Err(e) if e == "CONFLICT" => Err(Fail(StatusCode::CONFLICT, "El archivo cambió en el servidor desde que lo abriste. Vuelve a abrirlo; tus cambios no se guardaron.".into())),
+        Ok(w) => {
+            let detail = match &w.backup {
+                Some(stamp) => format!("{} (reemplazado; respaldo en panel-backups/.patches/{}/{stamp})", w.path, q.app),
+                None => format!("{} (nuevo)", w.path),
+            };
+            app.log_action(&inst.name, &action, "ok", &detail);
+            Ok(Json(json!({ "path": w.path, "replaced": w.backup.is_some() })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
+/// El texto de un archivo de la app, para editarlo.
+async fn app_file_content(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<PatchQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    patch_app(&q)?;
+    let (text, version) = patch::read(&inst, &q.app, &q.path)?;
+    Ok(Json(json!({ "text": text, "version": version })))
+}
+
+/// Borra un archivo de la app, con respaldo.
+async fn app_file_delete(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<PatchQuery>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    patch_app(&q)?;
+    let busy = app.ops.lock().unwrap().get(&inst.id).is_some_and(|o| o.running);
+    if busy {
+        return Err(Fail(StatusCode::CONFLICT, "Hay otra operación en curso en esta instancia: espera a que termine.".into()));
+    }
+    let action = format!("Borrar archivo de {}", q.app);
+    match patch::delete(&inst, &q.app, &q.path, &q.stamp) {
+        Ok(path) => {
+            app.log_action(&inst.name, &action, "ok", &format!("{path} (respaldo en panel-backups/.patches/{}/{})", q.app, q.stamp));
+            Ok(Json(json!({ "path": path })))
+        }
+        Err(e) => {
+            app.log_action(&inst.name, &action, "error", &e);
+            Err(e.into())
+        }
+    }
+}
+
 /// Reinicia una sola app con el Manager, sin reiniciar Tomcat.
 async fn reload_app(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<AppQuery>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
@@ -3858,6 +3949,8 @@ async fn main() {
         .route("/instances/{id}/apps", get(apps).delete(remove_app))
         .route("/instances/{id}/apps/forever", delete(remove_app_forever))
         .route("/instances/{id}/apps/reload", post(reload_app))
+        .route("/instances/{id}/apps/files", get(app_files).put(app_file_put).delete(app_file_delete).layer(DefaultBodyLimit::max(200 * 1024 * 1024)))
+        .route("/instances/{id}/apps/files/content", get(app_file_content))
         .route("/instances/{id}/configtest", post(configtest))
         .route("/instances/{id}/apps/power/{command}", post(app_power))
         .route("/instances/{id}/apps/history", get(app_history))
