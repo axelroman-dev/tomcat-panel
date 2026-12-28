@@ -581,7 +581,7 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 .log .entry.flash { animation: log-flash 1.2s ease-out; }
 @keyframes log-flash { from { background: color-mix(in srgb, var(--accent) 30%, transparent); } }
 
-.patch-crumbs { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; flex: 1; min-width: 0; }
+.patch-crumbs { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; flex: none; min-width: 0; }
 .patch-crumbs button.link { padding: 0; }
 #patch-rows .row-actions { white-space: nowrap; text-align: right; }
 .patch-backup { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 10px; }
@@ -607,3 +607,7 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 #patch-root { word-break: break-all; }
 .patch-hit-lines { display: block; min-height: 0; padding: 1px 0; text-align: left; margin-top: 2px; font: 12px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .patch-hit-lines mark { background: color-mix(in srgb, var(--warn) 30%, transparent); color: inherit; border-radius: 2px; }
+/* Filas más bajas en la lista de archivos: entran más a la vista. */
+#patch-rows td { padding-top: 4px; padding-bottom: 4px; }
+#patch-rows button.link { min-height: 0; padding: 2px 0; }
+#patch-rows .row-actions button { min-height: 28px; padding: 2px 10px; }

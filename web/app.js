@@ -1662,7 +1662,9 @@ async function loadPatch() {
     n === parts.length - 1 ? el('strong', { textContent: p }) : crumb(p, parts.slice(0, n + 1).join('/'))]));
   $('#patch-crumbs').hidden = false;
   $('#patch-search-info').hidden = true;
-  const rows = d.entries.map((e) => patchRow(patchDir ? `${patchDir}/${e.name}` : e.name, e, e.name));
+  // Carpetas primero y orden natural: Modulo2 antes que Modulo10.
+  const entries = d.entries.toSorted((x, y) => (y.dir - x.dir) || x.name.localeCompare(y.name, 'es', { numeric: true, sensitivity: 'base' }));
+  const rows = entries.map((e) => patchRow(patchDir ? `${patchDir}/${e.name}` : e.name, e, e.name));
   if (parts.length) rows.unshift(el('tr', {}, el('td', { colSpan: 4 }, el('button', { type: 'button', className: 'link', textContent: '../', onclick: () => goPatch(parts.slice(0, -1).join('/')) }))));
   $('#patch-rows').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'La carpeta está vacía.' }))]));
 }
@@ -1692,7 +1694,7 @@ async function searchPatch() {
   if (seq !== patchSearchSeq) return; // llegó la respuesta de una búsqueda anterior
   $('#patch-crumbs').hidden = true;
   info.textContent = `${d.hits.length} ${d.hits.length === 1 ? 'resultado' : 'resultados'} para «${q}» en toda la app${d.truncated ? ': se muestran los primeros, escribe algo más preciso para acotar' : ''}.`;
-  const rows = d.hits.map((h) => {
+  const rows = d.hits.toSorted((x, y) => x.path.localeCompare(y.path, 'es', { numeric: true, sensitivity: 'base' })).map((h) => {
     const extra = h.lines.map(([n, line]) => el('button', { type: 'button', className: 'link patch-hit-lines', title: 'Abrir en esa línea',
       onclick: () => editPatchFile(h.path, q, n) }, `${n}: `, ...markTerm(line, q)));
     return patchRow(h.path, h, h.path, extra);
