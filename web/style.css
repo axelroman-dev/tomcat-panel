@@ -583,9 +583,6 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 
 .patch-crumbs { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; flex: 1; min-width: 0; }
 .patch-crumbs button.link { padding: 0; }
-.patch-list { max-height: 50vh; overflow: auto; }
-#patch-root { word-break: break-all; margin: 0 0 .5rem; }
-.patch-edit { height: 55vh; margin-top: 8px; }
 #patch-rows .row-actions { white-space: nowrap; text-align: right; }
 .patch-backup { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 10px; }
 .patch-backup header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
@@ -593,3 +590,20 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 .patch-backup table { width: 100%; }
 .patch-backup table { table-layout: fixed; }
 .patch-backup td:first-child { width: 65%; overflow-wrap: anywhere; }
+
+/* Diálogo de archivos de una app: casi toda la pantalla, con la lista o el editor ocupando el resto. */
+.patch-dialog { width: calc(100vw - 32px); max-width: 1600px; height: calc(100vh - 32px); max-height: none; }
+.patch-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+.patch-dialog > * { margin: 0; }
+.patch-dialog h3 { margin: 0; }
+.patch-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.patch-pane[hidden] { display: none; }
+.patch-list { flex: 1; min-height: 0; overflow: auto; }
+.patch-tools { flex-wrap: wrap; }
+.patch-tools input[type=search] { width: min(420px, 100%); }
+.patch-tools label.check { font-weight: 400; font-size: 13px; }
+.patch-code { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.patch-code .editor { flex: 1; min-height: 0; }
+#patch-root { word-break: break-all; }
+.patch-hit-lines { display: block; min-height: 0; padding: 1px 0; text-align: left; margin-top: 2px; font: 12px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.patch-hit-lines mark { background: color-mix(in srgb, var(--warn) 30%, transparent); color: inherit; border-radius: 2px; }

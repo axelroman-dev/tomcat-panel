@@ -79,6 +79,93 @@ pub fn list(inst: &Instance, app: &str, rel: &str) -> Result<Vec<Entry>, String>
     Ok(out)
 }
 
+#[derive(serde::Serialize)]
+pub struct Hit {
+    /// Ruta relativa a la app, con "/".
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    pub modified: Option<u64>,
+    /// Al buscar en el contenido: (número de línea, texto de la línea) de las primeras coincidencias.
+    pub lines: Vec<(usize, String)>,
+}
+
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// Se cortó la búsqueda: hay más resultados o la app es muy grande.
+    pub truncated: bool,
+}
+
+const MAX_HITS: usize = 300;
+const MAX_ENTRIES: usize = 100_000;
+const LINES_PER_FILE: usize = 3;
+
+/// Extensiones que no son texto: no se busca dentro de ellas.
+fn binary_name(name: &str) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "class" | "jar" | "war" | "zip" | "gz" | "png" | "jpg" | "jpeg" | "gif" | "ico" | "webp" | "pdf"
+        | "woff" | "woff2" | "ttf" | "eot" | "otf" | "mp3" | "mp4" | "exe" | "dll" | "so" | "jasper")
+}
+
+/// Busca en toda la app: por nombre (sin distinguir mayúsculas) y, con `content`, también
+/// dentro de los archivos de texto de hasta 2 MB.
+pub fn search(inst: &Instance, app: &str, query: &str, content: bool) -> Result<Found, String> {
+    let q = query.trim().to_lowercase();
+    if q.chars().count() < 2 {
+        return Err("Escribe al menos 2 letras para buscar.".into());
+    }
+    let root = app_dir(inst, app)?;
+    let mut hits = Vec::new();
+    let (mut seen, mut truncated) = (0usize, false);
+    let mut stack = vec![(root.clone(), String::new())];
+    'walk: while let Some((dir, prefix)) = stack.pop() {
+        let mut entries: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            seen += 1;
+            if seen > MAX_ENTRIES || hits.len() >= MAX_HITS {
+                truncated = true;
+                break 'walk;
+            }
+            let Ok(name) = e.file_name().into_string() else { continue };
+            // Un enlace simbólico podría salir de la app o dar vueltas: no se sigue.
+            let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            let by_name = name.to_lowercase().contains(&q);
+            let mut lines = Vec::new();
+            if content && meta.is_file() && meta.len() <= MAX_EDIT && !binary_name(&name) {
+                if let Ok(text) = fs::read_to_string(e.path()) {
+                    for (n, line) in text.lines().enumerate() {
+                        if line.to_lowercase().contains(&q) {
+                            lines.push((n + 1, line.trim().chars().take(200).collect()));
+                            if lines.len() >= LINES_PER_FILE {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if by_name || !lines.is_empty() {
+                hits.push(Hit {
+                    path: rel.clone(),
+                    dir: meta.is_dir(),
+                    size: if meta.is_dir() { 0 } else { meta.len() },
+                    modified: meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+                    lines,
+                });
+            }
+            if meta.is_dir() {
+                stack.push((e.path(), rel));
+            }
+        }
+    }
+    hits.sort_by_key(|h| h.path.to_lowercase());
+    Ok(Found { hits, truncated })
+}
+
 /// Lo más grande que se abre en el editor.
 const MAX_EDIT: u64 = 2 * 1024 * 1024;
 
@@ -307,6 +394,28 @@ fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buscar_en_la_app() {
+        let base = std::env::temp_dir().join(format!("patch-search-{}", std::process::id()));
+        let app = base.join("webapps").join("demo");
+        fs::create_dir_all(app.join("WEB-INF/classes")).unwrap();
+        fs::create_dir_all(base.join("conf")).unwrap();
+        fs::write(base.join("conf/server.xml"), r#"<Server port="8005"><Service name="C"><Connector port="8080"/><Engine name="C" defaultHost="localhost"><Host name="localhost" appBase="webapps"/></Engine></Service></Server>"#).unwrap();
+        fs::write(app.join("index.jsp"), "<h1>Hola</h1>\n<p>${usuario.nombre}</p>\n").unwrap();
+        fs::write(app.join("WEB-INF/classes/Usuario.class"), "usuario binario").unwrap();
+        fs::write(app.join("WEB-INF/web.xml"), "<web-app/>").unwrap();
+        let inst = Instance { home: base.display().to_string(), ..serde_json::from_str(r#"{"name":"t","home":""}"#).unwrap() };
+        let by_name: Vec<String> = search(&inst, "demo", "usuario", false).unwrap().hits.into_iter().map(|h| h.path).collect();
+        assert_eq!(by_name, ["WEB-INF/classes/Usuario.class"]);
+        let found = search(&inst, "demo", "USUARIO", true).unwrap().hits;
+        let paths: Vec<&str> = found.iter().map(|h| h.path.as_str()).collect();
+        // Dentro del .class no se busca; en la JSP sí, con el número de línea.
+        assert_eq!(paths, ["index.jsp", "WEB-INF/classes/Usuario.class"]);
+        assert_eq!(found[0].lines, [(2, "<p>${usuario.nombre}</p>".to_string())]);
+        assert!(search(&inst, "demo", "a", false).is_err());
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn rutas_de_parches() {

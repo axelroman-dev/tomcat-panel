@@ -2435,6 +2435,23 @@ async fn app_file_put(State(app): State<Shared>, Path(id): Path<String>, Query(q
     }
 }
 
+#[derive(Deserialize)]
+struct PatchSearch {
+    app: String,
+    q: String,
+    /// También dentro de los archivos de texto.
+    #[serde(default)]
+    content: bool,
+}
+
+/// Busca archivos en toda la app, por nombre o por contenido.
+async fn app_file_search(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<PatchSearch>) -> Res<Json<Value>> {
+    let inst = app.instance(&id)?;
+    patch_app(&PatchQuery { app: q.app.clone(), path: String::new(), stamp: String::new(), version: None })?;
+    let found = tokio::task::spawn_blocking(move || patch::search(&inst, &q.app, &q.q, q.content)).await.map_err(|_| "Error interno del panel.".to_string())??;
+    Ok(Json(json!({ "hits": found.hits, "truncated": found.truncated })))
+}
+
 /// El texto de un archivo de la app, para editarlo.
 async fn app_file_content(State(app): State<Shared>, Path(id): Path<String>, Query(q): Query<PatchQuery>) -> Res<Json<Value>> {
     let inst = app.instance(&id)?;
@@ -3993,6 +4010,7 @@ async fn main() {
         .route("/instances/{id}/apps/files", get(app_files).put(app_file_put).delete(app_file_delete).layer(DefaultBodyLimit::max(200 * 1024 * 1024)))
         .route("/instances/{id}/apps/files/content", get(app_file_content))
         .route("/instances/{id}/apps/files/backups", get(app_file_backups))
+        .route("/instances/{id}/apps/files/search", get(app_file_search))
         .route("/instances/{id}/apps/files/restore", post(app_file_restore))
         .route("/instances/{id}/configtest", post(configtest))
         .route("/instances/{id}/apps/power/{command}", post(app_power))

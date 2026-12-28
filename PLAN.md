@@ -172,6 +172,7 @@ Después del MVP:
 - [ ] Instalar el panel como servicio de Windows sin herramientas externas
 - [ ] Script para instalar o actualizar el panel como servicio de Windows, que guarde el ejecutable anterior
 - [x] Subir, editar (texto, con diferencias y sin pisar cambios ajenos) y borrar archivos sueltos de una app como parche, con respaldo que se restaura desde el panel y botón para reiniciar la app
+- [x] Archivos de una app: diálogo a pantalla completa, búsqueda por nombre y por contenido en toda la app, y editor con colores (JSP, JS, CSS, Java, XML, JSON, .jrxml) y buscar y reemplazar
 - [x] Ocultar las gráficas de métricas con Tomcat detenido
 - [x] Corregir el formulario de puertos: los campos de los conectores se llamaban `0`, `1`… y el navegador devolvía el campo por posición, así que el puerto de apagado iba también al primer conector («repetido (Apagado y HTTPS)»)
 - [x] Ejecutable de Linux compatible con distribuciones antiguas (versión `musl`), con `scripts/build.sh` que compila Linux y Windows desde Linux

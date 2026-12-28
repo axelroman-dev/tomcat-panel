@@ -1623,7 +1623,9 @@ const reloadApp = attempt(async (app) => {
 
 // ---------- Parches: archivos sueltos en la carpeta de la app ----------
 
-let patchApp = null, patchDir = '', patchChanged = false;
+let patchApp = null, patchDir = '', patchChanged = false, patchCode = null;
+// El editor se arma la primera vez: usa los colores y la búsqueda, definidos más abajo.
+const patchEditor = () => (patchCode ??= codeEditor($('#patch-code')));
 const openPatch = attempt(async (app) => {
   patchApp = app;
   patchDir = '';
@@ -1631,12 +1633,26 @@ const openPatch = attempt(async (app) => {
   $('#patch-title').textContent = `Archivos de ${app}`;
   $('#patch-note').hidden = true;
   $('#patch-reload').hidden = true;
+  $('#patch-search').value = '';
   closePatchEditor();
   await loadPatch();
   $('#patch-dialog').showModal();
+  $('#patch-search').focus();
 });
 
+// Una fila de archivo o carpeta. `shown` es lo que se ve como nombre; `extra`, debajo (líneas encontradas).
+function patchRow(path, e, shown, extra = []) {
+  const name = e.dir ? el('button', { type: 'button', className: 'link', textContent: `${shown}/`, onclick: () => goPatch(path) })
+    : el('span', { textContent: shown });
+  const actions = el('td', { className: 'row-actions' });
+  if (!e.dir) actions.append(
+    el('button', { type: 'button', textContent: 'Editar', disabled: !editable(e), title: editable(e) ? '' : 'Solo archivos de texto de hasta 2 MB: los demás se reemplazan subiéndolos.', onclick: () => editPatchFile(path) }),
+    ' ', el('button', { type: 'button', className: 'danger', textContent: 'Borrar', onclick: () => deletePatchFile(path) }));
+  return el('tr', {}, el('td', {}, name, ...extra), el('td', { className: 'num', textContent: e.dir ? '' : size(e.size) }), el('td', { textContent: date(e.modified) }), actions);
+}
+
 async function loadPatch() {
+  if ($('#patch-search').value.trim().length >= 2) return searchPatch();
   const i = selected();
   const d = await api(`/instances/${i.id}/apps/files?app=${encodeURIComponent(patchApp)}&path=${encodeURIComponent(patchDir)}`);
   $('#patch-root').textContent = `En el servidor: ${d.root}`;
@@ -1644,23 +1660,60 @@ async function loadPatch() {
   const crumb = (text, path) => el('button', { type: 'button', className: 'link', textContent: text, onclick: () => goPatch(path) });
   $('#patch-crumbs').replaceChildren(crumb(patchApp, ''), ...parts.flatMap((p, n) => [el('span', { className: 'muted', textContent: '/' }),
     n === parts.length - 1 ? el('strong', { textContent: p }) : crumb(p, parts.slice(0, n + 1).join('/'))]));
-  const rows = d.entries.map((e) => {
-    const name = e.dir ? el('button', { type: 'button', className: 'link', textContent: `${e.name}/`, onclick: () => goPatch(patchDir ? `${patchDir}/${e.name}` : e.name) })
-      : el('span', { textContent: e.name });
-    const path = patchDir ? `${patchDir}/${e.name}` : e.name;
-    const actions = el('td', { className: 'row-actions' });
-    if (!e.dir) actions.append(
-      el('button', { type: 'button', textContent: 'Editar', disabled: !editable(e), title: editable(e) ? '' : 'Solo archivos de texto de hasta 2 MB: los demás se reemplazan subiéndolos.', onclick: () => editPatchFile(path) }),
-      ' ', el('button', { type: 'button', className: 'danger', textContent: 'Borrar', onclick: () => deletePatchFile(path) }));
-    return el('tr', {}, el('td', {}, name), el('td', { className: 'num', textContent: e.dir ? '' : size(e.size) }), el('td', { textContent: date(e.modified) }), actions);
-  });
+  $('#patch-crumbs').hidden = false;
+  $('#patch-search-info').hidden = true;
+  const rows = d.entries.map((e) => patchRow(patchDir ? `${patchDir}/${e.name}` : e.name, e, e.name));
   if (parts.length) rows.unshift(el('tr', {}, el('td', { colSpan: 4 }, el('button', { type: 'button', className: 'link', textContent: '../', onclick: () => goPatch(parts.slice(0, -1).join('/')) }))));
   $('#patch-rows').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'La carpeta está vacía.' }))]));
 }
-const goPatch = attempt(async (path) => { patchDir = path; await loadPatch(); });
+// Ir a una carpeta deja de lado la búsqueda.
+const goPatch = attempt(async (path) => { patchDir = path; $('#patch-search').value = ''; await loadPatch(); });
+
+// Marca lo buscado dentro de una línea encontrada.
+function markTerm(line, term) {
+  const out = [], low = line.toLowerCase(), t = term.toLowerCase();
+  let last = 0;
+  for (let at = low.indexOf(t); at >= 0 && t; at = low.indexOf(t, at + t.length)) {
+    out.push(line.slice(last, at), el('mark', { textContent: line.slice(at, at + t.length) }));
+    last = at + t.length;
+  }
+  out.push(line.slice(last));
+  return out;
+}
+
+let patchSearchSeq = 0;
+async function searchPatch() {
+  const q = $('#patch-search').value.trim(), content = $('#patch-search-content').checked, seq = ++patchSearchSeq;
+  const i = selected();
+  const info = $('#patch-search-info');
+  info.hidden = false;
+  info.textContent = content ? 'Buscando en los nombres y dentro de los archivos…' : 'Buscando…';
+  const d = await api(`/instances/${i.id}/apps/files/search?app=${encodeURIComponent(patchApp)}&q=${encodeURIComponent(q)}&content=${content}`);
+  if (seq !== patchSearchSeq) return; // llegó la respuesta de una búsqueda anterior
+  $('#patch-crumbs').hidden = true;
+  info.textContent = `${d.hits.length} ${d.hits.length === 1 ? 'resultado' : 'resultados'} para «${q}» en toda la app${d.truncated ? ': se muestran los primeros, escribe algo más preciso para acotar' : ''}.`;
+  const rows = d.hits.map((h) => {
+    const extra = h.lines.map(([n, line]) => el('button', { type: 'button', className: 'link patch-hit-lines', title: 'Abrir en esa línea',
+      onclick: () => editPatchFile(h.path, q, n) }, `${n}: `, ...markTerm(line, q)));
+    return patchRow(h.path, h, h.path, extra);
+  });
+  $('#patch-rows').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: 'No se encontró nada.' }))]));
+}
+let patchSearchTimer = null;
+$('#patch-search').addEventListener('input', () => {
+  clearTimeout(patchSearchTimer);
+  const q = $('#patch-search').value.trim();
+  if (q.length === 1) return;
+  patchSearchTimer = setTimeout(attempt(loadPatch), 300);
+});
+$('#patch-search').addEventListener('keydown', (e) => {
+  // Esc limpia la búsqueda antes de cerrar el diálogo.
+  if (e.key === 'Escape' && $('#patch-search').value) { e.preventDefault(); $('#patch-search').value = ''; attempt(loadPatch)(); }
+});
+$('#patch-search-content').onchange = attempt(loadPatch);
 
 // Lo que seguro no es texto: se reemplaza subiéndolo, no en el editor.
-const BINARY = /\.(class|jar|war|zip|gz|png|jpe?g|gif|ico|webp|pdf|woff2?|ttf|eot|otf|mp[34]|exe|dll|so)$/i;
+const BINARY = /\.(class|jar|war|zip|gz|png|jpe?g|gif|ico|webp|pdf|woff2?|ttf|eot|otf|mp[34]|exe|dll|so|jasper)$/i;
 const editable = (e) => e.size <= 2 * 1024 * 1024 && !BINARY.test(e.name);
 
 // Marca de fecha para el respaldo: todo lo de una misma subida, edición o borrado va junto.
@@ -1675,7 +1728,6 @@ function closePatchEditor() {
   $('#patch-editor').hidden = true;
   $('#patch-history').hidden = true;
   $('#patch-browse').hidden = false;
-  $('#patch-buttons').hidden = false;
 }
 
 // "20261227-180005-178" -> fecha legible.
@@ -1715,22 +1767,24 @@ const restorePatch = attempt(async (from, path) => {
 
 $('#patch-history-btn').onclick = () => openPatchHistory();
 $('#patch-history-back').onclick = attempt(async () => { closePatchEditor(); await loadPatch(); });
-const patchDirty = () => patchEdit && $('#patch-text').value !== patchEdit.original;
+const patchDirty = () => patchEdit && patchEditor().value !== patchEdit.original;
 
-const editPatchFile = attempt(async (path) => {
+// Abre un archivo en el editor. Con `term`, abre también la búsqueda con ese texto.
+const editPatchFile = attempt(async (path, term, line) => {
   const i = selected();
   const d = await api(`/instances/${i.id}/apps/files/content?app=${encodeURIComponent(patchApp)}&path=${encodeURIComponent(path)}`);
   // El textarea trabaja con \n: si el archivo usa \r\n (Windows), se respeta al guardar.
   const crlf = d.text.includes('\r\n'), text = d.text.replace(/\r\n/g, '\n');
   patchEdit = { path, original: text, version: d.version, crlf };
   $('#patch-file').textContent = `${patchApp}/${path}`;
-  $('#patch-text').value = text;
   $('#patch-browse').hidden = true;
-  $('#patch-buttons').hidden = true;
   $('#patch-editor').hidden = false;
   $('#patch-note').hidden = true;
-  $('#patch-text').focus();
+  const ed = patchEditor();
+  ed.set(text, path);
+  if (term) ed.openFind(term, line); else ed.focus();
 });
+$('#patch-find').onclick = () => patchEditor().openFind();
 
 $('#patch-cancel').onclick = async () => {
   if (patchDirty() && !(await ask('¿Descartar los cambios?', [`Lo que escribiste en ${patchEdit.path} no se guardó.`], 'Descartar', 'danger solid'))) return;
@@ -1738,7 +1792,7 @@ $('#patch-cancel').onclick = async () => {
 };
 
 $('#patch-save').onclick = attempt(async () => {
-  const e = patchEdit, value = $('#patch-text').value;
+  const e = patchEdit, value = patchEditor().value;
   if (value === e.original) { toast('No hay cambios.'); return; }
   const ops = diffLines(e.original.split('\n'), value.split('\n'));
   const added = ops.filter(([t]) => t === 'add').length, removed = ops.filter(([t]) => t === 'del').length;
@@ -1786,6 +1840,11 @@ function patchSaved(done, failed) {
 
 // No cerrar el diálogo con Esc o Cerrar si hay cambios sin guardar en el editor.
 $('#patch-dialog').addEventListener('cancel', (e) => { if (patchDirty()) { e.preventDefault(); $('#patch-cancel').click(); } });
+$('#patch-close').onclick = async () => {
+  if (patchDirty() && !(await ask('¿Cerrar sin guardar?', [`Lo que escribiste en ${patchEdit.path} no se guardó.`], 'Cerrar sin guardar', 'danger solid'))) return;
+  closePatchEditor();
+  $('#patch-dialog').close();
+};
 
 $('#patch-upload-btn').onclick = () => { $('#patch-upload').value = ''; $('#patch-upload').click(); };
 $('#patch-upload').onchange = attempt(async () => {
@@ -3475,9 +3534,68 @@ const SYNTAX = {
     ['\\b[\\w.]+Permission\\b', 'tag'],
   ]),
 };
+// Lo que se edita en las apps: JavaScript, Java, CSS y páginas (HTML y JSP).
+const JS_KW = 'const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|new|this|class|extends|import|export|from|default|try|catch|finally|throw|typeof|instanceof|in|of|async|await|null|undefined|true|false|yield|delete|void|super|static';
+const JAVA_KW = 'abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|final|finally|float|for|if|implements|import|instanceof|int|interface|long|native|new|package|private|protected|public|return|short|static|super|switch|synchronized|this|throw|throws|transient|try|var|void|volatile|while|true|false|null|record';
+const C_COMMENT = `//.*|/\\*[\\s\\S]*?(?:\\*/|${END})`;
+const QUOTED = '"(?:\\\\.|[^"\\\\\\n])*"?|\'(?:\\\\.|[^\'\\\\\\n])*\'?';
+const NUMBER = '\\b(?:0[xX][\\da-fA-F]+|\\d+(?:\\.\\d+)?)[lLfFdD]?\\b';
+const js = (s) => lex(s, [
+  [C_COMMENT, 'com'],
+  ['`(?:\\\\[\\s\\S]|[^`\\\\])*`?', strWith('\\$\\{[^}\\n]*\\}')],
+  [QUOTED, 'str'],
+  [`\\b(?:${JS_KW})\\b`, 'kw'],
+  [NUMBER, 'num'],
+]);
+const java = (s) => lex(s, [
+  [C_COMMENT, 'com'],
+  [QUOTED, 'str'],
+  ['@\\w+', 'meta'],
+  [`\\b(?:${JAVA_KW})\\b`, 'kw'],
+  [NUMBER, 'num'],
+]);
+const css = (s) => lex(s, [
+  [`/\\*[\\s\\S]*?(?:\\*/|${END})`, 'com'],
+  [QUOTED, 'str'],
+  ['@[\\w-]+', 'kw'],
+  ['[\\w-]+(?=\\s*:[^;{}]*[;}])', 'attr'],
+  ['[^\\s{};,][^{};]*?(?=\\s*\\{)', 'tag'],
+  ['#[\\da-fA-F]{3,8}\\b|-?\\b\\d+(?:\\.\\d+)?(?:px|em|rem|vh|vw|ms|s|deg|fr|%)?', 'num'],
+]);
+// <% … %> de una JSP: el código de adentro es Java.
+const scriptlet = (t) => {
+  const open = t.match(/^<%[=!@]?/)[0], close = t.endsWith('%>') ? '%>' : '';
+  return tok('meta', open) + java(t.slice(open.length, t.length - close.length)) + tok('meta', close);
+};
+// <script> y <style> dentro de una página: la etiqueta como etiqueta y el contenido en su lenguaje.
+const embedded = (name, paint) => (t) => {
+  const open = t.match(/^<[^>]*>/)[0], close = t.match(new RegExp(`</${name}>$`, 'i'))?.[0] ?? '';
+  return xmlTag(open) + paint(t.slice(open.length, t.length - close.length)) + (close ? xmlTag(close) : '');
+};
+const page = (s) => lex(s, [
+  [`<%--[\\s\\S]*?(?:--%>|${END})`, 'com'],
+  [`<!--[\\s\\S]*?(?:-->|${END})`, 'com'],
+  [`<%[\\s\\S]*?(?:%>|${END})`, scriptlet],
+  [`<script\\b[^>]*>[\\s\\S]*?(?:</script>|${END})`, embedded('script', js)],
+  [`<style\\b[^>]*>[\\s\\S]*?(?:</style>|${END})`, embedded('style', css)],
+  ['<[?!][^>]*>', 'meta'],
+  ['</?[\\w:.-]+(?:[^<>"\']|"[^"]*"|\'[^\']*\')*>', xmlTag],
+  [`${DOLLAR}|#\\{[^}\\n]*\\}`, 'var'],
+  ['&[\\w#]+;', 'ent'],
+], 'gmi');
+// JSON: las claves (un texto seguido de dos puntos) se distinguen de los valores.
+const json = (s) => lex(s, [
+  ['"(?:\\\\.|[^"\\\\\\n])*"(?=\\s*:)', 'key'],
+  ['"(?:\\\\.|[^"\\\\\\n])*"?', 'str'],
+  ['\\b(?:true|false|null)\\b', 'kw'],
+  ['-?\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b', 'num'],
+]);
+Object.assign(SYNTAX, { js, java, css, page, json });
+// .jrxml (y .jxml) son los reportes de JasperReports, en XML.
+const SYNTAX_ALIAS = { xsd: 'xml', tld: 'xml', wsdl: 'xml', jrxml: 'xml', jxml: 'xml', xsl: 'xml', xslt: 'xml', mjs: 'js', jsp: 'page', jspf: 'page', jspx: 'page', tag: 'page', html: 'page', htm: 'page', xhtml: 'page', vm: 'page', ftl: 'page' };
 function syntaxOf(path = '') {
   const ext = path.split('.').pop().toLowerCase();
-  return { xsd: 'xml' }[ext] ?? (SYNTAX[ext] ? ext : null);
+  return SYNTAX_ALIAS[ext] ?? (SYNTAX[ext] ? ext : null);
 }
 
 const hl = $('#conf-hl');
@@ -3668,6 +3786,166 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'F3' && !$('#conf-find').hidden) { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
 });
+
+// ---------- Editor de código reutilizable ----------
+// Números de línea, colores según el tipo de archivo y buscar/reemplazar, como el de la
+// pestaña Archivos, pero armado dentro de cualquier contenedor (el de las apps).
+function codeEditor(host) {
+  const input = el('input', { type: 'search', placeholder: 'Buscar en el archivo', 'aria-label': 'Buscar en el archivo', autocomplete: 'off', spellcheck: false });
+  const count = el('span', { className: 'find-count', 'aria-live': 'polite' });
+  const prev = el('button', { type: 'button', textContent: '↑', title: 'Anterior (Mayús+Enter)', 'aria-label': 'Coincidencia anterior' });
+  const next = el('button', { type: 'button', textContent: '↓', title: 'Siguiente (Enter)', 'aria-label': 'Coincidencia siguiente' });
+  const caseBox = el('input', { type: 'checkbox' });
+  const close = el('button', { type: 'button', className: 'link', textContent: '✕', title: 'Cerrar (Escape)', 'aria-label': 'Cerrar la búsqueda' });
+  const replaceInput = el('input', { placeholder: 'Reemplazar con', 'aria-label': 'Reemplazar con', autocomplete: 'off', spellcheck: false });
+  const one = el('button', { type: 'button', textContent: 'Reemplazar' }), all = el('button', { type: 'button', textContent: 'Reemplazar todos' });
+  const replaceRow = el('div', { className: 'find-row' }, replaceInput, one, all);
+  const bar = el('div', { className: 'find-bar', role: 'search', hidden: true },
+    el('div', { className: 'find-row' }, input, count, prev, next, el('label', { className: 'check' }, caseBox, ' Distinguir mayúsculas'), close), replaceRow);
+  const lines = el('pre', { className: 'gutter', 'aria-hidden': 'true' });
+  const marks = el('pre', { className: 'hl marks', 'aria-hidden': 'true' }), paint = el('pre', { className: 'hl', 'aria-hidden': 'true' });
+  const area = el('textarea', { spellcheck: false, autocomplete: 'off', autocapitalize: 'off', wrap: 'off' });
+  const box = el('div', { className: 'editor' }, lines, el('div', { className: 'code' }, marks, paint, area));
+  host.replaceChildren(bar, box);
+
+  let kind = null, found = [], at = -1, queued = false;
+  const ed = { area, onInput: null };
+
+  function repaint() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      const src = area.value;
+      paint.innerHTML = (kind && src.length < 300_000 ? SYNTAX[kind](src) : escHtml(src)) + '\n';
+      paint.scrollTop = area.scrollTop;
+      paint.scrollLeft = area.scrollLeft;
+    });
+    const n = area.value.split('\n').length;
+    if (lines.dataset.n != n) { lines.dataset.n = n; lines.textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n'); }
+    lines.scrollTop = area.scrollTop;
+  }
+  const regex = () => input.value ? new RegExp(input.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseBox.checked ? 'g' : 'gi') : null;
+  function mark() {
+    if (!found.length) { marks.textContent = ''; return; }
+    const src = area.value, len = input.value.length;
+    let out = '', last = 0;
+    found.forEach((i, n) => { out += escHtml(src.slice(last, i)) + `<mark${n === at ? ' class="cur"' : ''}>${escHtml(src.slice(i, i + len))}</mark>`; last = i + len; });
+    marks.innerHTML = out + escHtml(src.slice(last)) + '\n';
+    marks.scrollTop = area.scrollTop;
+    marks.scrollLeft = area.scrollLeft;
+  }
+  function counter() {
+    count.textContent = !input.value ? '' : found.length ? `${at + 1} de ${found.length}${found.length >= MAX_MATCHES ? '+' : ''}` : 'Sin resultados';
+    count.classList.toggle('none', !!input.value && !found.length);
+    for (const b of [prev, next, one, all]) b.disabled = !found.length;
+  }
+  function reveal() {
+    const cur = marks.querySelector('mark.cur');
+    if (!cur) return;
+    const h = area.clientHeight, w = area.clientWidth;
+    if (cur.offsetTop < area.scrollTop + 20 || cur.offsetTop > area.scrollTop + h - 40) area.scrollTop = Math.max(0, cur.offsetTop - h / 3);
+    if (cur.offsetLeft < area.scrollLeft || cur.offsetLeft + cur.offsetWidth > area.scrollLeft + w - 20) area.scrollLeft = Math.max(0, cur.offsetLeft - w / 3);
+    area.setSelectionRange(found[at], found[at] + input.value.length);
+  }
+  function run(jump) {
+    const re = regex();
+    found = [];
+    if (re) for (const m of area.value.matchAll(re)) { found.push(m.index); if (found.length >= MAX_MATCHES) break; }
+    if (!found.length) at = -1;
+    else if (jump || at < 0) { const from = area.selectionStart ?? 0; at = Math.max(0, found.findIndex((i) => i >= from)); }
+    else at = Math.min(at, found.length - 1);
+    mark();
+    counter();
+    if (jump && found.length) reveal();
+  }
+  function step(d) {
+    if (!found.length) return;
+    at = (at + d + found.length) % found.length;
+    mark();
+    counter();
+    reveal();
+  }
+  function replace(start, end, value) {
+    area.focus();
+    area.setSelectionRange(start, end);
+    if (!document.execCommand('insertText', false, value)) { area.setRangeText(value, start, end, 'end'); area.dispatchEvent(new Event('input')); }
+  }
+  // Abre la búsqueda. Con `line`, la primera coincidencia es la de esa línea o la siguiente.
+  ed.openFind = (term, line = 0) => {
+    bar.hidden = false;
+    replaceRow.hidden = area.readOnly;
+    const sel = term ?? area.value.slice(area.selectionStart, area.selectionEnd);
+    if (sel && !sel.includes('\n') && sel.length < 200) input.value = sel;
+    input.focus();
+    input.select();
+    if (term !== undefined) {
+      const start = area.value.split('\n').slice(0, Math.max(0, line - 1)).reduce((n, l) => n + l.length + 1, 0);
+      area.setSelectionRange(start, start);
+    }
+    run(true);
+  };
+  ed.closeFind = () => { bar.hidden = true; found = []; at = -1; marks.textContent = ''; };
+  // Carga un texto: el tipo de archivo sale de la ruta.
+  ed.set = (text, path, writable = true) => {
+    kind = syntaxOf(path);
+    area.value = text;
+    area.readOnly = !writable;
+    area.scrollTop = area.scrollLeft = 0;
+    area.setSelectionRange(0, 0);
+    ed.closeFind();
+    repaint();
+  };
+  ed.focus = () => area.focus();
+  Object.defineProperty(ed, 'value', { get: () => area.value });
+
+  area.addEventListener('input', () => { repaint(); if (!bar.hidden) run(false); ed.onInput?.(); });
+  area.addEventListener('scroll', () => {
+    lines.scrollTop = paint.scrollTop = marks.scrollTop = area.scrollTop;
+    paint.scrollLeft = marks.scrollLeft = area.scrollLeft;
+  });
+  let escaped = false;
+  area.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { escaped = true; return; }
+    if (e.key === 'Tab' && !escaped && !e.shiftKey && !area.readOnly) { e.preventDefault(); document.execCommand('insertText', false, '  '); }
+    escaped = false;
+  });
+  // Ctrl+F dentro del editor busca en el archivo; F3 salta entre coincidencias.
+  host.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); ed.openFind(); }
+    if (e.key === 'F3' && !bar.hidden) { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+  });
+  input.addEventListener('input', () => run(true));
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ed.closeFind(); area.focus(); }
+  });
+  replaceInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); one.click(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ed.closeFind(); area.focus(); }
+  });
+  caseBox.onchange = () => run(true);
+  prev.onclick = () => step(-1);
+  next.onclick = () => step(1);
+  close.onclick = () => { ed.closeFind(); area.focus(); };
+  one.onclick = () => {
+    if (!found.length || area.readOnly) return;
+    const i = found[at], value = replaceInput.value;
+    replace(i, i + input.value.length, value);
+    area.setSelectionRange(i + value.length, i + value.length);
+    run(true);
+    replaceInput.focus();
+  };
+  all.onclick = () => {
+    const re = regex();
+    if (!re || !found.length || area.readOnly) return;
+    const n = found.length, value = replaceInput.value;
+    replace(0, area.value.length, area.value.replace(re, () => value));
+    run(false);
+    toast(n === 1 ? 'Se reemplazó 1 coincidencia.' : `Se reemplazaron ${n} coincidencias.`);
+  };
+  return ed;
+}
 
 const openConf = attempt(async (path, guard = true) => {
   if (!path) { showFile(null); return; }
