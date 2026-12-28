@@ -176,6 +176,8 @@ impl Instance {
             .stdin(Stdio::null());
         if !self.java_home.is_empty() {
             cmd.env("JAVA_HOME", &self.java_home).env_remove("JRE_HOME");
+        } else if let Some((name, value)) = saved_java_home() {
+            cmd.env(name, value);
         }
         if !self.java_opts.is_empty() {
             cmd.env("CATALINA_OPTS", &self.java_opts);
@@ -187,6 +189,85 @@ impl Instance {
         cmd.creation_flags(0x0800_0000 | 0x0000_0200); // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         cmd
     }
+}
+
+/// Lo que catalina dice cuando no encuentra Java.
+const NO_JAVA: [&str; 3] =
+    ["JAVA_HOME nor the JRE_HOME", "JAVA_HOME environment variable is not defined correctly", "JRE_HOME environment variable is not defined correctly"];
+
+/// Si el panel no heredó JAVA_HOME ni JRE_HOME, las que están guardadas en Windows, como las
+/// vería una consola nueva: primero las del usuario y después las del sistema. Pasa cuando el
+/// panel se abrió antes de definirlas o desde una consola que no las tenía. Con un JAVA_HOME
+/// que no existe, se ignora.
+#[cfg(windows)]
+fn saved_java_home() -> Option<(&'static str, String)> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let has_env = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if has_env("JAVA_HOME") || has_env("JRE_HOME") {
+        return None;
+    }
+    let places = [
+        (HKEY_CURRENT_USER, "Environment"),
+        (HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    ];
+    for name in ["JAVA_HOME", "JRE_HOME"] {
+        for (root, key) in places {
+            if let Some(value) = registry_string(root, key, name).filter(|v| Path::new(v).join("bin").is_dir()) {
+                return Some((name, value));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn saved_java_home() -> Option<(&'static str, String)> {
+    None
+}
+
+/// Un valor de texto del registro. RegGetValueW expande los %VARIABLES% de REG_EXPAND_SZ.
+#[cfg(windows)]
+fn registry_string(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS},
+        System::Registry::{RegGetValueW, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ},
+    };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide(key), wide(name));
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    let mut buf = vec![0u16; 1024];
+    loop {
+        let mut size = (buf.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(root, key.as_ptr(), name.as_ptr(), flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size)
+        };
+        if status == ERROR_SUCCESS {
+            let len = (size as usize / 2).min(buf.len());
+            let value = String::from_utf16_lossy(&buf[..len]);
+            let value = value.trim_end_matches('\0').trim().trim_matches('"').to_string();
+            return (!value.is_empty()).then_some(value);
+        }
+        // El valor no cabe: size ya trae lo que necesita.
+        if status == ERROR_MORE_DATA && (size as usize) < 64 * 1024 {
+            buf = vec![0u16; size as usize / 2 + 1];
+            continue;
+        }
+        return None;
+    }
+}
+
+/// Por qué Tomcat se cerró al iniciar, si la consola lo dice en algo que el panel entiende.
+fn start_failure(inst: &Instance, console: &str) -> String {
+    if NO_JAVA.iter().any(|m| console.contains(m)) {
+        return if inst.java_home.is_empty() {
+            "Tomcat no encontró Java: el panel no tiene JAVA_HOME en su entorno ni en las variables de Windows. \
+             Indica la carpeta de Java en Ajustes → General → JAVA_HOME."
+                .into()
+        } else {
+            format!("Tomcat no pudo usar la Java de {}. Revisa JAVA_HOME en Ajustes → General.", inst.java_home)
+        };
+    }
+    "Tomcat se cerró al iniciar. Revisa la consola.".into()
 }
 
 pub fn parse_server_xml(text: &str, base: &Path) -> Result<ServerXml, String> {
@@ -403,9 +484,8 @@ pub async fn configtest(inst: &Instance) -> Check {
         return Check::Ok;
     }
     let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let no_java = ["JAVA_HOME nor the JRE_HOME", "JAVA_HOME environment variable is not defined correctly", "JRE_HOME environment variable is not defined correctly"];
     // Un servicio arranca con su propio entorno: que aquí falte Java no dice nada de su configuración.
-    if !inst.service.is_empty() && no_java.iter().any(|m| text.contains(m)) {
+    if !inst.service.is_empty() && NO_JAVA.iter().any(|m| text.contains(m)) {
         return Check::Skipped("el panel no encuentra Java con el que comprobarla; configura JAVA_HOME en Ajustes".into());
     }
     Check::Failed(check_lines(&text))
@@ -557,13 +637,13 @@ pub async fn wait_ready(inst: &Instance, started: &Started, app: Option<&str>) -
         return if is_running(inst).await && !started.exited.load(Ordering::SeqCst) {
             Ok(Health::Warn("Está encendido, pero no tiene un puerto HTTP para comprobar que responde.".into()))
         } else {
-            Err("Tomcat se cerró al iniciar. Revisa la consola.".into())
+            Err(start_failure(inst, &new_console(started)))
         };
     };
     let begin = Instant::now();
     loop {
         if started.exited.load(Ordering::SeqCst) {
-            return Err("Tomcat se cerró al iniciar. Revisa la consola.".into());
+            return Err(start_failure(inst, &new_console(started)));
         }
         if let Some(code) = http_status(&http.address, http.port, &path).await {
             let Some(app) = app else {
@@ -587,8 +667,8 @@ pub async fn wait_ready(inst: &Instance, started: &Started, app: Option<&str>) -
     }
 }
 
-/// Tomcat deja las apps que fallan en 404, así que la falla solo se distingue en el log.
-fn context_failed(started: &Started, app: &str) -> bool {
+/// Lo que la consola escribió desde este arranque.
+fn new_console(started: &Started) -> String {
     let read = || -> std::io::Result<String> {
         let mut f = File::open(&started.log)?;
         if started.offset > f.metadata()?.len() {
@@ -599,7 +679,12 @@ fn context_failed(started: &Started, app: &str) -> bool {
         f.take(CONSOLE_MAX).read_to_end(&mut buf)?;
         Ok(String::from_utf8_lossy(&buf).into_owned())
     };
-    log_says_failed(&read().unwrap_or_default(), app)
+    read().unwrap_or_default()
+}
+
+/// Tomcat deja las apps que fallan en 404, así que la falla solo se distingue en el log.
+fn context_failed(started: &Started, app: &str) -> bool {
+    log_says_failed(&new_console(started), app)
 }
 
 fn log_says_failed(log: &str, app: &str) -> bool {
@@ -702,6 +787,17 @@ pub async fn kill(inst: &Instance) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn falta_java_al_iniciar() {
+        let console = "Neither the JAVA_HOME nor the JRE_HOME environment variable is defined\r\n\
+                       At least one of these environment variable is needed to run this program\r\n";
+        let mut inst = Instance::default();
+        assert!(start_failure(&inst, console).contains("Ajustes → General → JAVA_HOME"));
+        inst.java_home = r"C:\java\jdk-17".into();
+        assert!(start_failure(&inst, "The JAVA_HOME environment variable is not defined correctly").contains(r"C:\java\jdk-17"));
+        assert_eq!(start_failure(&inst, "SEVERE: otra cosa"), "Tomcat se cerró al iniciar. Revisa la consola.");
+    }
 
     #[test]
     fn rutas_sin_prefijo_de_windows() {

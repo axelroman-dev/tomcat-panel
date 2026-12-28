@@ -1794,6 +1794,7 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-rustls",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

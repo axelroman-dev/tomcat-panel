@@ -641,6 +641,8 @@ sudo systemctl enable --now tomcat-panel
 
 El ejecutable no se registra solo como servicio. Usa el Programador de tareas con el desencadenador "Al iniciar el equipo", o un envoltorio como WinSW o NSSM. Con un envoltorio, desactiva la opción de cerrar los procesos hijos.
 
+Las instancias sin `JAVA_HOME` propio usan el del entorno del panel. Si el panel no lo heredó, por ejemplo porque se abrió antes de definirlo, toma el `JAVA_HOME` (o `JRE_HOME`) guardado en las variables de Windows, primero las del usuario y después las del sistema, como haría una consola nueva. Si no hay ninguno, al iniciar avisa que falta Java y pide indicarla en *Ajustes → General*. Si el panel corre como otro usuario (SYSTEM, por ejemplo), no ve las variables de tu usuario: define `JAVA_HOME` como variable del sistema o en cada instancia.
+
 ## Tomcat que ya corre como servicio
 
 Escribe el nombre del servicio en *Opciones avanzadas*. El panel usará `systemctl` o `sc.exe`, y su usuario necesita permiso para controlarlo. Tomcat instalado con el instalador de Windows funciona así.
