@@ -19,6 +19,58 @@ Es de uso libre, también en empresas, pero no se puede vender: mira [Licencia](
 
 ![Desplegar un WAR: el panel dice antes si Tomcat se reinicia o solo se recarga la app](docs/desplegar.png)
 
+## Índice
+
+- [Instalar](#instalar)
+- [Compilar](#compilar)
+    - [Ejecutables para Linux y Windows desde Linux](#ejecutables-para-linux-y-windows-desde-linux)
+    - [Desde Windows](#desde-windows)
+    - [Publicar una versión](#publicar-una-versión)
+- [Usar](#usar)
+- [Crear instancias desde el panel](#crear-instancias-desde-el-panel)
+    - [Java descargada por el panel](#java-descargada-por-el-panel)
+    - [Cambiar la versión de Tomcat de una instancia](#cambiar-la-versión-de-tomcat-de-una-instancia)
+- [Acceso al Manager en una instancia existente](#acceso-al-manager-en-una-instancia-existente)
+- [Usuarios de Tomcat](#usuarios-de-tomcat)
+    - [Claves con hash](#claves-con-hash)
+- [Ajustes de una instancia](#ajustes-de-una-instancia)
+- [Variables de entorno y secretos](#variables-de-entorno-y-secretos)
+    - [Secretos cifrados](#secretos-cifrados)
+- [Archivos de configuración](#archivos-de-configuración)
+    - [Comprobar la configuración](#comprobar-la-configuración)
+    - [Archivos de tus apps en conf/](#archivos-de-tus-apps-en-conf)
+- [Varias instancias](#varias-instancias)
+- [Usuarios del panel](#usuarios-del-panel)
+- [Historial del panel](#historial-del-panel)
+- [Recuperación automática](#recuperación-automática)
+- [Alertas](#alertas)
+    - [Correo](#correo)
+    - [Webhook: Slack, Teams u otro sistema](#webhook-slack-teams-u-otro-sistema)
+    - [Qué avisa](#qué-avisa)
+- [Métricas](#métricas)
+    - [Recursos: todas las instancias juntas](#recursos-todas-las-instancias-juntas)
+- [Consola](#consola)
+    - [Limpiar logs, work y temp](#limpiar-logs-work-y-temp)
+- [Cómo despliega un WAR](#cómo-despliega-un-war)
+- [Desplegar desde CI/CD con un token](#desplegar-desde-cicd-con-un-token)
+    - [En varias instancias a la vez](#en-varias-instancias-a-la-vez)
+- [Desplegar en varias instancias desde el panel](#desplegar-en-varias-instancias-desde-el-panel)
+- [Reiniciar, detener y quitar una app](#reiniciar-detener-y-quitar-una-app)
+- [Historial de despliegues](#historial-de-despliegues)
+    - [Respaldos de las apps](#respaldos-de-las-apps)
+- [Exportar e importar la configuración](#exportar-e-importar-la-configuración)
+- [Puerto de apagado desactivado](#puerto-de-apagado-desactivado)
+- [Sesiones de las apps](#sesiones-de-las-apps)
+- [Acceso desde otro equipo](#acceso-desde-otro-equipo)
+    - [HTTPS propio](#https-propio)
+- [Dejarlo como servicio](#dejarlo-como-servicio)
+    - [Linux (systemd)](#linux-systemd)
+    - [Windows](#windows)
+    - [Windows con NSSM](#windows-con-nssm)
+- [Tomcat que ya corre como servicio](#tomcat-que-ya-corre-como-servicio)
+- [Archivos del código](#archivos-del-código)
+- [Licencia](#licencia)
+
 ## Instalar
 
 Descarga el ejecutable de la última versión en [Releases](https://github.com/axelroman-dev/tomcat-panel/releases):
@@ -639,9 +691,59 @@ sudo systemctl enable --now tomcat-panel
 
 ### Windows
 
-El ejecutable no se registra solo como servicio. Usa el Programador de tareas con el desencadenador "Al iniciar el equipo", o un envoltorio como WinSW o NSSM. Con un envoltorio, desactiva la opción de cerrar los procesos hijos.
+El ejecutable no se registra solo como servicio. Lo más simple es crearlo con [NSSM](#windows-con-nssm). También sirve el Programador de tareas con el desencadenador "Al iniciar el equipo", u otro envoltorio como WinSW: con cualquier envoltorio, desactiva la opción de cerrar los procesos hijos, o detener el panel apagaría los Tomcat que inició.
 
 Las instancias sin `JAVA_HOME` propio usan el del entorno del panel. Si el panel no lo heredó, por ejemplo porque se abrió antes de definirlo, toma el `JAVA_HOME` (o `JRE_HOME`) guardado en las variables de Windows, primero las del usuario y después las del sistema, como haría una consola nueva. Si no hay ninguno, al iniciar avisa que falta Java y pide indicarla en *Ajustes → General*. Si el panel corre como otro usuario (SYSTEM, por ejemplo), no ve las variables de tu usuario: define `JAVA_HOME` como variable del sistema o en cada instancia.
+
+### Windows con NSSM
+
+[NSSM](https://nssm.cc/download) convierte cualquier ejecutable en un servicio de Windows. No viene con Windows: descarga el ZIP y copia `win64\nssm.exe` a la carpeta del panel, por ejemplo `C:\tomcat-panel`. Los pasos van en PowerShell abierto como administrador, dentro de esa carpeta.
+
+1. Obtén la contraseña del `admin` con la misma carpeta de datos que usará el servicio. El panel la muestra y se cierra:
+    ```powershell
+    cd C:\tomcat-panel
+    .\tomcat-panel.exe --data C:\tomcat-panel\panel-data --reset-password
+    ```
+2. Crea el servicio:
+    ```powershell
+    .\nssm.exe install TomcatPanel C:\tomcat-panel\tomcat-panel.exe --data C:\tomcat-panel\panel-data
+    .\nssm.exe set TomcatPanel AppDirectory C:\tomcat-panel
+    .\nssm.exe set TomcatPanel DisplayName "Tomcat Panel"
+    .\nssm.exe set TomcatPanel Start SERVICE_AUTO_START
+    # Sin esto, detener o reiniciar el panel apagaría los Tomcat que inició
+    .\nssm.exe set TomcatPanel AppKillProcessTree 0
+    ```
+    Agrega al `install` las demás opciones que uses, como `--bind` o `--tls-auto`. Usa siempre rutas completas: el servicio no arranca en la carpeta desde donde lo creaste.
+3. Opcional, pero útil para ver qué pasó si no arranca: guarda lo que el panel escribe en un archivo que se rota al llegar a 10 MB:
+    ```powershell
+    mkdir C:\tomcat-panel\logs
+    .\nssm.exe set TomcatPanel AppStdout C:\tomcat-panel\logs\panel.log
+    .\nssm.exe set TomcatPanel AppStderr C:\tomcat-panel\logs\panel.log
+    .\nssm.exe set TomcatPanel AppRotateFiles 1
+    .\nssm.exe set TomcatPanel AppRotateBytes 10485760
+    ```
+4. Elige con qué usuario corre. Por defecto es SYSTEM, que sirve si tus Tomcat también corren como SYSTEM, por ejemplo los instalados con el instalador de Windows. Si Tomcat corre con tu usuario, usa ese mismo:
+    ```powershell
+    .\nssm.exe set TomcatPanel ObjectName .\USUARIO "CONTRASEÑA"
+    ```
+    Con SYSTEM, recuerda que el panel no ve las variables de tu usuario (ver arriba lo de `JAVA_HOME`).
+5. Inícialo y abre http://127.0.0.1:9090:
+    ```powershell
+    .\nssm.exe start TomcatPanel
+    ```
+
+Si prefieres una ventana, `.\nssm.exe install TomcatPanel` sin más datos abre el formulario de NSSM: llena *Path*, *Startup directory* y *Arguments* en *Application*, y en *Process* desmarca *Kill process tree*. `.\nssm.exe edit TomcatPanel` vuelve a abrirlo después.
+
+Para el día a día:
+
+| Para | Comando |
+|---|---|
+| Ver si está corriendo | `.\nssm.exe status TomcatPanel` |
+| Detenerlo, iniciarlo o reiniciarlo | `.\nssm.exe stop TomcatPanel`, `start` o `restart` |
+| Actualizar el panel | Detenlo, reemplaza `tomcat-panel.exe` por el nuevo e inícialo |
+| Quitar el servicio | `.\nssm.exe stop TomcatPanel` y `.\nssm.exe remove TomcatPanel confirm` |
+
+Al detenerlo, NSSM le manda Ctrl+C y el panel guarda el historial de métricas antes de salir. Los Tomcat que inició siguen corriendo. Si quieres abrirlo desde otro equipo con `--bind 0.0.0.0:PUERTO`, abre ese puerto en el Firewall de Windows y lee antes [Acceso desde otro equipo](#acceso-desde-otro-equipo).
 
 ## Tomcat que ya corre como servicio
 
